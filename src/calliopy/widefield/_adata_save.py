@@ -6,6 +6,17 @@ The adata-writing parts of calliope ``12_Widefield/register_wid.m``,
 path and the result of the matching function of :mod:`calliopy.widefield` and writes the
 variables MATLAB writes, with MATLAB's names and layout.
 
+Timestamps
+----------
+``meta_info`` holds one ``timestamp`` per frame. The camera stamps every frame with a time
+of day to the microsecond (six decimal digits of the second), and MATLAB stores it as a
+``datetime`` object, which calliopy cannot write. The savers write the same instant as the
+number of whole microseconds since 1970-01-01 00:00:00 on the camera's clock (no time
+zone), as float64. This is exact: every such count is an integer below 2**53. In MATLAB,
+``datetime(x / 1e6, 'ConvertFrom', 'posixtime')`` gives the time to within 0.25
+microseconds, and ``datetime(1970, 1, 1) + seconds(floor(x / 1e6)) +
+milliseconds(mod(x, 1e6) / 1000)`` gives it without that rounding.
+
 Transforms
 ----------
 MATLAB stores ``tform`` (and ``tform_ch525``, ``tform_ch610``, ``tform_ch_map``) as a
@@ -23,6 +34,7 @@ adata path is an argument.
 
 from __future__ import annotations
 
+import datetime
 import logging
 from collections.abc import Mapping
 from os import PathLike
@@ -45,6 +57,37 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _CALC_ACT_VARIABLES = ("ROIs", "ROIs_wid", "meta_info", "registration_parameters")
+
+
+_EPOCH = datetime.datetime(1970, 1, 1)
+
+
+def _epoch_microseconds(value: datetime.datetime) -> float:
+    """Whole microseconds from 1970-01-01 00:00:00 to a naive (wall-clock) datetime.
+
+    Returned as float64; the count is an integer and exact (below 2**53 until the year 2255).
+    """
+    if value.tzinfo is not None:
+        value = value.replace(tzinfo=None)
+    delta = value - _EPOCH
+    return float((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds)
+
+
+def _meta_info_value(meta: Any) -> Any:
+    """``meta_info`` with every ``datetime`` field converted to microseconds since 1970 (see module notes)."""
+    arr = np.asarray(meta, dtype=object) if not isinstance(meta, np.ndarray) else meta
+    if arr.dtype != object:
+        return meta
+    out = np.empty(arr.shape, dtype=object)
+    changed = False
+    for idx in np.ndindex(arr.shape):
+        item = arr[idx]
+        if isinstance(item, Mapping) and any(isinstance(v, datetime.datetime) for v in item.values()):
+            item = MatStruct((k, _epoch_microseconds(v) if isinstance(v, datetime.datetime) else v)
+                             for k, v in item.items())
+            changed = True
+        out[idx] = item
+    return out if changed else meta
 
 
 def _tform_value(value: Any) -> np.ndarray:
@@ -91,7 +134,8 @@ def save_register_wid_results(
 
     Notes
     -----
-    Transforms are written as 3x3 double matrices (see the module docstring).
+    Transforms are written as 3x3 double matrices and ``meta_info`` timestamps as
+    microseconds since 1970 (see the module docstring).
 
     Differences from MATLAB: with ``overwrite_flag`` 1 or 2 and an existing file, MATLAB's
     ``Adata.create`` raises ``Adata:FileExists``, so MATLAB never replaced a file (the
@@ -102,7 +146,11 @@ def save_register_wid_results(
                               overwrite=overwrite)
     values = {}
     for name, value in result.items():
-        values[name] = _tform_value(value) if name.startswith("tform") else value
+        if name.startswith("tform"):
+            value = _tform_value(value)
+        elif name == "meta_info":
+            value = _meta_info_value(value)
+        values[name] = value
     ad.add_variable(values)
     ad.save_changes()
     logger.info("Saved Adata (%s)", ad.path.name)
@@ -168,6 +216,8 @@ def save_calc_widefield_act_results(adata_path: str | PathLike, result: Mapping[
         raise ValueError(f"calc_widefield_act does not save {extra}")
     variables = {k: _as_cell(result[k]) if k in ("ROIs", "ROIs_wid") else result[k]
                  for k in _CALC_ACT_VARIABLES if k in result}
+    if "meta_info" in variables:
+        variables["meta_info"] = _meta_info_value(variables["meta_info"])
     update_mat(path, variables)
     return path
 
@@ -179,9 +229,21 @@ def save_wid_adata_check_results(adata_path: str | PathLike, result: Mapping[str
     :func:`calliopy.widefield.wid_adata_check` is written with ``-append`` semantics,
     replacing an earlier one, as MATLAB. The ExpLog update (``update_raw_data_status``)
     that MATLAB does first is not ported.
+
+    ``result`` is the ``check_raw`` struct that :func:`calliopy.widefield.wid_adata_check`
+    returns, or a mapping holding it under ``'check_raw'``.
+
+    Raises
+    ------
+    ValueError
+        ``check_raw`` lacks ``passed``, ``img_similarity`` or ``act_similarity``.
     """
     path = _existing_v73(adata_path)
-    update_mat(path, {"check_raw": MatStruct(result["check_raw"])})
+    check = result.get("check_raw", result)
+    missing = [k for k in ("passed", "img_similarity", "act_similarity") if k not in check]
+    if missing:
+        raise ValueError(f"check_raw lacks {missing}")
+    update_mat(path, {"check_raw": MatStruct(check)})
     return path
 
 

@@ -31,7 +31,8 @@ only location that is written down: where a working copy sits on a machine is ne
    no `requirements.txt`, no hand edits of `uv.lock`. If uv cannot run in the session, say so
    and check the work with an existing interpreter, but do not write a second workflow down.
 3. **No new dependency without the user's yes.** The runtime dependencies are numpy, scipy,
-   matplotlib, h5py, tifffile and openpyxl (xlsx score sheets only, imported lazily). See
+   matplotlib, h5py, tifffile, openpyxl (xlsx score sheets only, imported lazily) and Pillow
+   (JPEG frames of Motion-JPEG videos only, imported lazily). See
    "Dependencies" below for how to decide.
 4. **The existing public API does not change.** Add names; do not rename, move or change the
    behaviour of what `calliopy.io` (or any released subpackage) already exports.
@@ -61,8 +62,9 @@ A package that does one thing (bootstrap resampling, one filter, one colormap) i
 answer. pandas, scikit-image, scikit-learn, OpenCV and joblib are not dependencies: `readtable`
 becomes `csv`/numpy, `parfor` becomes a loop or vectorised code. Plotting uses matplotlib only.
 Interactive windows use tkinter (standard library) around a matplotlib canvas, as in
-`calliopy.roiquest`. openpyxl is the one approved exception (xlsx reading/writing, imported
-lazily inside the functions that need it). FISSA, CASCADE and rastermap are not dependencies:
+`calliopy.roiquest`. openpyxl (xlsx reading/writing) and Pillow (decoding the JPEG frames of
+Motion-JPEG videos) are the approved exceptions, each imported lazily inside the functions
+that need it. FISSA, CASCADE and rastermap are not dependencies:
 the MATLAB wrappers around them are `not_ported` by user decision.
 
 ## How to port a folder

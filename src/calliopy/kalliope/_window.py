@@ -1,0 +1,715 @@
+"""The kalliope window (Data tab) in tkinter.
+
+Port of the window of calliope ``kalliope.mlapp`` for its Data tab: user drop-down with the
+Alumni check box and the Ready lamp, project and mouse drop-downs, ExpIDs, StackIDs and
+Files lists, the data buttons and the info area. All state and logic live in
+:class:`~calliopy.kalliope._session.KalliopeSession`; this module turns widget events into
+session calls, asks MATLAB's questions with dialogs and redraws the lists.
+
+Long steps (Load, Register data, Calc act, check adata, Reload adata, List failed, the data
+part of Check reg) run in a worker thread: the Ready lamp is red while it runs, the action
+buttons are disabled, log lines appear in the info area, and an error is shown in a dialog
+and in the info area.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import tkinter as tk
+from collections.abc import Callable
+from tkinter import ttk
+from typing import Any
+
+from ._session import (
+    BATCH_CHOICES,
+    CHECK_REG_CHOICES,
+    COLOURS,
+    FIX_REG_METHODS,
+    KalliopeSession,
+)
+from ._site import Site
+
+__all__ = ["KalliopeWindow", "run"]
+
+log = logging.getLogger("calliopy.kalliope")
+
+TITLE = "Kalliope v1.00 (calliopy)"
+_BG = "#262626"  # MATLAB [0.149 0.149 0.149]
+_FG = "#64d413"  # MATLAB [0.3922 0.8314 0.0745]
+_LAMP = {"ready": "#00c000", "busy": "#e00000"}
+
+_MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
+_MSG_CALC = "Do you want to calculate activity for all data?"
+_MSG_CHECK = "What do you want to check wid adata for?"
+_MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
+_MSG_CHECK_REG = "This looks like wid data - do you want to check the entire site or just selected expIDs?"
+
+
+class _QueueHandler(logging.Handler):
+    """Puts formatted log records into a queue (any thread); the window shows them."""
+
+    def __init__(self, q: queue.Queue):
+        super().__init__(logging.INFO)
+        self.q = q
+
+    def emit(self, record):
+        try:
+            self.q.put(("log", self.format(record)))
+        except Exception:  # noqa: BLE001  # pragma: no cover - logging must not raise
+            self.handleError(record)
+
+
+class _Tooltip:
+    """Text shown under a widget while the mouse is over it (``text`` may change)."""
+
+    def __init__(self, widget: tk.Widget, text: str = ""):
+        self.widget, self.text, self.top = widget, text, None
+        widget.bind("<Enter>", self.show, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+
+    def show(self, _event=None):
+        if not self.text or self.top is not None:
+            return
+        x = self.widget.winfo_rootx() + 10
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.top = tk.Toplevel(self.widget)
+        self.top.wm_overrideredirect(True)
+        self.top.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.top, text=self.text, background="#ffffe0", relief="solid", borderwidth=1,
+                 wraplength=320, justify="left").pack()
+
+    def hide(self, _event=None):
+        if self.top is not None:
+            self.top.destroy()
+            self.top = None
+
+
+class KalliopeWindow:
+    """The Data tab of kalliope around a :class:`KalliopeSession`.
+
+    Parameters
+    ----------
+    session : KalliopeSession
+        Started session (:meth:`KalliopeSession.startup` already called).
+    master : tk.Misc
+        Parent widget; the window is a ``Toplevel`` of it.
+    dialogs : object, optional
+        Dialogs (``questdlg``, ``askstring``, ``errordlg``, ``msgbox``) as
+        :class:`calliopy.roiquest._tk_dialogs.TkDialogs`; tests pass a fake.
+    threaded : bool, default True
+        Run long steps in a worker thread. ``False`` runs them in the calling thread
+        (tests).
+
+    Attributes
+    ----------
+    busy : bool
+        A long step is running.
+    figures : list
+        Figures and viewers opened by Check reg (kept so they are not garbage collected).
+    """
+
+    ACTION_BUTTONS = ("load", "register", "check_reg", "fix_reg", "calc_act", "roi_data",
+                      "check_adata", "reload_adata", "list_failed")
+
+    def __init__(self, session: KalliopeSession, *, master: tk.Misc, dialogs=None,
+                 threaded: bool = True):
+        if dialogs is None:
+            from ..roiquest._tk_dialogs import TkDialogs
+
+            dialogs = TkDialogs(master)
+        self.session = session
+        self.dialogs = dialogs
+        self.threaded = threaded
+        self.busy = False
+        self.figures: list = []
+        self.roiquest = None
+        self._own_root = False
+        self._queue: queue.Queue = queue.Queue()
+        self._handler = _QueueHandler(self._queue)
+        self._handler.setFormatter(logging.Formatter("%(message)s"))
+        self._logger = logging.getLogger("calliopy")
+        self._old_level = self._logger.level
+        if self._logger.getEffectiveLevel() > logging.INFO:
+            self._logger.setLevel(logging.INFO)
+        self._logger.addHandler(self._handler)
+        self._after_id = None
+
+        self.top = tk.Toplevel(master)
+        self.top.title(TITLE)
+        self.top.configure(bg=_BG)
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+        self._build()
+        self.refresh()
+        self._poll()
+
+    # ------------------------------------------------------------------ layout
+    def _build(self) -> None:
+        top = self.top
+        bar = tk.Frame(top, bg=_BG)
+        bar.pack(fill="x", padx=8, pady=6)
+        tk.Label(bar, text="User:", bg=_BG, fg=_FG, font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        self.user_var = tk.StringVar(value=self.session.user)
+        self.user_box = ttk.Combobox(bar, textvariable=self.user_var, state="readonly", width=22)
+        self.user_box.pack(side="left", padx=4)
+        self.user_box.bind("<<ComboboxSelected>>", lambda e: self.on_user())
+        self.alumni_var = tk.BooleanVar(value=self.session.alumni)
+        tk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni, bg=_BG,
+                       fg=_FG, selectcolor=_BG, activebackground=_BG).pack(side="left", padx=8)
+        self.lamp = tk.Canvas(bar, width=20, height=20, bg=_BG, highlightthickness=0)
+        self.lamp_item = self.lamp.create_oval(2, 2, 18, 18, fill=_LAMP["ready"], outline="")
+        self.lamp.pack(side="left", padx=12)
+        tk.Label(bar, text="Kalliope v1.00", bg=_BG, fg=_FG).pack(side="right")
+
+        body = tk.Frame(top, bg=_BG)
+        body.pack(fill="both", expand=True, padx=8)
+        left = tk.Frame(body, bg=_BG)
+        left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(body, bg=_BG)
+        right.pack(side="left", fill="y", padx=(8, 0))
+
+        row = tk.Frame(left, bg=_BG)
+        row.pack(fill="x")
+        tk.Label(row, text="Project", bg=_BG, fg="white").pack(side="left")
+        self.project_var = tk.StringVar()
+        self.project_box = ttk.Combobox(row, textvariable=self.project_var, state="readonly", width=14)
+        self.project_box.pack(side="left", padx=4)
+        self.project_box.bind("<<ComboboxSelected>>", lambda e: self.on_project())
+        tk.Label(row, text="Mice", bg=_BG, fg="white").pack(side="left", padx=(12, 0))
+        self.mouse_var = tk.StringVar()
+        self.mouse_box = ttk.Combobox(row, textvariable=self.mouse_var, state="readonly", width=22)
+        self.mouse_box.pack(side="left", padx=4)
+        self.mouse_box.bind("<<ComboboxSelected>>", lambda e: self.on_mouse())
+
+        tk.Label(left, text="ExpID - SiteID - ACode - Comment", bg=_BG, fg="white").pack(anchor="w", pady=(6, 0))
+        self.exp_list = tk.Listbox(left, selectmode="extended", height=14, width=60, exportselection=False)
+        self.exp_list.pack(fill="both", expand=True)
+        self.exp_list.bind("<<ListboxSelect>>", lambda e: self.on_exp_ids())
+        tk.Label(left, text="StackID comments", bg=_BG, fg="white").pack(anchor="w", pady=(6, 0))
+        self.stack_list = tk.Listbox(left, height=6, width=60, exportselection=False)
+        self.stack_list.pack(fill="x")
+
+        tk.Label(right, text="Files", bg=_BG, fg="white").pack(anchor="w")
+        self.files_list = tk.Listbox(right, selectmode="extended", height=9, width=14, exportselection=False)
+        self.files_list.pack(fill="x")
+        self.files_list.bind("<<ListboxSelect>>", lambda e: self.on_files())
+
+        self.buttons: dict[str, tk.Button] = {}
+
+        def button(name, text, cmd, parent=right):
+            b = tk.Button(parent, text=text, command=cmd, width=16)
+            b.pack(fill="x", pady=1)
+            self.buttons[name] = b
+            return b
+
+        button("load", "Load", self.on_load)
+        button("register", "Register data", self.on_register)
+        button("check_reg", "Check reg", self.on_check_reg)
+        self.fix_method_var = tk.StringVar(value=FIX_REG_METHODS[0])
+        self.fix_method_box = ttk.Combobox(right, textvariable=self.fix_method_var, values=FIX_REG_METHODS,
+                                           state="readonly", width=20)
+        self.fix_method_box.pack(fill="x", pady=(6, 1))
+        self.fix_method_box.bind("<<ComboboxSelected>>", lambda e: self._update_fix_button())
+        button("fix_reg", "Fix reg", self.on_fix_reg)
+        self.fix_tip = _Tooltip(self.buttons["fix_reg"])
+        ttk.Separator(right).pack(fill="x", pady=4)
+        button("roi_data", "ROI data", self.on_roi_data)
+        button("calc_act", "Calc act", self.on_calc_act)
+        ttk.Separator(right).pack(fill="x", pady=4)
+        button("check_adata", "check adata", self.on_check_adata)
+        button("reload_adata", "Reload adata", self.on_reload_adata)
+        button("list_failed", "List failed", self.on_list_failed)
+        self.present_var = tk.BooleanVar(value=self.session.missing == "skip")
+        tk.Checkbutton(right, text="process present stacks only", variable=self.present_var,
+                       command=self.on_present_only, bg=_BG, fg="white", selectcolor=_BG,
+                       activebackground=_BG, anchor="w").pack(fill="x", pady=(6, 0))
+        self.continue_var = tk.BooleanVar(value=not self.session.stop_on_error)
+        tk.Checkbutton(right, text="continue after errors", variable=self.continue_var,
+                       command=self.on_continue, bg=_BG, fg="white", selectcolor=_BG,
+                       activebackground=_BG, anchor="w").pack(fill="x")
+        legend = tk.Frame(right, bg=_BG)
+        legend.pack(fill="x", pady=(6, 0))
+        for text, colour in (("BLUE: has adata file", "blue"), ("1", "red"), ("2", "magenta"), ("3", "green")):
+            tk.Label(legend, text=text, fg=COLOURS[colour], bg="white").pack(side="left", padx=1)
+
+        self.status_var = tk.StringVar(value="")
+        tk.Label(top, textvariable=self.status_var, bg=_BG, fg="white", anchor="w").pack(fill="x", padx=8)
+        self.info = tk.Text(top, height=5, bg="#808080", fg="black", font=("TkDefaultFont", 9, "bold"),
+                            state="disabled", wrap="none")
+        self.info.pack(fill="x", padx=8, pady=(0, 8))
+
+    # ------------------------------------------------------------------ redraw
+    def refresh(self) -> None:
+        """Copy the session's lists into the widgets."""
+        s = self.session
+        self.user_box.configure(values=s.users)
+        self.user_var.set(s.user)
+        self.project_box.configure(values=s.projects)
+        self.project_var.set(s.project)
+        self.mouse_box.configure(values=s.mice)
+        self.mouse_var.set(s.mouse)
+        self.exp_list.delete(0, "end")
+        for i, (text, colour) in enumerate(zip(s.exp_items, s.exp_colours + ["black"] * len(s.exp_items))):
+            self.exp_list.insert("end", text)
+            self.exp_list.itemconfig(i, foreground=COLOURS.get(colour, "#000000"))
+        for i in s.exp_selection:
+            self.exp_list.selection_set(i)
+        if s.exp_selection:
+            self.exp_list.see(s.exp_selection[0])
+        self.stack_list.delete(0, "end")
+        for text in s.stack_items:
+            self.stack_list.insert("end", text)
+        self.files_list.delete(0, "end")
+        for text in s.file_types:
+            self.files_list.insert("end", text)
+        for i in s.file_selection:
+            self.files_list.selection_set(i)
+        self.top.title(f"{s.mouse}" if s.mouse else TITLE)
+        self._show_info()
+        self._update_buttons()
+
+    def _show_info(self) -> None:
+        self.info.configure(state="normal")
+        self.info.delete("1.0", "end")
+        self.info.insert("1.0", "\n".join(self.session.info_lines))
+        self.info.configure(state="disabled")
+
+    def _update_fix_button(self) -> None:
+        ok, why = self.session.fix_reg_available(self.fix_method_var.get())
+        self.fix_tip.text = "" if ok else f"Not available in calliopy: {why}"
+        if not self.busy:
+            self.buttons["fix_reg"].configure(state="normal" if ok and self._has_exp() else "disabled")
+        if not ok:
+            self.status_var.set(f"Fix reg '{self.fix_method_var.get()}' is not available: {why}")
+        else:
+            self.status_var.set("")
+
+    def _has_exp(self) -> bool:
+        return bool(self.session.exp_selection)
+
+    def _update_buttons(self) -> None:
+        if self.busy:
+            for b in self.buttons.values():
+                b.configure(state="disabled")
+            return
+        has_exp = self._has_exp()
+        has_project = bool(self.session.project) and self.session.project != "none"
+        need_exp = {"load", "check_reg", "roi_data"}
+        for name, b in self.buttons.items():
+            if name == "fix_reg":
+                continue
+            ok = has_exp if name in need_exp else has_project
+            if name == "reload_adata":
+                ok = True
+            b.configure(state="normal" if ok else "disabled")
+        self._update_fix_button()
+
+    def set_ready(self, ready: bool) -> None:
+        """Ready lamp green (True) or red (False), MATLAB ``app.Ready.Color``."""
+        self.lamp.itemconfig(self.lamp_item, fill=_LAMP["ready" if ready else "busy"])
+
+    # ------------------------------------------------------------------ jobs
+    def _poll(self) -> None:
+        changed = False
+        try:
+            while True:
+                kind, payload = self._queue.get_nowait()
+                if kind == "log":
+                    for line in str(payload).splitlines():
+                        if line.strip():
+                            self.session.update_info(line)
+                            changed = True
+                elif kind == "done":
+                    on_done, result = payload
+                    self._finish()
+                    if on_done is not None:
+                        self._guard(lambda f=on_done, r=result: f(r))
+                    changed = True
+                elif kind == "error":
+                    label, err = payload
+                    self._finish()
+                    self._error(label, err)
+                    changed = True
+        except queue.Empty:
+            pass
+        if changed:
+            self._show_info()
+        try:
+            self._after_id = self.top.after(100, self._poll)
+        except tk.TclError:  # window destroyed
+            self._after_id = None
+
+    def _finish(self) -> None:
+        self.busy = False
+        self.set_ready(True)
+        self._update_buttons()
+
+    def _error(self, label: str, err: BaseException) -> None:
+        msg = f"{label} failed: {type(err).__name__}: {err}"
+        log.error(msg)
+        self.session.update_info(msg)
+        self._show_info()
+        self.dialogs.errordlg("kalliope", msg)
+
+    def _guard(self, fn: Callable[[], Any], label: str = "kalliope") -> Any:
+        """Run a quick step in the Tk thread, showing an error instead of raising."""
+        try:
+            return fn()
+        except Exception as err:  # noqa: BLE001 - shown to the user, not swallowed
+            self._error(label, err)
+            return None
+
+    def run_job(self, label: str, fn: Callable[[], Any], on_done: Callable[[Any], None] | None = None) -> None:
+        """Run ``fn`` in a worker thread (lamp red, buttons disabled); ``on_done(result)`` in Tk.
+
+        Raises
+        ------
+        RuntimeError
+            Another step is still running.
+        """
+        if self.busy:
+            raise RuntimeError("kalliope is busy")
+        self.busy = True
+        self.set_ready(False)
+        self._update_buttons()
+        self.status_var.set(f"{label} ...")
+
+        def work():
+            try:
+                result = fn()
+            except Exception as err:  # noqa: BLE001 - reported in the Tk thread
+                self._queue.put(("error", (label, err)))
+            else:
+                self._queue.put(("done", (on_done, result)))
+
+        if self.threaded:
+            threading.Thread(target=work, name=f"kalliope-{label}", daemon=True).start()
+        else:
+            work()
+            self.drain()
+
+    def drain(self) -> None:
+        """Process queued log lines and finished jobs now (tests; the poll loop does it)."""
+        if self._after_id is not None:
+            try:
+                self.top.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+        self._poll()
+
+    def wait(self, timeout: float = 60.0) -> None:
+        """Wait until the running job has finished and was processed (tests)."""
+        import time
+
+        end = time.monotonic() + timeout
+        while self.busy and time.monotonic() < end:
+            self.top.update()
+            time.sleep(0.02)
+            self.drain()
+
+    # ------------------------------------------------------------------ selection events
+    def on_user(self) -> None:
+        """MATLAB ``UserDropDownValueChanged``."""
+        uname = self.user_var.get()
+        if not uname or uname == self.session.users[0]:
+            return
+        self.set_ready(False)
+        self._guard(lambda: self.session.user_changed(uname), "User")
+        self.set_ready(True)
+        self.refresh()
+
+    def on_alumni(self) -> None:
+        """MATLAB ``AlumniCheckBoxValueChanged``."""
+        self._guard(lambda: self.session.set_alumni(self.alumni_var.get()), "Alumni")
+        self.user_box.configure(values=self.session.users)
+
+    def on_project(self) -> None:
+        """MATLAB ``DataProjectDropDownValueChanged``."""
+        self.set_ready(False)
+        self._guard(lambda: self.session.project_changed(self.project_var.get()), "Project")
+        self.set_ready(True)
+        self.refresh()
+
+    def on_mouse(self) -> None:
+        """MATLAB ``DataMiceDropDownValueChanged``."""
+        self.set_ready(False)
+        self._guard(lambda: self.session.mice_changed(self.mouse_var.get()), "Mice")
+        self.set_ready(True)
+        self.refresh()
+
+    def on_exp_ids(self) -> None:
+        """MATLAB ``ExpIDsListBoxValueChanged``."""
+        sel = list(self.exp_list.curselection())
+        if not sel or sel == self.session.exp_selection:
+            return
+        self.set_ready(False)
+        self._guard(lambda: self.session.exp_ids_changed(sel), "ExpIDs")
+        self.set_ready(True)
+        self.refresh()
+
+    def on_files(self) -> None:
+        self.session.files_changed(list(self.files_list.curselection()))
+
+    def on_present_only(self) -> None:
+        self.session.missing = "skip" if self.present_var.get() else "error"
+
+    def on_continue(self) -> None:
+        self.session.stop_on_error = not self.continue_var.get()
+
+    # ------------------------------------------------------------------ buttons
+    def _ask_batch(self, title: str, message: str, default: str) -> Any:
+        answer = self.dialogs.questdlg(title, message, list(BATCH_CHOICES), default)
+        if answer is None:
+            return None
+        manual = None
+        if answer == BATCH_CHOICES[2]:
+            manual = self.dialogs.askstring(title, "Which ExpIDs? (e.g. [10001:10004]): ")
+            if not manual:
+                return None
+        ids = self._guard(lambda: self.session.batch_exp_ids(answer, manual), title)
+        if ids is None:
+            return None
+        if ids.size == 0:
+            self.dialogs.msgbox(title, "No ExpID of this project matches.", "warn")
+            return None
+        return ids
+
+    def _ask_channel(self, ids) -> int | None:
+        needs = self._guard(lambda: self.session.needs_channel_choice(ids[:1]), "Channel")
+        if needs is None:
+            return None
+        if not needs:
+            return 1
+        answer = self.dialogs.questdlg("Channel", _MSG_CHANNEL, ["1", "2"], "1")
+        return None if answer is None else int(answer)
+
+    def _batch_done(self, results) -> None:
+        self.session.after_batch()
+        failed = [r for r in results or [] if getattr(r, "error", None) is not None]
+        for r in failed:
+            self.session.update_info(f"exp {r.exp_id} failed: {r.error}")
+        self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
+        self.refresh()
+        self.status_var.set("")
+
+    def on_load(self) -> None:
+        """MATLAB ``DataLoadButtonPushed``."""
+        self.run_job("Load", self.session.data_load, lambda r: (self.refresh(), self.status_var.set(
+            f"Loaded exp {self.session.loaded_exp_id}: {', '.join(sorted(r.keys())) if hasattr(r, 'keys') else ''}")))
+
+    def on_register(self) -> None:
+        """MATLAB ``RegisterdataButtonPushed``."""
+        ids = self._ask_batch("Batch registration", _MSG_REGISTER, BATCH_CHOICES[2])
+        if ids is None:
+            return
+        ch = self._ask_channel(ids)
+        if ch is None:
+            return
+        self.run_job("Register data", lambda: self.session.register_data(ids, reg_on_ch=ch), self._batch_done)
+
+    def on_calc_act(self) -> None:
+        """MATLAB ``CalcactButtonPushed``."""
+        ids = self._ask_batch("Batch registration", _MSG_CALC, BATCH_CHOICES[2])
+        if ids is None:
+            return
+        ch = self._ask_channel(ids)
+        if ch is None:
+            return
+        self.run_job("Calc act", lambda: self.session.calc_act(ids, calc_on_ch=ch), self._batch_done)
+
+    def on_check_adata(self) -> None:
+        """MATLAB ``checkadataButtonPushed``."""
+        ids = self._ask_batch("Check wid adata", _MSG_CHECK, BATCH_CHOICES[0])
+        if ids is None:
+            return
+        self.run_job("check adata", lambda: self.session.check_adata(ids), self._batch_done)
+
+    def on_reload_adata(self) -> None:
+        """MATLAB ``ReloadadataButtonPushed``."""
+        self.run_job("Reload adata", self.session.reload_adata, lambda r: self.refresh())
+
+    def on_list_failed(self) -> None:
+        """MATLAB ``ListfailedButtonPushed``."""
+        self.run_job("List failed", self.session.list_failed, lambda r: self.refresh())
+
+    def on_check_reg(self) -> None:
+        """MATLAB ``CheckregButtonPushed``."""
+        s = self.session
+        sel = s.selected_exp_ids
+        wid = self._guard(lambda: s.is_widefield(int(sel[0])), "Check reg")
+        if wid is None:
+            return
+        if wid:
+            answer = self.dialogs.questdlg("Check wid registration", _MSG_CHECK_REG,
+                                           list(CHECK_REG_CHOICES), CHECK_REG_CHOICES[0])
+            if answer is None:
+                return
+            ids = self._guard(lambda: s.check_reg_exp_ids(answer), "Check reg")
+            if ids is None:
+                return
+            log.info("Now loading data to check registration - this could take a moment")
+            self.run_job("Check reg", lambda: s.check_registration_widefield(ids), self._show_wid_check)
+        else:
+            self.run_job("Check reg", lambda: s.check_registration_2p(sel), self._show_2p_check)
+
+    def _show_2p_check(self, figures) -> None:
+        if not figures:
+            self.dialogs.msgbox("Check reg", "No adata file could be read.", "warn")
+        for exp_id, fig in figures:
+            self.show_figure(fig, f"Check reg - {exp_id}")
+
+    def _show_wid_check(self, frames) -> None:
+        from ..viewstack import view_stack
+
+        labels = [str(e) for e in frames.exp_ids]
+        for stack in frames.stacks:
+            self.figures.append(view_stack(stack, small_figure_window=1, check_reg_exp_ids=labels))
+        if frames.ch_map is not None:
+            from ..widefield import compare_wid_frames
+
+            self.show_figure(compare_wid_frames(*frames.ch_map), "Check reg - channel map")
+
+    def show_figure(self, fig, title: str):
+        """Show a matplotlib Figure in a new window of this application."""
+        from matplotlib.backends.backend_tkagg import (
+            FigureCanvasTkAgg,
+            NavigationToolbar2Tk,
+        )
+
+        top = tk.Toplevel(self.top)
+        top.title(title)
+        canvas = FigureCanvasTkAgg(fig, master=top)
+        NavigationToolbar2Tk(canvas, top).update()
+        canvas.get_tk_widget().pack(fill="both", expand=True)
+        canvas.draw()
+        self.figures.append((top, fig))
+        return top
+
+    def on_fix_reg(self) -> None:
+        """MATLAB ``FixregButtonPushed`` ("Wid - Manual" only, see :data:`FIX_REG_UNAVAILABLE`)."""
+        method = self.fix_method_var.get()
+        ok, why = self.session.fix_reg_available(method)
+        if not ok:
+            self.dialogs.msgbox("Fix reg", f"'{method}' is not available in calliopy: {why}", "warn")
+            return
+        res = self._guard(self.session.fix_reg_manual_paths, "Fix reg")
+        if res is None:
+            return
+        _exp_id, path, origin = res
+        log.info("Now re-registering failed expIDs manually")
+        from ..viewers import run_register_widefield_exp_manual
+
+        win = self._guard(lambda: run_register_widefield_exp_manual(
+            path, origin, block=False, master=self.top,
+            dialogs=self.dialogs if self._fake_dialogs() else None), "Fix reg")
+        if win is not None:
+            self.figures.append(win)
+        self._show_info()
+
+    def on_roi_data(self) -> None:
+        """MATLAB ``ROIdataButtonPushed``: open RoiQuest, or load the ExpID into the open one."""
+        res = self._guard(self.session.roi_data_target, "ROI data")
+        if res is None:
+            return
+        _exp_id, path, orig = res
+        self.set_ready(False)
+        try:
+            if self.roiquest is not None and self.roiquest.exists():
+                self._guard(lambda: self.roiquest.load(path, orig), "ROI data")
+                self.roiquest.raise_window()
+            else:
+                from ..roiquest import run as run_roiquest
+
+                self.roiquest = self._guard(lambda: run_roiquest(
+                    path, original_adata_path=orig, exp_log=self.session.site.exp_log(),
+                    adata_dir=self.session.site.adata_dir, block=False, master=self.top,
+                    dialogs=self.dialogs if self._fake_dialogs() else None), "ROI data")
+        finally:
+            self.set_ready(True)
+
+    def _fake_dialogs(self) -> bool:
+        return type(self.dialogs).__name__ != "TkDialogs"
+
+    # ------------------------------------------------------------------ teardown
+    def exists(self) -> bool:
+        try:
+            return bool(self.top.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def close(self) -> None:
+        """Close the window (and its figure windows); the Tk root too if :func:`run` made it."""
+        self._logger.removeHandler(self._handler)
+        self._logger.setLevel(self._old_level)
+        if self._after_id is not None:
+            try:
+                self.top.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        for item in self.figures:
+            top = item[0] if isinstance(item, tuple) else None
+            if top is not None:
+                try:
+                    top.destroy()
+                except tk.TclError:
+                    pass
+        self.figures.clear()
+        master = self.top.master
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
+        if self._own_root:
+            try:
+                master.destroy()
+            except tk.TclError:
+                pass
+
+
+def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
+        missing: str = "error", block: bool = True, master: tk.Misc | None = None,
+        dialogs=None, threaded: bool = True) -> KalliopeWindow:
+    """Open the kalliope window (Data tab), MATLAB ``kalliope``.
+
+    Parameters
+    ----------
+    site : Site, optional
+        Data locations and ExpLog. Default: :meth:`Site.from_env` with ``raw_data_dir``,
+        ``adata_dir`` and ``explog`` replacing the environment variables
+        ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``.
+    missing : {'error', 'skip'}
+        Initial state of "process present stacks only" (``'skip'`` = checked).
+    block : bool, default True
+        Run the Tk main loop until the window is closed; ``False`` returns at once (inside
+        an existing Tk application, or in tests).
+    master : tk.Misc, optional
+        Parent widget (default: a new hidden root).
+    dialogs : optional
+        Replacement dialog object (tests).
+    threaded : bool, default True
+        Run long steps in a worker thread.
+
+    Returns
+    -------
+    KalliopeWindow
+
+    Raises
+    ------
+    LookupError
+        A location is neither given nor in the environment.
+    """
+    if site is None:
+        site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
+    session = KalliopeSession(site, missing=missing)
+    session.startup()
+    own_root = master is None
+    root = tk.Tk() if own_root else master
+    if own_root:
+        root.withdraw()
+    win = KalliopeWindow(session, master=root, dialogs=dialogs, threaded=threaded)
+    win._own_root = own_root
+    if block:
+        root.mainloop()
+    return win

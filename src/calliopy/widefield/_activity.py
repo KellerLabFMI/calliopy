@@ -111,7 +111,8 @@ def _roi_means(data: Any, indices: Sequence[Any], *,
     nonempty = counts > 0
     for t0 in range(0, n_frames, chunk_frames):
         t1 = min(n_frames, t0 + chunk_frames)
-        block = np.asarray(data[:, :, t0:t1])
+        # one sequential read of the chunk: indexing a memory map pixel by pixel is far slower
+        block = np.array(data[:, :, t0:t1])
         flat = block.reshape(n_pix, t1 - t0, order="F")
         sums = summer @ flat[uniq].astype(np.float64)
         out[nonempty, t0:t1] = (sums[nonempty] / counts[nonempty, None]).astype(np.float32)

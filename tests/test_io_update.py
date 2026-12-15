@@ -366,3 +366,51 @@ def test_reference_adata_update_rois(sample_file, tmp_path):
     assert set(after.keys()) == set(before.keys()) | {"ROIs"}
     for k in keep:
         assert_same(after[k], before[k], k)
+
+
+def _reachable_refs_by_name(f, roots, stop_when=None):
+    """The reference walk of update_mat written with object names (slow on large files)."""
+    found, visited, stack = set(), set(), list(roots)
+    while stack:
+        obj = stack.pop()
+        if isinstance(obj, h5py.Group):
+            stack.extend(obj.values())
+        elif isinstance(obj, h5py.Dataset) and h5py.check_ref_dtype(obj.dtype) is h5py.Reference:
+            for ref in np.ravel(obj[()]):
+                if not ref:
+                    continue
+                target = f[ref]
+                if target.name in visited:
+                    continue
+                visited.add(target.name)
+                if target.name.startswith("/#refs#/"):
+                    found.add(target.name)
+                stack.append(target)
+        if stop_when is not None and stop_when <= found:
+            break
+    return found
+
+
+def test_reachable_refs_by_address_equals_walk_by_name(tmp_path):
+    """update_mat identifies referenced objects by file address; the result is the walk by name."""
+    from calliopy.io._update import _reachable_refs
+
+    rois = np.empty((1, 30), dtype=object)
+    for k in range(30):
+        rois[0, k] = MatStruct(indices=np.arange(1.0, 4.0 + k), activity=np.zeros((1, 5)), name=f"roi{k}")
+    cell = np.empty((1, 1), dtype=object)
+    cell[0, 0] = rois
+    meta = np.empty((1, 20), dtype=object)
+    for k in range(20):
+        meta[0, k] = MatStruct(framenumber=float(k), file_id=1.0)
+    path = tmp_path / "refs.mat"
+    save_mat(path, {"ROIs": cell, "meta_info": meta, "x": np.ones(2), "nested": MatStruct(c=[np.ones(2), "text"])})
+    with h5py.File(path, "r") as f:
+        everything = [f[k] for k in f if k != "#refs#"]
+        for roots in ([f["ROIs"]], [f["meta_info"], f["x"]], [f["nested"]], everything):
+            by_address = _reachable_refs(f, roots)
+            assert by_address == _reachable_refs_by_name(f, roots)
+        assert len(_reachable_refs(f, [f["ROIs"]])) > 30
+        doomed = _reachable_refs(f, [f["ROIs"]])
+        keep = [f[k] for k in f if k not in ("#refs#", "ROIs")]
+        assert doomed - _reachable_refs(f, keep, stop_when=doomed) == doomed

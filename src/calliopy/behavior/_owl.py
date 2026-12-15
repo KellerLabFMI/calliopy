@@ -53,7 +53,9 @@ def _largest_blob_centroid(mask: np.ndarray, min_area: int):
     order = keep[np.argsort(first[keep], kind="stable")]
     best = order[np.argmax(areas[order])] + 1
     rows, cols = np.nonzero(lab == best)
-    return float(cols.mean() + 1), float(rows.mean() + 1)
+    # MATLAB regionprops: mean of the 1-based coordinates, i.e. (exact integer sum) / n.
+    # mean(0-based) + 1 rounds differently in the last bit for some components.
+    return float((cols + 1).mean()), float((rows + 1).mean())
 
 
 def preprocess_owl(frames, *, threshold: float = 20, min_area: int = 50, n_samples: int = 50):

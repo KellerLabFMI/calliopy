@@ -1,0 +1,583 @@
+"""Two-photon processing by ExpID: the ExpLog/file shells of calliope's 2P functions.
+
+Ports of the ExpID-level parts of calliope ``05_LoadData/register_bin.m`` (as called by
+``04_Calliope/kalliope_callback_register_exp.m``), ``11_TwoPhoton/calc_act.m`` and
+``11_TwoPhoton/tpi_adata_check.m``. Each function finds the files of an experiment through a
+:class:`~calliopy.kalliope.Site`, reads them with :mod:`calliopy.io`, calls the array core
+in :mod:`calliopy.twophoton` and writes the adata file with the matching ``save_*``
+function.
+
+Partial raw data
+----------------
+Every function takes ``missing``: ``'error'`` (default, MATLAB behaviour) raises
+``FileNotFoundError`` when a raw file of a stack is absent; ``'skip'`` processes the stacks
+whose files are present and keeps MATLAB's layout for what is produced (see each function
+for what a partial result contains). ``max_frames`` (not in MATLAB) reads only the first
+frames of every file, for tests and quick looks.
+
+Frame numbers and row offsets used inside this module are 0-based; stored values
+(``nbr_frames``, ROI ``indices``) keep MATLAB's values.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from ..data import correct_line_shift
+from ..explog import exp_log_rows
+from ..io import Adata, MatStruct, load_bin, load_lvd
+from ..preprocessing import get_frame_times
+from ..twophoton import (
+    calc_act,
+    plot_check_registration,
+    register_bin,
+    save_calc_act_results,
+    save_check_registration_figure,
+    save_register_bin_results,
+    save_tpi_adata_check_results,
+    tpi_adata_check,
+    tpi_adata_incomplete,
+)
+from ..twophoton._registration import _ini_layer_settings
+from ..widefield._frames import shift_data
+from ._site import Site
+
+__all__ = ["calc_act_exp", "register_bin_exp", "tpi_adata_check_exp"]
+
+log = logging.getLogger(__name__)
+
+_LAYER_SHIFT_STACKS = {231419: -1}
+"""Stacks whose layers ``load_bin.m`` rotates (``circshift(data, -1)``), hard-coded in MATLAB."""
+
+_TEMPLATE_FRAMES = range(10, 30)
+"""``register_bin.m``: ``template_frames = 11:30`` (here 0-based)."""
+
+
+# ----------------------------------------------------------------------------- helpers
+def _check_missing(missing: str) -> None:
+    if missing not in ("error", "skip"):
+        raise ValueError("missing must be 'error' or 'skip'")
+
+
+def _paths(info: Any, key: str) -> list[str]:
+    if key not in info:
+        return []
+    v = info[key]
+    if isinstance(v, str):
+        return [v] if v else []
+    return [str(x) for x in np.asarray(v, dtype=object).ravel(order="F") if str(x)]
+
+
+def _present(fnames: Sequence[str], missing: str, what: str = "raw file") -> list[int]:
+    """0-based indices of the files that exist; raise for an absent one with ``'error'``."""
+    present = [i for i, f in enumerate(fnames) if Path(f).is_file()]
+    absent = [Path(fnames[i]).name for i in range(len(fnames)) if i not in present]
+    if absent and missing == "error":
+        raise FileNotFoundError(f"couldn't find {what} {', '.join(absent)}")
+    if absent:
+        log.warning("%s(s) absent, processing the present stacks only: %s", what, ", ".join(absent))
+    if not present:
+        raise FileNotFoundError(f"no {what} of this experiment is present")
+    return present
+
+
+def _frames_to_read(n_frames: int, n_layers: int, max_frames: int | None) -> int:
+    if max_frames is None:
+        return int(n_frames)
+    if max_frames < n_layers:
+        raise ValueError(f"max_frames must be at least the number of layers ({n_layers})")
+    return int(min(n_frames, (int(max_frames) // n_layers) * n_layers))
+
+
+def _read_layers(fname: str, n_layers: int, n_read: int | None) -> tuple[list[np.ndarray], int]:
+    """First ``n_read`` frames of one ``.bin`` file split by layer (in-memory int16 copies).
+
+    Returns the layers and the number of frames of the file (``load_bin`` ``nbr_frames``).
+    """
+    b = load_bin(fname, n_layers)
+    n_file = int(np.ravel(b.nbr_frames)[0])
+    n = n_file if n_read is None else int(n_read)
+    if n > n_file:
+        raise ValueError(f"{Path(fname).name} has {n_file} frames, {n} were requested")
+    per_layer = n // n_layers
+    return [np.array(lay[:, :, :per_layer]) for lay in b.data], n_file
+
+
+def _rotate_layers(layers: list, fnames: Sequence[str]) -> list:
+    for stack, k in _LAYER_SHIFT_STACKS.items():
+        if any(f"S1-T{stack}" in Path(f).name for f in fnames):
+            log.warning("layer order of stack %d rotated by %d (as load_bin.m)", stack, k)
+            k = k % len(layers)
+            return layers[-k:] + layers[:-k] if k else layers
+    return layers
+
+
+def _cells(value: Any) -> list:
+    """A MATLAB ``1 x n`` cell (object array, list or single value) as a list."""
+    if isinstance(value, np.ndarray) and value.dtype == object:
+        return list(value.ravel(order="F"))
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _n_items(value: Any) -> int:
+    """``size(x, 2)`` of a struct (array) as MATLAB reports it."""
+    if isinstance(value, np.ndarray):
+        return int(value.shape[1]) if value.ndim >= 2 else int(value.size)
+    if isinstance(value, (list, tuple)):
+        return len(value)
+    return 1
+
+
+def _first_item(value: Any) -> Any:
+    items = _cells(value) if not isinstance(value, MatStruct) else [value]
+    return items[0] if items else MatStruct()
+
+
+def _has_field(value: Any, name: str) -> bool:
+    item = _first_item(value)
+    return isinstance(item, dict) and name in item
+
+
+def _without_field(layer: Any, name: str) -> Any:
+    """A layer's ROI struct array without field ``name`` (unchanged when no ROI has it)."""
+    items = [layer] if isinstance(layer, MatStruct) else _cells(layer)
+    if not any(isinstance(r, dict) and name in r for r in items):
+        return layer
+    out = np.empty((1, len(items)), dtype=object)
+    out[0, :] = [MatStruct((k, v) for k, v in r.items() if k != name) for r in items]
+    return out
+
+
+def _checked_frame_count(frame_times: np.ndarray, n_frames: int, n_layers: int) -> int:
+    """Frames of one stack to read after ``load_exp.m``'s check against the aux frame times."""
+    n_aux = int(frame_times.size)
+    if n_aux == n_frames:
+        return n_frames
+    dt = np.diff(frame_times)
+    regular = dt.size > 0 and np.max(dt) / np.median(dt) < 1.5
+    if regular and n_aux > n_frames:
+        log.warning("NC WARNING! Probably scanning too fast for FPGA to stop in the same frame "
+                    "--- %d frame(s) too many ---", n_aux - n_frames)
+        return n_frames
+    if regular and n_aux < n_frames:
+        log.warning("CRITICAL WARNING! looks like a crashed stack where line galvo stopped running "
+                    "--- %d frame(s) too few ---", n_frames - n_aux)
+        return n_layers * (n_aux // n_layers)
+    if n_aux > n_frames:
+        log.warning("CRITICAL WARNING! This looks like a HD full crash file - careful this is a hack "
+                    "that only rarely works --- %d frame(s) too many ---", n_aux - n_frames)
+        return n_frames
+    raise RuntimeError("Critical error - aux frames and bin frames do not match "
+                       "(aux data longer than it should be)")
+
+
+class _Registered(NamedTuple):
+    data: list
+    """Registered stacks per layer (int16)."""
+    rows: np.ndarray
+    """0-based rows of the loaded frames in the per-layer time line of the adata file."""
+
+
+def _load_registered(fnames: Sequence[str], aux_files: Sequence[str], adata: Adata, n_layers: int,
+                     missing: str, max_frames: int | None) -> _Registered:
+    """``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` for one channel: read, shift, correct line shift.
+
+    Frames per file come from ``adata.nbr_frames`` after the check against the aux frame
+    times; the shifts of the frames read are taken from ``adata.dx``/``adata.dy`` at the
+    file's position in the experiment.
+    """
+    nbr = np.ravel(np.asarray(adata["nbr_frames"], dtype=np.float64)).astype(np.int64)
+    if nbr.size != len(fnames):
+        raise ValueError(f"adata has nbr_frames for {nbr.size} files, the ExpLog lists {len(fnames)}")
+    wanted = [i for i in range(len(fnames)) if nbr[i] > 0]
+    present = _present([fnames[i] for i in wanted], missing)
+    present = [wanted[i] for i in present]
+    dx = [np.ravel(np.asarray(v, dtype=np.float64)) for v in _cells(adata["dx"])]
+    dy = [np.ravel(np.asarray(v, dtype=np.float64)) for v in _cells(adata["dy"])]
+    offsets = np.concatenate([[0], np.cumsum(nbr)]) // n_layers
+    layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
+    rows = []
+    for i in present:
+        if i >= len(aux_files) or not Path(aux_files[i]).is_file():
+            raise FileNotFoundError(f"no aux (.lvd) file for {Path(fnames[i]).name}")
+        ft = get_frame_times(load_lvd(aux_files[i]).data[1])
+        n_ok = _checked_frame_count(ft, int(nbr[i]), n_layers)
+        n_read = _frames_to_read(n_ok, n_layers, max_frames)
+        lay, _ = _read_layers(fnames[i], n_layers, n_read)
+        for k in range(n_layers):
+            layers[k].append(lay[k])
+        rows.append(np.arange(offsets[i], offsets[i] + n_read // n_layers))
+    rows_all = np.concatenate(rows)
+    data = []
+    for k in range(min(n_layers, len(dx))):
+        d = np.concatenate(layers[k], axis=2) if len(layers[k]) > 1 else layers[k][0]
+        d = shift_data(d, dx[k][rows_all], dy[k][rows_all])
+        d = correct_line_shift(d, d.astype(np.float64).mean(axis=2)).data
+        data.append(d)
+    for k in range(len(dx), n_layers):
+        data.append(np.concatenate(layers[k], axis=2))
+    return _Registered(data, rows_all)
+
+
+# ----------------------------------------------------------------------------- register_bin
+def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: str = "error",
+                     max_frames: int | None = None,
+                     check_figure_dir: str | Path | None = None) -> Path:
+    """Register the two-photon raw data of an experiment and create its adata file.
+
+    Port of the ExpID shell of calliope ``05_LoadData/register_bin.m`` (as called by
+    ``04_Calliope/kalliope_callback_register_exp.m``): the ``.bin`` files of the experiment
+    (``site.exp_info(exp_id).fnames``, second channel ``sec_fnames``) are read with
+    :func:`calliopy.io.load_bin`, the piezo layer count and z-step settings come from the
+    ``.ini`` file of the first file, :func:`calliopy.twophoton.register_bin` registers
+    them and :func:`calliopy.twophoton.save_register_bin_results` writes
+    ``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.mat``.
+
+    Parameters
+    ----------
+    site : Site
+        Data locations and ExpLog.
+    exp_id : int
+        Experiment ID.
+    reg_on_ch : int, default 1
+        Channel to register on (1 or 2); forced to 1 without a second channel.
+    missing : {'error', 'skip'}
+        ``'error'``: raise ``FileNotFoundError`` when a ``.bin`` file of a stack is absent
+        (MATLAB). ``'skip'``: register the stacks that are present; see Notes.
+    max_frames : int, optional
+        Read only the first ``max_frames`` frames of every file (rounded down to whole
+        layer cycles; at least 30 frames per layer are needed for the template). Not in
+        MATLAB.
+    check_figure_dir : path, optional
+        Folder under which the registration check figure is saved as
+        ``<check_figure_dir>/<user>/<animal>/CheckReg-<site>_v<k>.png``; no figure when
+        None.
+
+    Returns
+    -------
+    pathlib.Path
+        The adata file. When it already exists nothing is done (MATLAB: "Adata file
+        already exists. Skipping.") and its path is returned.
+
+    Notes
+    -----
+    With ``missing='skip'`` (or ``max_frames``) the file keeps MATLAB's layout: ``fnames``
+    and ``aux_files`` list every stack of the ExpLog; ``nbr_frames`` (``1 x nFiles``)
+    holds the frames registered from each file, **0 for an absent file**; ``dx``/``dy``
+    hold one shift per registered frame. ``template``, ``act_map`` (and the line-shift
+    estimate and the pad value they rest on) are computed from the registered frames
+    only, so they differ from a registration of the whole experiment.
+    ``template_sec`` has one plane per file, NaN for an absent one.
+
+    Differences from MATLAB
+    -----------------------
+    - Locations come from ``site``; the adata file is found by name only
+      (``Adata-S1-T<exp_id>.mat``; MATLAB's ``find_adata_file`` also finds other names).
+    - The ``.ini`` file is read as MATLAB's ``readini`` reads it also when
+      :func:`calliopy.io.read_ini` rejects it (conflicting tags).
+    - The registration check figure is saved only when ``check_figure_dir`` is given,
+      under that folder (MATLAB: a fixed sub-folder of the adata root).
+    - ``missing`` and ``max_frames`` are additions.
+    - Kept from MATLAB: the layer rotation that ``load_bin.m`` applies to stack 231419.
+    """
+    _check_missing(missing)
+    exp_id = int(exp_id)
+    path = site.adata_path(exp_id)
+    if path.is_file():
+        log.info("Adata file already exists. Skipping.")
+        return path
+    info = site.exp_info(exp_id)
+    fnames = _paths(info, "fnames")
+    sec_fnames = _paths(info, "sec_fnames")
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id} has no .bin files in the ExpLog")
+    present = _present(fnames, missing, ".bin file")
+    if sec_fnames:
+        if len(sec_fnames) != len(fnames):
+            raise ValueError("main and second channel list different numbers of files")
+        sec_ok = set(_present(sec_fnames, missing, "second-channel .bin file"))
+        present = [i for i in present if i in sec_ok]
+        if not present:
+            raise FileNotFoundError("no stack has both channels present")
+    else:
+        reg_on_ch = 1
+    n_layers, zstep, flayer = _ini_layer_settings(fnames[present[0]][:-3] + "ini")
+
+    def read(names):
+        layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
+        nbr = np.zeros(len(names))
+        for i in present:
+            n_file = int(np.ravel(load_bin(names[i], n_layers).nbr_frames)[0])
+            n_read = _frames_to_read(n_file, n_layers, max_frames)
+            lay, _ = _read_layers(names[i], n_layers, n_read)
+            for k in range(n_layers):
+                layers[k].append(lay[k])
+            nbr[i] = n_read
+        out = [np.concatenate(x, axis=2) if len(x) > 1 else x[0] for x in layers]
+        return _rotate_layers(out, names), nbr
+
+    data, nbr_frames = read(fnames)
+    sec_data = read(sec_fnames)[0] if sec_fnames else None
+    if zstep <= 0 and data[0].shape[2] < _TEMPLATE_FRAMES[-1] + 1:
+        raise ValueError(f"at least {_TEMPLATE_FRAMES[-1] + 1} frames per layer are needed "
+                         f"for the registration template, {data[0].shape[2]} were read")
+    log.info("registering experiment %d: %d layer(s), %d frame(s) per layer",
+             exp_id, n_layers, data[0].shape[2])
+    result = register_bin(data, nbr_frames.reshape(1, -1), sec_data=sec_data, reg_on_ch=reg_on_ch,
+                          template_frames=_TEMPLATE_FRAMES, fpga_frames_zstep=zstep,
+                          fpga_frames_layer=flayer)
+    del data, sec_data
+    save_register_bin_results(path, result, aux_files=_paths(info, "aux_files"), fnames=fnames,
+                              mouse_id=str(info["mouse_id"]), user_id=str(info["userID"]))
+    if check_figure_dir is not None and "mean_data" not in result:
+        fig = plot_check_registration(result["dx"], result["dy"], result["template"])
+        folder = Path(check_figure_dir) / str(info["userID"]) / str(info["mouse_id"])
+        save_check_registration_figure(fig, folder, int(info["site_id"]))
+    return path
+
+
+# ----------------------------------------------------------------------------- calc_act
+def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str = "error",
+                 override: bool = False, max_frames: int | None = None) -> Path:
+    """Calculate ROI and neuropil activity and projections and write them into the adata file.
+
+    Port of the ExpID shell of calliope ``11_TwoPhoton/calc_act.m`` for two-photon data:
+    the checks on the adata file, ``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` (raw frames
+    shifted with the adata's ``dx``/``dy`` and line-shift corrected),
+    :func:`calliopy.twophoton.calc_act` and
+    :func:`calliopy.twophoton.save_calc_act_results`.
+
+    Parameters
+    ----------
+    site : Site
+        Data locations and ExpLog.
+    exp_id : int
+        Experiment ID.
+    calc_on_ch : int, default 1
+        Channel of the ROI activity (1 main, 2 second channel).
+    missing : {'error', 'skip'}
+        ``'error'``: raise ``FileNotFoundError`` when a raw file (``.bin`` or ``.lvd``) of a
+        stack is absent (MATLAB). ``'skip'``: use the stacks that are present; see Notes.
+    override : bool, default False
+        Recompute even when the activity exists (MATLAB ``override``).
+    max_frames : int, optional
+        Read only the first ``max_frames`` frames of every file. Not in MATLAB.
+
+    Returns
+    -------
+    pathlib.Path
+        The adata file (also when MATLAB's checks stop before computing: no ROIs selected,
+        activity already calculated, z-stack; this is logged).
+
+    Raises
+    ------
+    FileNotFoundError
+        No adata file (MATLAB: "Found no Adata file - register data and select ROIs
+        first") or an absent raw file with ``missing='error'``.
+    ValueError
+        The adata file is not two-photon data (widefield data:
+        ``calc_widefield_act_exp``).
+
+    Notes
+    -----
+    With ``missing='skip'`` or ``max_frames`` the ROI and neuropil ``activity`` hold only
+    the frames read (``[nFramesRead x 1]``, in the order of the files), and the pad value
+    of the shift, the line-shift estimate and the ``projections`` rest on those frames.
+    ``projections`` is written only when the file has none (MATLAB's ``add_variable``).
+
+    Differences from MATLAB
+    -----------------------
+    - ``ROI_fissa`` is not run (FISSA is not a dependency): ``activity_fissa_corrected``
+      is not written, and when the ROI activity is recomputed an existing
+      ``activity_fissa_corrected`` (from an earlier MATLAB run) is removed from the ROIs,
+      since it no longer belongs to the new ``activity``.
+    - ``calc_on_ch=2`` loads both channels: MATLAB loads only the second one and then
+      fails computing the neuropil and projections on the main channel (``data``
+      undefined).
+    - The shifts of each file's frames are taken at the file's position in ``dx``/``dy``
+      also when the aux check shortens a stack (MATLAB then used the first shifts of the
+      vector for all frames, misaligning the later stacks).
+    - The ``.ach`` file is not read (only the frame channel of the ``.lvd`` is needed).
+    - ``override == 2`` (compute without saving) is not ported.
+    """
+    _check_missing(missing)
+    if calc_on_ch not in (1, 2):
+        raise ValueError("calc_on_ch must be 1 or 2")
+    exp_id = int(exp_id)
+    path = site.adata_path(exp_id)
+    if not path.is_file():
+        raise FileNotFoundError("Found no Adata file - register data and select ROIs first")
+    adata = Adata(path)
+    names = set(adata.variables)
+    if "mean_data" in names:
+        log.info("This is probably a Z stack - aborting calc act.")
+        return path
+    fn = _cells(adata["fnames"]) if "fnames" in names else []
+    if not fn or str(fn[0]).endswith(".wid"):
+        raise ValueError("This is widefield data: use calc_widefield_act_exp")
+    if not str(fn[0]).endswith(".bin"):
+        raise ValueError("This is an unknown type of experiment (or no fnames in Adata file)")
+    rois = _cells(adata["ROIs"])
+    skip_act_calc = False
+    if not override:
+        if all(_n_items(r) == 1 for r in rois):
+            log.info("No ROIs selected - select ROIs before calculating activity")
+            return path
+        if all(_has_field(r, "activity") for r in rois):
+            np_cells = _cells(adata["np"]) if "np" in names else []
+            if "projections" not in names or not (np_cells and _has_field(np_cells[0], "indices")):
+                log.info("Projections and NP have not been calculated - will add these now")
+                skip_act_calc = True
+            else:
+                log.info("ROI activity already calculated")
+                return path
+    info = site.exp_info(exp_id)
+    fnames = _paths(info, "fnames")
+    aux_files = _paths(info, "aux_files")
+    present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
+    n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
+    main = _load_registered(fnames, aux_files, adata, n_layers, missing, max_frames)
+    sec = None
+    if calc_on_ch == 2:
+        sec_fnames = _paths(info, "sec_fnames")
+        if not sec_fnames:
+            raise ValueError("calc_on_ch=2 but the experiment has no second channel")
+        sec = _load_registered(sec_fnames, aux_files, adata, n_layers, missing, max_frames).data
+    if not skip_act_calc:  # ROI_fissa is not run: drop a FISSA trace of an earlier run
+        rois = [_without_field(r, "activity_fissa_corrected") for r in rois]
+    template0 = np.asarray(_cells(adata["template"])[0])
+    log.info("Calculating activity")
+    res = calc_act(main.data, rois, sec_data=sec, calc_on_ch=calc_on_ch,
+                   n_pixels=int(template0.size), recalc_rois=not skip_act_calc)
+    save_calc_act_results(path, res, rois_recalculated=not skip_act_calc)
+    log.info("----Done calculating activity of Exp!----")
+    return path
+
+
+# ----------------------------------------------------------------------------- tpi_adata_check
+def _stored_rows(rois: list, rows: np.ndarray, n_full: int) -> list:
+    """ROIs with ``activity`` cut to the frames loaded (when it covers the whole experiment)."""
+    out = []
+    for layer in rois:
+        items = []
+        for r in _cells(layer) if not isinstance(layer, MatStruct) else [layer]:
+            r = MatStruct(r)
+            act = np.asarray(r["activity"])
+            if act.shape[0] == n_full and n_full != rows.size:
+                r["activity"] = act[rows]
+            elif act.shape[0] != rows.size:
+                raise ValueError(f"stored activity has {act.shape[0]} frames, {rows.size} were loaded")
+            items.append(r)
+        out.append(items)
+    return out
+
+
+def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", recheck: bool = False,
+                        max_frames: int | None = None) -> Path:
+    """Check the adata file of a two-photon experiment against its raw data (``check_raw``).
+
+    Port of the ExpID shell of calliope ``11_TwoPhoton/tpi_adata_check.m`` for one ExpID:
+    the skips (already checked in the ExpLog, no adata file, incomplete adata:
+    :func:`calliopy.twophoton.tpi_adata_incomplete`), the site's ROIs for the alignment
+    check, ``load_exp(ExpID, {'525.bin'})``, :func:`calliopy.twophoton.tpi_adata_check`
+    and :func:`calliopy.twophoton.save_tpi_adata_check_results`.
+
+    The ExpLog raw-data status is **not** updated (MATLAB ``update_raw_data_status``):
+    the database is read-only here. The result is only written into the adata file as
+    ``check_raw`` (``passed``, ``roi_similarity``, ``act_similarity``).
+
+    Parameters
+    ----------
+    site : Site
+        Data locations and ExpLog.
+    exp_id : int
+        Experiment ID.
+    missing : {'error', 'skip'}
+        ``'error'``: raise when a raw file of a stack is absent (MATLAB). ``'skip'``: check
+        on the stacks that are present: the stored activity is compared on the frames of
+        those stacks only.
+    recheck : bool, default False
+        Check also when the ExpLog already has a raw-data status (MATLAB skips). Not in
+        MATLAB.
+    max_frames : int, optional
+        Read only the first ``max_frames`` frames of every file. Not in MATLAB.
+
+    Returns
+    -------
+    pathlib.Path
+        The adata file (also when the check is skipped; the reason is logged).
+
+    Differences from MATLAB
+    -----------------------
+    - No ExpLog update (see above); ``recheck``, ``missing`` and ``max_frames`` are
+      additions.
+    - A project whose main channel is not ``ch525`` raises ``ValueError``: MATLAB
+      requests ``'525.bin'`` and fails when that is not the main channel.
+    """
+    _check_missing(missing)
+    exp_id = int(exp_id)
+    path = site.adata_path(exp_id)
+    el = site.exp_log()
+    rows_el = exp_log_rows(el, exp_id)
+    if rows_el.size == 0:
+        raise LookupError(f"no experiment {exp_id} in the ExpLog")
+    status = np.asarray(el["rawdatastatus"], dtype=object)[rows_el[0]]
+    try:
+        checked = not math.isnan(float(np.ravel(np.asarray(status, dtype=np.float64))[0]))
+    except (TypeError, ValueError, IndexError):
+        checked = False
+    if checked and not recheck:
+        log.info("ExpID %d is already checked - skipping", exp_id)
+        return path
+    if not path.is_file():
+        log.info("Found no Adata file - skipping")
+        return path
+    adata = Adata(path)
+    names = set(adata.variables)
+    if "ROIs" not in names:
+        log.info("Found no ROIs in adata file - skipping")
+        return path
+    values = {n: adata[n] for n in ("ROIs", "template", "act_map", "np", "projections") if n in names}
+    values["ROIs"] = _cells(values["ROIs"])
+    for n in ("template", "act_map", "np"):
+        if n in values:
+            values[n] = _cells(values[n])
+    if isinstance(values.get("projections"), dict):
+        values["projections"] = MatStruct((k, _cells(v)) for k, v in values["projections"].items())
+    reason = tpi_adata_incomplete(values)
+    if reason:
+        log.info("%s - skipping", reason)
+        return path
+    info = site.exp_info(exp_id)
+    pdef = site.defaults(site.project(exp_id))
+    if pdef.main_channel != "ch525":
+        raise ValueError("tpi_adata_check loads '525.bin', which is not the main channel of this project")
+    rois = values["ROIs"]
+    shapes = [np.shape(t) for t in values["template"]]
+    site_id = int(info["site_id"])
+    site_rois = site_shapes = None
+    if exp_id != site_id:
+        sa = Adata(site.adata_path(site_id))
+        site_rois = _cells(sa["ROIs"])
+        site_shapes = [np.shape(t) for t in _cells(sa["template"])]
+    fnames = _paths(info, "fnames")
+    present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
+    n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
+    reg = _load_registered(fnames, _paths(info, "aux_files"), adata, n_layers, missing, max_frames)
+    n_full = int(np.sum(np.asarray(adata["nbr_frames"], dtype=np.float64))) // n_layers
+    rois_cut = _stored_rows(rois, reg.rows, n_full)
+    chk = tpi_adata_check(rois_cut, reg.data, template_shapes=shapes, site_rois=site_rois,
+                          site_template_shapes=site_shapes, is_site=exp_id == site_id)
+    log.info("ExpID %d %s quality control (activity similarity %s, image similarity %s)", exp_id,
+             "passed" if chk["passed"] else "failed", np.ravel(chk["act_similarity"]),
+             chk["roi_similarity"])
+    save_tpi_adata_check_results(path, MatStruct(check_raw=chk))
+    return path

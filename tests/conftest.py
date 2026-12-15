@@ -8,6 +8,15 @@ the environment variable CALLIOPY_TESTDATA (kept outside this public repository)
         reference/   outputs of tests/matlab/make_reference.m at calliope r2003
 
 Without it, those tests are skipped; tests on synthetic files always run.
+
+Tests of the processing pipeline on recorded experiments (raw data in, adata out, compared
+with the adata files MATLAB wrote) need three more variables, see the ``pipeline`` fixture:
+
+    CALLIOPY_RAW_DATA_DIR    raw data root, <user>/<animal>/S1-T<stack>...
+    CALLIOPY_EXPLOG          ExpLog SQLite file (calliopy.explog.exp_log_to_sqlite) or MAT-file
+    CALLIOPY_ADATA_REF_DIR   adata root written by MATLAB (calliope r2003), <user>/<animal>/Adata-...
+
+Set CALLIOPY_PIPELINE_FULL=1 to run them on whole recordings instead of the first frames.
 """
 
 from __future__ import annotations
@@ -51,3 +60,46 @@ def matlab_ref(testdata):
         return load_mat(path)
 
     return get
+
+
+class PipelineData:
+    """Locations of the pipeline test data; ``site(adata_dir)`` gives a Site writing there."""
+
+    def __init__(self, raw_data_dir: Path, explog: Path, adata_ref_dir: Path, full: bool):
+        from calliopy.kalliope import Site
+
+        self.raw_data_dir = raw_data_dir
+        self.explog = explog
+        self.adata_ref_dir = adata_ref_dir
+        self.full = full
+        self.ref = Site(raw_data_dir, adata_ref_dir, explog)
+        """Site whose adata folder is the MATLAB reference (read only)."""
+
+    def site(self, adata_dir):
+        """A Site with the same raw data and ExpLog that writes adata under ``adata_dir``."""
+        from calliopy.kalliope import Site
+
+        return Site(self.raw_data_dir, adata_dir, self.explog, _exp_log=self.ref.exp_log())
+
+    def need(self, exp_id: int, *suffixes: str, stack: int | None = None) -> None:
+        """Skip the test unless the reference adata and the raw files ``S1-T<stack><suffix>`` exist."""
+        if not self.ref.adata_path(exp_id).is_file():
+            pytest.skip(f"no reference adata for experiment {exp_id}")
+        stack_id = int(self.ref.stack_ids(exp_id)[0]) if stack is None else int(stack)
+        folder = self.ref.adata_path(exp_id).parent.relative_to(self.adata_ref_dir)
+        for suffix in suffixes:
+            if not (self.raw_data_dir / folder / f"S1-T{stack_id}{suffix}").is_file():
+                pytest.skip(f"no raw file S1-T{stack_id}{suffix}")
+
+
+@pytest.fixture(scope="session")
+def pipeline() -> PipelineData:
+    """Raw data, ExpLog and MATLAB reference adata of the pipeline tests, or skip."""
+    names = ("CALLIOPY_RAW_DATA_DIR", "CALLIOPY_EXPLOG", "CALLIOPY_ADATA_REF_DIR")
+    values = [os.environ.get(n) for n in names]
+    if not all(values):
+        pytest.skip(f"{', '.join(names)} are not all set")
+    raw, explog, ref = (Path(v) for v in values)
+    if not (raw.is_dir() and explog.is_file() and ref.is_dir()):
+        pytest.skip("the pipeline test data locations do not exist")
+    return PipelineData(raw, explog, ref, os.environ.get("CALLIOPY_PIPELINE_FULL", "") == "1")

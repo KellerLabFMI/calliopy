@@ -1,0 +1,889 @@
+"""State and logic of kalliope's Data tab, without a window toolkit.
+
+Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn``,
+``UserDropDownValueChanged``, ``updateProjectList``, ``updateMice``, ``updateExpIDs``,
+``updateStackIDs``, ``updateInfo`` and the callbacks of the Data tab's buttons. A
+:class:`KalliopeSession` holds what the MATLAB app holds in its properties and list boxes,
+with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
+are arguments here; :mod:`calliopy.kalliope._window` asks them in tkinter.
+
+The other tabs of kalliope (mice and score sheets, projects, meta files, management) and
+the Data-tab buttons that write to the ExpLog database (Set acode, inspect failed, mark for
+deletion, reset wid check, set wid adata check) and the Spines tab are not ported here.
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import re
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from ._site import Site
+
+__all__ = [
+    "BATCH_CHOICES",
+    "CHECK_REG_CHOICES",
+    "FIX_REG_AVAILABLE",
+    "FIX_REG_METHODS",
+    "KalliopeSession",
+    "WidCheckFrames",
+    "parse_exp_ids",
+]
+
+log = logging.getLogger("calliopy.kalliope")
+
+SELECT_USER = "--select--"
+"""First item of the user list (MATLAB ``startupFcn``)."""
+
+BATCH_CHOICES = ("All project experiments", "Only this animal", "Manually select")
+"""The three answers of the batch questions of Register data, Calc act and check adata."""
+
+CHECK_REG_CHOICES = ("Entire SiteID", "Just seletected ExpIDs")
+"""Answers of Check reg for widefield data (MATLAB's spelling kept)."""
+
+FIX_REG_METHODS = (
+    "2p - Average z-planes",
+    "2p - Downsample in time",
+    "2p - Fix outliers",
+    "2p - Replace layers",
+    "Wid - Boundary20",
+    "Wid - Manual",
+)
+"""Items of MATLAB's ``FixRegMethodDropDown``."""
+
+FIX_REG_AVAILABLE = {"Wid - Manual": ""}
+FIX_REG_UNAVAILABLE = {
+    "2p - Average z-planes": "no ExpID-level register_exp_avgplanes (raw data and adata saving) yet",
+    "2p - Downsample in time": "no ExpID-level register_exp_downsample (raw data and adata saving) yet",
+    "2p - Fix outliers": "no ExpID-level register_exp_fixoutliers (raw data and adata saving) yet",
+    "2p - Replace layers": "no ExpID-level correct_dxdy (raw data and adata saving) yet",
+    "Wid - Boundary20": "no ExpID-level register_widefield_exp with frac_boundary/overwrite yet",
+}
+"""Fix reg methods that have no ExpID-level shell in calliopy yet, with the reason."""
+
+WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
+"""Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
+
+COLOURS = {
+    "green": "#008000",  # uistyle('FontColor', [0 0.5 0])
+    "magenta": "#ff00ff",
+    "red": "#ff0000",
+    "blue": "#0000ff",
+    "black": "#000000",
+}
+"""Font colours of the ExpIDs list (MATLAB ``updateExpIDs``)."""
+
+
+class WidCheckFrames(NamedTuple):
+    """Frames of MATLAB ``check_registration_widefield``.
+
+    ``exp_ids``: ExpIDs of the frames, the site's origin first; ``stacks``: one
+    ``(height, width, n)`` array per channel (``channels`` names them, ``('',)`` for single
+    channel data); ``ch_map``: for two-channel data the pair (``first_frame_ch525`` of the
+    origin, ``fliplr(first_frame_ch610)`` warped with ``tform_ch_map``) MATLAB shows with
+    ``compare_wid_frames``, else None.
+    """
+
+    exp_ids: tuple[int, ...]
+    stacks: tuple[np.ndarray, ...]
+    channels: tuple[str, ...]
+    ch_map: tuple[np.ndarray, np.ndarray] | None
+
+
+# ---------------------------------------------------------------------------------- helpers
+def _text(value: Any) -> str:
+    """A cell of a text column as str (``None``/NaN -> ``''``)."""
+    if value is None:
+        return ""
+    if isinstance(value, float) and np.isnan(value):
+        return ""
+    if isinstance(value, np.ndarray):
+        return "" if value.size == 0 else str(value.ravel()[0])
+    return str(value)
+
+
+def _num2str(value: Any) -> str:
+    """MATLAB ``num2str`` of an integer-valued ExpLog number."""
+    v = float(value)
+    return str(int(v)) if v.is_integer() else f"{v:.4g}"
+
+
+def _unique_stable(values: Sequence[Any]) -> tuple[list[Any], list[int]]:
+    """MATLAB ``[u, i] = unique(x, 'stable')``: first occurrences, in order (0-based ``i``)."""
+    seen: dict[Any, int] = {}
+    for i, v in enumerate(values):
+        if v not in seen:
+            seen[v] = i
+    return list(seen), list(seen.values())
+
+
+def parse_exp_ids(text: str) -> np.ndarray:
+    """ExpIDs typed at kalliope's prompt (MATLAB ``input('Which ExpIDs? (e.g. [10001:10004]): ')``).
+
+    Accepts what MATLAB's prompt is used for: numbers and ranges ``a:b`` or ``a:step:b``,
+    separated by spaces, commas or semicolons, with or without square brackets.
+
+    Returns
+    -------
+    numpy.ndarray
+        int64, in the typed order (MATLAB's ``intersect`` sorts them afterwards).
+
+    Raises
+    ------
+    ValueError
+        The text is not of that form (MATLAB would evaluate any expression).
+    """
+    body = text.replace("[", " ").replace("]", " ")
+    out: list[int] = []
+    for tok in re.split(r"[\s,;]+", body.strip()):
+        if not tok:
+            continue
+        parts = tok.split(":")
+        try:
+            nums = [int(float(p)) for p in parts]
+        except ValueError as err:
+            raise ValueError(f"cannot read ExpIDs from {text!r}") from err
+        if len(nums) == 1:
+            out.append(nums[0])
+        elif len(nums) == 2:
+            out.extend(range(nums[0], nums[1] + 1))
+        elif len(nums) == 3 and nums[1] != 0:
+            stop = nums[2] + (1 if nums[1] > 0 else -1)
+            out.extend(range(nums[0], stop, nums[1]))
+        else:
+            raise ValueError(f"cannot read ExpIDs from {text!r}")
+    return np.asarray(out, dtype=np.int64)
+
+
+def _tform_matrix(value: Any) -> np.ndarray | None:
+    """3x3 ``tform.A`` from an adata ``tform`` variable; None for an empty one.
+
+    Raises
+    ------
+    ValueError
+        The variable is a MATLAB object calliopy cannot decode.
+    """
+    if value is None:
+        return None
+    if isinstance(value, np.ndarray) and value.dtype != object:
+        if value.size == 0:
+            return None
+        if value.shape == (3, 3):
+            return value.astype(np.float64)
+    getter = value.get if hasattr(value, "get") else None
+    if getter is not None:
+        a = getter("A")
+        if a is not None and np.shape(a) == (3, 3):
+            return np.asarray(a, dtype=np.float64)
+        t = getter("T")
+        if t is not None and np.shape(t) == (3, 3):
+            return np.asarray(t, dtype=np.float64).T
+    raise ValueError("the adata file holds this transform as a MATLAB object that calliopy cannot decode")
+
+
+def _load_vars(path: Path, names: Sequence[str]) -> dict[str, Any]:
+    """The named variables of an adata file that exist in it (lazy reader)."""
+    from ..io import load_adata
+
+    ad = load_adata(path)
+    have = set(ad.variables)
+    return {n: ad[n] for n in names if n in have}
+
+
+# ---------------------------------------------------------------------------------- session
+class KalliopeSession:
+    """What kalliope's Data tab shows and does, for one :class:`~calliopy.kalliope.Site`.
+
+    Port of the Data tab of calliope ``kalliope.mlapp``. Every MATLAB callback is a method;
+    lists are kept as Python lists of display texts with a parallel list of colours.
+    Indices that select list items are 0-based.
+
+    Parameters
+    ----------
+    site : Site
+        Data locations and ExpLog.
+    missing : {'error', 'skip'}, default 'error'
+        Passed to the batch functions: fail when raw files of some stacks are absent (as
+        MATLAB), or process the stacks that are present.
+    match : {'contains', 'exact'}, default 'contains'
+        How project and mouse select ExpLog rows for the ExpIDs list and the batch buttons.
+        ``'contains'`` is MATLAB (``contains``: a mouse ``AB_1`` also selects ``AB_10``);
+        ``'exact'`` compares whole names.
+    clock : callable, optional
+        Returns the current ``datetime`` (for the info lines; tests replace it).
+
+    Attributes
+    ----------
+    users, user, alumni
+        User list (``'--select--'`` first, as MATLAB), selected user, Alumni check box.
+    projects, project
+        Project list of the user and the selected project.
+    mice, mouse
+        Mice of the project (sorted, as MATLAB ``unique``) and the selected mouse.
+    exp_ids, site_ids_of_mouse, exp_items, exp_colours, exp_selection
+        ExpIDs of the mouse (ExpLog order), their site IDs, display texts, font colours
+        (keys of :data:`COLOURS`) and the 0-based selected items.
+    site_id, exp_group
+        Site of the first selected ExpID and the ExpIDs of the mouse at that site.
+    stack_items, file_types, file_selection
+        StackIDs list texts, Files list and the 0-based selected file types.
+    adata_list
+        ExpIDs that have an adata file (int64).
+    info_lines
+        Lines of the info area, newest first (MATLAB ``updateInfo``).
+    loaded, loaded_exp_id
+        Result of the last Load (:func:`calliopy.data.load_exp`) and its ExpID.
+    stop_on_error
+        Stop a batch at the first failing experiment (MATLAB) or continue.
+    """
+
+    def __init__(self, site: Site, *, missing: str = "error", match: str = "contains",
+                 clock: Callable[[], datetime.datetime] | None = None):
+        if missing not in ("error", "skip"):
+            raise ValueError("missing must be 'error' or 'skip'")
+        if match not in ("contains", "exact"):
+            raise ValueError("match must be 'contains' or 'exact'")
+        self.site = site
+        self.missing = missing
+        self.match = match
+        self.stop_on_error = True
+        self.clock = clock or datetime.datetime.now
+        self.users: list[str] = [SELECT_USER]
+        self.user: str = SELECT_USER
+        self.alumni = False
+        self.user_was_selected = False
+        self.projects: list[str] = []
+        self.project: str = ""
+        self.mice: list[str] = []
+        self.mouse: str = ""
+        self.exp_ids = np.empty(0, dtype=np.int64)
+        self.site_ids_of_mouse = np.empty(0, dtype=np.int64)
+        self.exp_items: list[str] = []
+        self.exp_colours: list[str] = []
+        self.exp_selection: list[int] = []
+        self.site_id: int | None = None
+        self.exp_group = np.empty(0, dtype=np.int64)
+        self.stack_items: list[str] = []
+        self.file_types: list[str] = []
+        self.file_selection: list[int] = []
+        self.adata_list = np.empty(0, dtype=np.int64)
+        self.info_lines: list[str] = []
+        self.loaded: Any = None
+        self.loaded_exp_id: int | None = None
+        self.last_results: list = []
+        self._cache_of: Any = None
+        self._text_cache: dict[str, list[str]] = {}
+
+    # ------------------------------------------------------------------ ExpLog columns
+    def _col(self, name: str) -> np.ndarray:
+        return np.asarray(self.site.exp_log()[name])
+
+    def _text_col(self, name: str) -> list[str]:
+        table = self.site.exp_log()
+        if self._cache_of is not table:
+            self._cache_of, self._text_cache = table, {}
+        if name not in self._text_cache:
+            self._text_cache[name] = [_text(v) for v in np.asarray(table[name], dtype=object)]
+        return self._text_cache[name]
+
+    def _sel(self, column: str, value: str) -> np.ndarray:
+        """Boolean rows: MATLAB ``contains(ExpLog.<column>, value)`` (or ``strcmp``)."""
+        texts = self._text_col(column)
+        if self.match == "exact":
+            return np.array([t == value for t in texts], dtype=bool)
+        return np.array([value in t for t in texts], dtype=bool)
+
+    def _has_sqlite(self) -> bool:
+        ex = self.site.explog
+        return self.site.connection is not None or (ex is not None and Path(ex).suffix.lower() != ".mat")
+
+    def _query(self, fn: Callable, *args, **kwargs):
+        if self.site.connection is not None:
+            return fn(self.site.connection, *args, **kwargs)
+        con = self.site.connect()
+        try:
+            return fn(con, *args, **kwargs)
+        finally:
+            con.close()
+
+    # ------------------------------------------------------------------ info area
+    def update_info(self, message: str) -> str:
+        """Add a line on top of the info area (MATLAB ``updateInfo``).
+
+        The line is ``'HH:MM dd.mm.yy - <message>'`` (MATLAB ``datestr(now,'HH:MM dd.mm.yy')``).
+        """
+        line = f"{self.clock().strftime('%H:%M %d.%m.%y')} - {message}"
+        self.info_lines.insert(0, line)
+        return line
+
+    # ------------------------------------------------------------------ startup and user
+    def pis(self) -> list[str]:
+        """PI user names (MATLAB ``getExpLogPIs``, or ``getExpLogPIs('all')`` with Alumni).
+
+        From the SQLite ExpLog's PI table; for an ExpLog MAT-file (no PI table) the sorted
+        PIs of the ExpLog table.
+        """
+        if self._has_sqlite():
+            from ..explog import get_exp_log_pis
+
+            return [_text(p) for p in self._query(get_exp_log_pis, "all" if self.alumni else None)]
+        return sorted({t for t in self._text_col("pi") if t})
+
+    def startup(self) -> None:
+        """MATLAB ``startupFcn``: user list, ExpLog and the list of adata files.
+
+        Differences from MATLAB
+        -----------------------
+        The adata list is read from the adata folder (:meth:`Site.adata_exp_ids`); MATLAB
+        loads a cached ``adata_list.mat`` and the user error log from the adata folder.
+        """
+        self.users = [SELECT_USER, *self.pis()]
+        self.site.exp_log()
+        self.adata_list = self.site.adata_exp_ids()
+        self.user_was_selected = False
+        log.info("kalliope ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
+
+    def set_alumni(self, alumni: bool) -> None:
+        """MATLAB ``AlumniCheckBoxValueChanged``: all PIs or the active ones."""
+        self.alumni = bool(alumni)
+        self.users = [SELECT_USER, *self.pis()]
+
+    def user_projects(self, uname: str) -> list[str]:
+        """Projects of a user (MATLAB ``getExpLogProjects('uname', uname)``).
+
+        Project IDs whose PI list contains ``uname``. For an ExpLog MAT-file (no project
+        table): the sorted projects of the ExpLog rows whose PI contains ``uname``.
+        """
+        if self._has_sqlite():
+            from ..explog import get_exp_log_projects
+
+            return [_text(p) for p in self._query(get_exp_log_projects, uname=uname).exp_log_projects]
+        rows = [p for p, u in zip(self._text_col("project"), self._text_col("pi")) if uname in u]
+        return sorted(set(rows))
+
+    def user_changed(self, uname: str) -> None:
+        """MATLAB ``UserDropDownValueChanged`` (Data-tab part).
+
+        Clears the info area, fills the project list (``updateProjectList``) and the mice
+        (``updateMice``). The mouse list, project panel, new-mouse defaults and meta-file
+        list of the other tabs and the user error-log message are not ported.
+        """
+        self.user_was_selected = True
+        self.user = uname
+        self.info_lines = []
+        self.update_project_list(uname)
+        self.update_mice()
+        self.users = [SELECT_USER, *self.pis()]
+
+    def update_project_list(self, uname: str) -> None:
+        """MATLAB ``updateProjectList``: projects of the user, ``{'none'}`` when there are none.
+
+        The selected project is kept when it is in the new list, else the first item is
+        selected (a MATLAB drop-down's rule when its items change).
+        """
+        projects = self.user_projects(uname)
+        self.projects = projects if projects else ["none"]
+        if self.project not in self.projects:
+            self.project = self.projects[0]
+
+    # ------------------------------------------------------------------ selection chain
+    def project_changed(self, project: str) -> None:
+        """MATLAB ``DataProjectDropDownValueChanged``."""
+        self.project = project
+        self.update_mice()
+
+    def update_mice(self) -> None:
+        """MATLAB ``updateMice``: mice of the project, last one selected.
+
+        Mice are ``unique(ExpLog.animalid(strcmp(ExpLog.project, project)))`` (sorted, exact
+        project name); the last is selected and the ExpIDs list is refilled.
+
+        Differences from MATLAB
+        -----------------------
+        When the project has no mice, the ExpIDs, StackIDs and Files lists are emptied;
+        MATLAB leaves the previous mouse's lists on screen.
+        """
+        proj = np.array([t == self.project for t in self._text_col("project")], dtype=bool)
+        animals = np.asarray(self._text_col("animalid"), dtype=object)[proj]
+        self.mice = sorted(set(animals.tolist()))
+        if self.mice:
+            self.mouse = self.mice[-1]
+            self.update_exp_ids()
+        else:
+            self.mouse = ""
+            self._clear_exp_lists()
+
+    def mice_changed(self, mouse: str) -> None:
+        """MATLAB ``DataMiceDropDownValueChanged``: ExpIDs of the mouse, info line with its name."""
+        self.mouse = mouse
+        self.update_exp_ids()
+        self.update_info(mouse)
+
+    def _clear_exp_lists(self) -> None:
+        self.exp_ids = np.empty(0, dtype=np.int64)
+        self.site_ids_of_mouse = np.empty(0, dtype=np.int64)
+        self.exp_items, self.exp_colours, self.exp_selection = [], [], []
+        self.site_id, self.exp_group = None, np.empty(0, dtype=np.int64)
+        self.stack_items, self.file_types, self.file_selection = [], [], []
+
+    def update_exp_ids(self) -> None:
+        """MATLAB ``updateExpIDs``: the ExpIDs list of the selected project and mouse.
+
+        Rows are ``contains(project) & contains(animalid)`` (see ``match``); ExpIDs are
+        ``unique(..., 'stable')``; site ID, comment and analysis code come from each ExpID's
+        first row. Text: ``'<expid> - <siteid> - <acode> - <comment>'`` with ``'*'`` for an
+        empty analysis code. Colour from the raw-data status of the ExpID's first ExpLog row
+        (status + 1: 3 green, 2 magenta, 1 red), otherwise blue when an adata file exists,
+        otherwise black.
+
+        The selected items are kept when their texts are still in the list, otherwise the
+        first item is selected. Then :meth:`update_stack_ids`.
+
+        Differences from MATLAB
+        -----------------------
+        An empty list empties the StackIDs and Files lists (MATLAB fails in
+        ``updateStackIDs``).
+        """
+        old = [self.exp_items[i] for i in self.exp_selection if i < len(self.exp_items)]
+        rows = np.flatnonzero(self._sel("project", self.project) & self._sel("animalid", self.mouse))
+        expid = self._col("expid")
+        ids, first = _unique_stable(expid[rows].tolist())
+        first_rows = rows[first] if rows.size else rows
+        self.exp_ids = np.asarray(ids, dtype=np.int64)
+        self.site_ids_of_mouse = self._col("siteid")[first_rows].astype(np.int64)
+        comments = np.asarray(self._text_col("comment"), dtype=object)[first_rows]
+        acodes = np.asarray(self._text_col("analysiscode"), dtype=object)[first_rows]
+        self.exp_items = [
+            f"{_num2str(e)} - {_num2str(s)} - {a if a else '*'} - {c}"
+            for e, s, a, c in zip(self.exp_ids, self.site_ids_of_mouse, acodes, comments)
+        ]
+        self.exp_colours = self._exp_colours(self.exp_ids)
+        keep = [i for i, t in enumerate(self.exp_items) if t in old]
+        self.exp_selection = keep if keep else ([0] if self.exp_items else [])
+        if not self.exp_items:
+            self._clear_exp_lists()
+            return
+        self.update_stack_ids()
+
+    def _exp_colours(self, exp_ids: np.ndarray) -> list[str]:
+        expid = self._col("expid")
+        status = np.asarray(self._col("rawdatastatus"), dtype=np.float64)
+        first_row: dict[int, int] = {}
+        for i, e in enumerate(expid.tolist()):
+            first_row.setdefault(int(e), i)
+        has_adata = np.isin(exp_ids, self.adata_list)
+        out = []
+        for k, e in enumerate(exp_ids.tolist()):
+            flag = status[first_row[int(e)]] + 1
+            if flag == 3:
+                out.append("green")
+            elif flag == 2:
+                out.append("magenta")
+            elif flag == 1:
+                out.append("red")
+            elif has_adata[k]:
+                out.append("blue")
+            else:
+                out.append("black")
+        return out
+
+    def exp_ids_changed(self, selection: Sequence[int]) -> None:
+        """MATLAB ``ExpIDsListBoxValueChanged``; ``selection``: 0-based selected items."""
+        sel = sorted({int(i) for i in selection if 0 <= int(i) < len(self.exp_items)})
+        if not sel:
+            raise ValueError("select at least one ExpID")
+        self.exp_selection = sel
+        self.update_stack_ids()
+
+    def files_changed(self, selection: Sequence[int]) -> None:
+        """Selection of the Files list (MATLAB ``FilesListBox.Value``); 0-based items."""
+        self.file_selection = sorted({int(i) for i in selection if 0 <= int(i) < len(self.file_types)})
+
+    def update_stack_ids(self) -> None:
+        """MATLAB ``updateStackIDs``: StackIDs and file types of the first selected ExpID.
+
+        StackIDs are all ExpLog rows of that ExpID, in ExpLog order, shown as
+        ``'<stackid> - <comment>'``. ``site_id`` is its site and ``exp_group`` the ExpIDs of
+        the mouse at that site. The Files list is :meth:`Site.file_types` or
+        ``{'no data'}``; the selected file types are kept when present, else the first item.
+
+        Differences from MATLAB
+        -----------------------
+        When the raw data folder of the experiment cannot be listed, the Files list is
+        ``{'no data'}`` and a warning is logged (MATLAB fails).
+        """
+        k = self.exp_selection[0]
+        exp_id = int(self.exp_ids[k])
+        rows = np.flatnonzero(self._col("expid") == exp_id)
+        self.site_id = int(self.site_ids_of_mouse[k])
+        self.exp_group = self.exp_ids[self.site_ids_of_mouse == self.site_id]
+        stack = self._col("stackid")[rows]
+        comments = np.asarray(self._text_col("comment"), dtype=object)[rows]
+        self.stack_items = [f"{_num2str(s)} - {c}" for s, c in zip(stack, comments)]
+        old = [self.file_types[i] for i in self.file_selection if i < len(self.file_types)]
+        try:
+            ftypes = list(self.site.file_types(exp_id))
+        except OSError as err:
+            log.warning("cannot list the raw files of exp %d: %s", exp_id, err)
+            ftypes = []
+        self.file_types = ftypes if ftypes else ["no data"]
+        keep = [i for i, t in enumerate(self.file_types) if t in old]
+        self.file_selection = keep if keep else [0]
+
+    # ------------------------------------------------------------------ selected things
+    @property
+    def selected_exp_ids(self) -> np.ndarray:
+        """ExpIDs of the selected items (MATLAB ``app.expIDs(app.ExpIDsListBox.ValueIndex)``)."""
+        return self.exp_ids[self.exp_selection]
+
+    def _first_selected(self) -> int:
+        if not self.exp_selection:
+            raise LookupError("no ExpID selected")
+        return int(self.exp_ids[self.exp_selection[0]])
+
+    @property
+    def selected_file_types(self) -> list[str]:
+        """Selected file types, without the ``'no data'`` placeholder."""
+        return [self.file_types[i] for i in self.file_selection if self.file_types[i] != "no data"]
+
+    def batch_exp_ids(self, answer: str, manual: Sequence[int] | str | None = None) -> np.ndarray:
+        """ExpIDs of a batch question (Register data, Calc act, check adata).
+
+        ``'All project experiments'``: ``unique`` ExpIDs whose project contains the selected
+        project; ``'Only this animal'``: also the mouse; ``'Manually select'``:
+        ``intersect(manual, <all project ExpIDs>)``. ``manual`` is a sequence of ExpIDs or
+        the text typed at MATLAB's prompt (:func:`parse_exp_ids`).
+
+        Returns
+        -------
+        numpy.ndarray
+            int64, sorted (MATLAB ``unique`` and ``intersect`` sort).
+        """
+        proj = self._sel("project", self.project)
+        expid = self._col("expid")
+        if answer == BATCH_CHOICES[0]:
+            return np.unique(expid[proj]).astype(np.int64)
+        if answer == BATCH_CHOICES[1]:
+            return np.unique(expid[proj & self._sel("animalid", self.mouse)]).astype(np.int64)
+        if answer == BATCH_CHOICES[2]:
+            if manual is None:
+                raise ValueError("'Manually select' needs the ExpIDs")
+            ids = parse_exp_ids(manual) if isinstance(manual, str) else np.asarray(manual, dtype=np.int64)
+            return np.intersect1d(ids, np.unique(expid[proj])).astype(np.int64)
+        raise ValueError(f"unknown answer {answer!r}")
+
+    def needs_channel_choice(self, exp_ids: Sequence[int]) -> bool:
+        """True when an experiment of the batch has a secondary channel (``sec_fnames``).
+
+        MATLAB then asks "This project contains 2 channels - which one do you want to
+        register on? [1/2]".
+        """
+        for e in exp_ids:
+            info = self.site.exp_info(int(e))
+            sec = info.get("sec_fnames") if hasattr(info, "get") else None
+            if sec is not None and np.size(sec) > 0:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ buttons
+    def data_load(self) -> Any:
+        """MATLAB ``DataLoadButtonPushed``: load the selected file types of the first ExpID.
+
+        :func:`calliopy.data.load_exp` with the site's locations and project channels; the
+        result is kept in :attr:`loaded` (MATLAB assigns the variables and ``loaded_exp``
+        into the base workspace).
+
+        Raises
+        ------
+        ValueError
+            No file type is selected.
+        """
+        from .. import data as _data
+
+        exp_id = self._first_selected()
+        ftypes = self.selected_file_types
+        if not ftypes:
+            raise ValueError("select the file types to load")
+        self.update_info(f"Loaded experiment {exp_id}")
+        log.info("Loading Exp --- %d --- %s", exp_id, self.clock().strftime("%d-%b-%Y %H:%M:%S"))
+        pdef = self.site.defaults(self.site.project(exp_id))
+        self.loaded = _data.load_exp(
+            exp_id, ftypes, self.site.exp_log(),
+            raw_data_dir=self.site.raw_data_dir, adata_dir=self.site.adata_dir,
+            main_channel=pdef.main_channel, secondary_channels=pdef.secondary_channels,
+            wid_name_shutter=pdef.wid_name_shutter, wid_name_trig=pdef.wid_name_trig)
+        self.loaded_exp_id = exp_id
+        return self.loaded
+
+    def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1) -> list:
+        """MATLAB ``RegisterdataButtonPushed`` after the question: register, then re-list adata.
+
+        :func:`calliopy.kalliope.register_exp` with this session's ``missing`` and
+        ``stop_on_error``; then the adata list is read again.
+        """
+        from .. import kalliope as _k
+
+        ids = [int(e) for e in exp_ids]
+        log.info("Batch registering %d ExpIDs", len(ids))
+        try:
+            self.last_results = _k.register_exp(self.site, ids, reg_on_ch=reg_on_ch,
+                                                missing=self.missing, stop_on_error=self.stop_on_error)
+        finally:
+            self.adata_list = self.site.adata_exp_ids()
+        return self.last_results
+
+    def calc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
+        """MATLAB ``CalcactButtonPushed`` after the questions (:func:`calliopy.kalliope.calc_act`)."""
+        from .. import kalliope as _k
+
+        ids = [int(e) for e in exp_ids]
+        self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch,
+                                        missing=self.missing, stop_on_error=self.stop_on_error)
+        return self.last_results
+
+    def check_adata(self, exp_ids: Sequence[int]) -> list:
+        """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.kalliope.adata_check`).
+
+        Differences from MATLAB
+        -----------------------
+        MATLAB takes back the ExpLog with the raw-data status the checks set; the calliopy
+        checks write into the adata files and leave the ExpLog unchanged, so the colours
+        are those of the ExpLog as read. The adata list is read again.
+        """
+        from .. import kalliope as _k
+
+        ids = [int(e) for e in exp_ids]
+        try:
+            self.last_results = _k.adata_check(self.site, ids, stop_on_error=self.stop_on_error)
+        finally:
+            self.adata_list = self.site.adata_exp_ids()
+        return self.last_results
+
+    def after_batch(self) -> None:
+        """Refresh the ExpIDs list after a batch (MATLAB ``updateExpIDs`` after check adata)."""
+        if self.mouse:
+            self.update_exp_ids()
+
+    def reload_adata(self) -> None:
+        """MATLAB ``ReloadadataButtonPushed``: list the adata files again and recolour."""
+        self.adata_list = self.site.adata_exp_ids()
+        if self.mouse:
+            self.update_exp_ids()
+
+    def list_failed(self) -> dict[int, bool]:
+        """MATLAB ``ListfailedButtonPushed`` (``kalliope_callback_list_failed_registration``).
+
+        For every ExpID of the project and mouse, whether a ``registration_parameters*``
+        variable of its adata file has ``status == 'FAILED'``
+        (:func:`calliopy.twophoton.registration_failed`); an ExpID without a readable adata
+        file counts as not failed ("ExpID %i is not registered. Skipping it"). The ExpIDs
+        list texts become ``'<expid> - <siteid>'`` with ``' - FAILED'`` appended.
+
+        Returns
+        -------
+        dict
+            ``{exp_id: failed}``.
+
+        Differences from MATLAB
+        -----------------------
+        Results are matched to the list by ExpID. MATLAB computes them for the sorted
+        ExpIDs and writes them by position into the list, which is in ExpLog order, so it
+        marks the wrong lines when the two orders differ.
+        """
+        from ..twophoton import registration_failed
+
+        proj = self._sel("project", self.project) & self._sel("animalid", self.mouse)
+        ids = np.unique(self._col("expid")[proj]).astype(np.int64)
+        failed: dict[int, bool] = {}
+        for e in ids.tolist():
+            try:
+                path = self.site.adata_path(e)
+                with_rp = _load_vars(path, [n for n in _adata_variables(path)
+                                            if n.startswith("registration_parameters")])
+                failed[e] = bool(registration_failed(with_rp))
+            except Exception:  # noqa: BLE001 - MATLAB: catch ME -> not registered
+                failed[e] = False
+                log.info("ExpID %i is not registered. Skipping it", e)
+        self.exp_items = [
+            f"{_num2str(e)} - {_num2str(s)}" + (" - FAILED" if failed.get(int(e), False) else "")
+            for e, s in zip(self.exp_ids, self.site_ids_of_mouse)
+        ]
+        return failed
+
+    # check reg ---------------------------------------------------------------------
+    def is_widefield(self, exp_id: int) -> bool:
+        """True when the ExpID info has widefield file lists (MATLAB ``CheckregButtonPushed``)."""
+        info = self.site.exp_info(int(exp_id), suppress_warning=False)
+        return any(k in info for k in WID_FIELDS)
+
+    def check_reg_exp_ids(self, answer: str) -> np.ndarray:
+        """ExpIDs of Check reg for widefield data.
+
+        ``'Entire SiteID'``: ``expIDs_in_siteID`` of the first selected ExpID;
+        ``'Just seletected ExpIDs'``: ``unique([site_id; selected])`` (sorted).
+        """
+        sel = self.selected_exp_ids
+        info = self.site.exp_info(int(sel[0]))
+        if answer == CHECK_REG_CHOICES[0]:
+            return np.asarray(info["expIDs_in_siteID"], dtype=np.int64).ravel()
+        if answer == CHECK_REG_CHOICES[1]:
+            return np.unique(np.concatenate([[int(info["site_id"])], sel])).astype(np.int64)
+        raise ValueError(f"unknown answer {answer!r}")
+
+    def check_registration_2p(self, exp_ids: Sequence[int]) -> list:
+        """Figures of MATLAB ``check_registration(ExpID)`` for each ExpID.
+
+        Loads ``dx``, ``dy``, ``template`` (and ``template_sec`` when present and not
+        empty) from the adata file and draws
+        :func:`calliopy.twophoton.plot_check_registration`. An ExpID whose adata cannot be
+        read is skipped with "couldn't load Adata for ExpID [..]" (MATLAB).
+
+        Returns
+        -------
+        list of (exp_id, Figure)
+
+        Differences from MATLAB
+        -----------------------
+        The figure title is ``'<mouse>  <ExpID>  <comment>'`` for all layouts (MATLAB names
+        only multi-layer figures); the shift-click registration log is not shown.
+        """
+        from ..twophoton import plot_check_registration
+
+        out = []
+        for e in [int(x) for x in exp_ids]:
+            try:
+                v = _load_vars(self.site.adata_path(e), ("dx", "dy", "template", "template_sec"))
+                dx, dy, template = v["dx"], v["dy"], v["template"]
+            except Exception as err:  # noqa: BLE001 - MATLAB: try load ... catch -> skip
+                log.warning("couldn't load Adata for ExpID [%i] (%s)", e, err)
+                continue
+            rows = np.flatnonzero(self._col("stackid") == e)
+            comment = self._text_col("comment")[rows[0]] if rows.size else ""
+            mouse = self._text_col("animalid")[rows[0]] if rows.size else ""
+            title = f"{mouse}  {e}  {comment}".strip()
+            out.append((e, plot_check_registration(dx, dy, template, title=title)))
+            sec = v.get("template_sec")
+            if sec is not None and np.size(sec) > 0:
+                out.append((e, plot_check_registration(dx, dy, sec, title=title + " (template_sec)")))
+        return out
+
+    def check_registration_widefield(self, exp_ids: Sequence[int]) -> WidCheckFrames:
+        """Frames of MATLAB ``check_registration_widefield(ExpIDs)``.
+
+        The site's origin ``first_frame`` followed by every other ExpID's ``first_frame``
+        warped with its ``tform`` (:func:`calliopy.widefield.warp_image`, output size of
+        the frame); an empty ``tform`` keeps the frame; an ExpID without a readable adata
+        file gives a black frame (MATLAB warns "Can't find Adata file"). Two-channel data
+        give one stack per channel (``tform_ch525``/``tform_ch610``) and the channel-map
+        pair of the origin.
+
+        Raises
+        ------
+        ValueError
+            The ExpIDs are not all of one site (MATLAB's error), or a transform is stored as
+            a MATLAB object calliopy cannot decode.
+
+        Differences from MATLAB
+        -----------------------
+        In the two-channel branch a missing adata file raises (as MATLAB, which has no
+        try there). Returned for display with :func:`calliopy.viewstack.view_stack`;
+        MATLAB opens the viewers itself.
+        """
+        from ..widefield import warp_image
+
+        ids = [int(e) for e in exp_ids]
+        siteid = self._col("siteid")
+        expid = self._col("expid")
+        sites = {int(siteid[np.flatnonzero(expid == e)[0]]) for e in ids if np.any(expid == e)}
+        if len(sites) != 1:
+            raise ValueError("All provided ExpIDs should belong to the same SiteID")
+        orig = sites.pop()
+        orig_path = self.site.adata_path(orig)
+        ov = _load_vars(orig_path, ("first_frame", "first_frame_ch525", "first_frame_ch610", "tform_ch_map"))
+        order = [orig] + [e for e in ids if e != orig]
+        if "first_frame" in ov:
+            base = np.asarray(ov["first_frame"])
+            frames = [base]
+            for e in order[1:]:
+                try:
+                    v = _load_vars(self.site.adata_path(e), ("first_frame", "tform"))
+                    ff = np.asarray(v["first_frame"])
+                except Exception:  # noqa: BLE001 - MATLAB: try load ... catch -> black frame
+                    log.warning("Can't find Adata file for ExpID %i. Will assign black frame", e)
+                    frames.append(np.zeros(base.shape[:2], dtype=base.dtype))
+                    continue
+                a = _tform_matrix(v.get("tform"))
+                frames.append(ff if a is None else warp_image(ff, a, ff.shape[:2]))
+            return WidCheckFrames(tuple(order), (np.stack(frames, axis=2),), ("",), None)
+        stacks = []
+        for ch in ("ch525", "ch610"):
+            frames = [np.asarray(ov[f"first_frame_{ch}"])]
+            for e in order[1:]:
+                v = _load_vars(self.site.adata_path(e), (f"first_frame_{ch}", f"tform_{ch}"))
+                ff = np.asarray(v[f"first_frame_{ch}"])
+                a = _tform_matrix(v.get(f"tform_{ch}"))
+                frames.append(ff if a is None else warp_image(ff, a, ff.shape[:2]))
+            stacks.append(np.stack(frames, axis=2))
+        b = np.fliplr(stacks[1][:, :, 0])
+        cm = _tform_matrix(ov.get("tform_ch_map"))
+        b = b if cm is None else warp_image(b, cm, b.shape[:2])
+        return WidCheckFrames(tuple(order), tuple(stacks), ("ch525", "ch610"), (stacks[0][:, :, 0], b))
+
+    # fix reg -----------------------------------------------------------------------
+    @staticmethod
+    def fix_reg_available(method: str) -> tuple[bool, str]:
+        """Whether a Fix reg method can run in calliopy, and why not."""
+        if method in FIX_REG_AVAILABLE:
+            return True, ""
+        if method in FIX_REG_UNAVAILABLE:
+            return False, FIX_REG_UNAVAILABLE[method]
+        raise ValueError(f"unknown Fix reg method {method!r}")
+
+    def fix_reg_manual_paths(self) -> tuple[int, Path, Path | None]:
+        """Adata files for "Wid - Manual" (MATLAB ``register_widefield_exp_manual``).
+
+        Uses the first selected ExpID ("This only works for 1 ExpID - using first"). The
+        origin is the adata file of the ExpID's site; None for a two-channel origin
+        (``tform_ch_map`` present: the channel map is fixed).
+
+        Returns
+        -------
+        (exp_id, adata_path, origin_adata_path)
+        """
+        if len(self.exp_selection) > 1:
+            log.info("This only works for 1 ExpID - using first")
+        e = self._first_selected()
+        path = self.site.adata_path(e)
+        if "tform_ch_map" in _adata_variables(path):
+            log.info("This is a 2ch origin - assuming you want to fix the channel alignment")
+            return e, path, None
+        site_id = int(self.site.exp_info(e)["site_id"])
+        return e, path, self.site.adata_path(site_id)
+
+    # roi data ----------------------------------------------------------------------
+    def roi_data_target(self) -> tuple[int, Path, Path | None]:
+        """Adata file RoiQuest opens for the first selected ExpID, and its chronic original.
+
+        As MATLAB ``RoiQuest(expID, 'explog', ExpLog)`` (``utils.expid2adataPath``).
+
+        Raises
+        ------
+        FileNotFoundError
+            The ExpID has no adata file.
+        """
+        from ..roiquest._load import expid2adata_path
+
+        e = self._first_selected()
+        path, orig = expid2adata_path(e, self.site.adata_dir, self.site.exp_log())
+        return e, Path(path), None if orig is None else Path(orig)
+
+
+def _adata_variables(path: Path) -> tuple[str, ...]:
+    from ..io import load_adata
+
+    return tuple(load_adata(path).variables)

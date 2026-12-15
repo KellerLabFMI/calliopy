@@ -89,6 +89,10 @@ def _column(values: list) -> np.ndarray:
     return out
 
 
+class _ExpLogTable(MatStruct):
+    """An ExpLog that :func:`as_exp_log` produced (so that it is not converted again)."""
+
+
 def as_exp_log(exp_log) -> MatStruct:
     """Bring an ExpLog into the calliopy layout (1-D column arrays, see the module doc).
 
@@ -99,7 +103,9 @@ def as_exp_log(exp_log) -> MatStruct:
     """
     if exp_log is None:
         raise ValueError("no ExpLog given")
-    out = MatStruct()
+    if isinstance(exp_log, _ExpLogTable):  # already in the calliopy layout
+        return exp_log
+    out = _ExpLogTable()
     for name, col in dict(exp_log).items():
         key = str(name).lower()
         if "suppresswarning" in key:
@@ -137,7 +143,7 @@ def _query(connection, sql: str) -> MatStruct:
     finally:
         with contextlib.suppress(Exception):  # closing is best effort, as MATLAB's release
             cur.close()
-    out = MatStruct()
+    out = _ExpLogTable()
     for j, name in enumerate(names):
         out[name] = _column([r[j] for r in rows])
     for name in ("comment", "analysiscode"):
@@ -213,8 +219,15 @@ def get_exp_log(
             warnings.warn(f"Couldn't query the ExpLog database ({err}); loading {Path(explog_file).name}",
                           stacklevel=2)
     if exp_log is None:
-        data = load_mat(explog_file)
-        exp_log = as_exp_log(data.get("ExpLog", data))
+        with open(explog_file, "rb") as fh:
+            is_v73 = b"MATLAB 7.3" in fh.read(128)
+        if is_v73:
+            data = load_mat(explog_file)
+            exp_log = as_exp_log(data.get("ExpLog", data))
+        else:  # MATLAB's default save format
+            from ._sqlite import load_exp_log_file
+
+            exp_log = load_exp_log_file(explog_file)
         if extended and "dob" not in exp_log:
             warnings.warn("the offline ExpLog has no extended fields", stacklevel=2)
     _cache["exp_log"] = exp_log

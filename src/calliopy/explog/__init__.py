@@ -29,6 +29,7 @@ from ._query import (
     qexp,
     remove_html,
 )
+from ._sqlite import connect_exp_log_sqlite, exp_log_to_sqlite, load_exp_log_file
 
 __all__ = [
     "EXPLOG_SQL",
@@ -41,8 +42,10 @@ __all__ = [
     "VectorDbResult",
     "as_exp_log",
     "clear_exp_log_cache",
+    "connect_exp_log_sqlite",
     "eid",
     "exp_log_rows",
+    "exp_log_to_sqlite",
     "expid2adata_path",
     "expid2raw_data_status",
     "format_qexp_output",
@@ -53,6 +56,7 @@ __all__ = [
     "get_mice_exp_log",
     "get_vector_db",
     "list_projects_exp_log",
+    "load_exp_log_file",
     "qexp",
     "read_info_from_exp_log",
     "remove_html",

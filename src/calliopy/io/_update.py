@@ -107,6 +107,14 @@ def _ref_targets(f: h5py.File, ds: h5py.Dataset) -> Iterable[h5py.HLObject]:
             continue
 
 
+def _object_address(obj: h5py.HLObject) -> int | None:
+    """Address of an HDF5 object in its file (None when the library does not give one)."""
+    try:
+        return int(h5py.h5o.get_info(obj.id).addr)
+    except Exception:  # pragma: no cover - library without address information
+        return None
+
+
 def _reachable_refs(
     f: h5py.File, roots: Iterable[h5py.HLObject], stop_when: set[str] | None = None
 ) -> set[str]:
@@ -115,10 +123,22 @@ def _reachable_refs(
     Follows group membership and object references in datasets (MATLAB stores
     references nowhere else). With ``stop_when``, the walk ends as soon as every
     name in it has been found.
+
+    Referenced objects are identified by their address in the file: asking HDF5 for the
+    name of a dereferenced object takes a search through ``#refs#``, which makes the walk
+    quadratic in the number of ``#refs#`` entries (hours on an adata file with many ROIs).
+    The name is looked up only for objects that are not direct members of ``#refs#``.
     """
     prefix = f"/{_REFS}/"
+    names: dict[int, str] = {}
+    refs_group = f.get(_REFS)
+    if refs_group is not None:
+        for key in refs_group:
+            addr = _object_address(refs_group[key])
+            if addr is not None:
+                names[addr] = prefix + key
     found: set[str] = set()
-    visited: set[str] = set()
+    visited: set[Any] = set()
     stack = list(roots)
     while stack:
         obj = stack.pop()
@@ -126,10 +146,16 @@ def _reachable_refs(
             stack.extend(obj.values())
         elif isinstance(obj, h5py.Dataset) and h5py.check_ref_dtype(obj.dtype) is h5py.Reference:
             for target in _ref_targets(f, obj):
-                name = target.name
-                if name is None or name in visited:
+                addr = _object_address(target)
+                name = names.get(addr) if addr is not None else None
+                if name is None:
+                    name = target.name
+                    if name is None:
+                        continue
+                key = addr if addr is not None else name
+                if key in visited:
                     continue
-                visited.add(name)
+                visited.add(key)
                 if name.startswith(prefix):
                     found.add(name)
                 stack.append(target)

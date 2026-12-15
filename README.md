@@ -29,16 +29,16 @@ The version is taken from git tags (e.g. tag `v0.1.0` gives version `0.1.0`).
 ## Porting progress
 
 Coverage of calliope (MATLAB, revision r2003) by calliopy, counted in `.m` files and computed
-from `docs/matlab_map.csv`. Last updated: 2026-11-27.
+from `docs/matlab_map.csv`. Last updated: 2026-12-14.
 
-**Overall: 299 of 382 MATLAB files (78.3 %).**
+**Overall: 301 of 382 MATLAB files (78.8 %).**
 
 | Folder | MATLAB files | Ported | Elsewhere | Deferred | Not ported | Not started | Coverage |
 |---|---|---|---|---|---|---|---|
 | `01_DataManagement` | 30 | 10 | 1 | 1 | 18 | 0 | 36.7 % |
 | `02_ExpLog` | 21 | 14 | 2 | 3 | 2 | 0 | 76.2 % |
 | `03_Network` | 2 | 1 | 0 | 0 | 1 | 0 | 50.0 % |
-| `04_Calliope` | 21 | 13 | 0 | 6 | 2 | 0 | 61.9 % |
+| `04_Calliope` | 21 | 15 | 0 | 4 | 2 | 0 | 71.4 % |
 | `05_LoadData` | 32 | 26 | 0 | 2 | 4 | 0 | 81.2 % |
 | `06_Library` | 21 | 9 | 3 | 1 | 8 | 0 | 57.1 % |
 | `07_ViewStack` | 3 | 3 | 0 | 0 | 0 | 0 | 100.0 % |
@@ -54,7 +54,7 @@ from `docs/matlab_map.csv`. Last updated: 2026-11-27.
 | `23_Prefs` | 4 | 0 | 0 | 0 | 4 | 0 | 0.0 % |
 | `24_ProjMeta` | 15 | 12 | 0 | 2 | 1 | 0 | 80.0 % |
 | repository root | 2 | 0 | 0 | 0 | 1 | 1 | 0.0 % |
-| **Total** | 382 | 278 | 21 | 22 | 56 | 5 | 78.3 % |
+| **Total** | 382 | 280 | 21 | 20 | 56 | 5 | 78.8 % |
 
 - *Ported*: the computation of the file is available in calliopy. Parts that need ExpLog,
   the database or writing adata files may still be deferred; `docs/matlab_map.csv` says which.
