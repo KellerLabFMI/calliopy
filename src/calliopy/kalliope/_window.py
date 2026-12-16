@@ -22,10 +22,10 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
+from . import _theme as theme
 from ._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
-    COLOURS,
     FIX_REG_METHODS,
     KalliopeSession,
 )
@@ -36,9 +36,7 @@ __all__ = ["KalliopeWindow", "run"]
 log = logging.getLogger("calliopy.kalliope")
 
 TITLE = "Kalliope v1.00 (calliopy)"
-_BG = "#262626"  # MATLAB [0.149 0.149 0.149]
-_FG = "#64d413"  # MATLAB [0.3922 0.8314 0.0745]
-_LAMP = {"ready": "#00c000", "busy": "#e00000"}
+_LAMP = {"ready": "#22c55e", "busy": "#ef4444"}
 
 _MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
 _MSG_CALC = "Do you want to calculate activity for all data?"
@@ -64,8 +62,9 @@ class _QueueHandler(logging.Handler):
 class _Tooltip:
     """Text shown under a widget while the mouse is over it (``text`` may change)."""
 
-    def __init__(self, widget: tk.Widget, text: str = ""):
+    def __init__(self, widget: tk.Widget, text: str = "", palette=None):
         self.widget, self.text, self.top = widget, text, None
+        self.palette = palette or (lambda: theme.palette(theme.DEFAULT))
         widget.bind("<Enter>", self.show, add="+")
         widget.bind("<Leave>", self.hide, add="+")
 
@@ -77,8 +76,8 @@ class _Tooltip:
         self.top = tk.Toplevel(self.widget)
         self.top.wm_overrideredirect(True)
         self.top.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.top, text=self.text, background="#ffffe0", relief="solid", borderwidth=1,
-                 wraplength=320, justify="left").pack()
+        tk.Label(self.top, text=self.text, background=self.palette().text, foreground=self.palette().surface,
+                 relief="flat", borderwidth=0, padx=8, pady=5, wraplength=320, justify="left").pack()
 
     def hide(self, _event=None):
         if self.top is not None:
@@ -101,6 +100,9 @@ class KalliopeWindow:
     threaded : bool, default True
         Run long steps in a worker thread. ``False`` runs them in the calling thread
         (tests).
+    theme_name : str, default 'normal'
+        Look of the window: 'normal', 'dark', 'oldschool' (MATLAB kalliope.mlapp) or
+        'matrix' (black and green); it can be changed in the window.
 
     Attributes
     ----------
@@ -114,7 +116,7 @@ class KalliopeWindow:
                       "check_adata", "reload_adata", "list_failed")
 
     def __init__(self, session: KalliopeSession, *, master: tk.Misc, dialogs=None,
-                 threaded: bool = True):
+                 threaded: bool = True, theme_name: str = theme.DEFAULT):
         if dialogs is None:
             from ..roiquest._tk_dialogs import TkDialogs
 
@@ -138,106 +140,231 @@ class KalliopeWindow:
 
         self.top = tk.Toplevel(master)
         self.top.title(TITLE)
-        self.top.configure(bg=_BG)
+        self.theme_name, self.palette = theme_name, theme.palette(theme_name)
+        self._listboxes: list[tk.Listbox] = []
+        self._combos: list[ttk.Combobox] = []
+        self._legend_dots: list = []
+        self.top.configure(bg=self.palette.bg)
+        self.fonts = theme.apply(self.top, self.palette)
+        self.top.minsize(760, 520)
+        self.top.geometry("1080x720")
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
         self.refresh()
         self._poll()
 
     # ------------------------------------------------------------------ layout
+    def _card(self, parent, title: str, *, legend=None) -> ttk.Frame:
+        """White panel with a small caps title; returns the inner frame (grid column 0 grows)."""
+        card = ttk.Frame(parent, style="K.Card.TFrame", padding=(theme.PAD, 8, theme.PAD, theme.PAD))
+        card.columnconfigure(0, weight=1)
+        head = ttk.Frame(card, style="K.CardInner.TFrame", padding=0)
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(head, text=title.upper(), style="K.Section.TLabel").pack(side="left")
+        if legend:
+            for text, colour in reversed(legend):
+                ttk.Label(head, text=text, style="K.Section.TLabel").pack(side="right", padx=(0, 8))
+                dot = ttk.Label(head, text="●", style="K.Section.TLabel",
+                                foreground=theme.status_colour(self.palette, colour))
+                dot.pack(side="right", padx=(0, 2))
+                self._legend_dots.append((dot, colour))
+        return card
+
+    def _scrolled(self, card: ttk.Frame, widget, row: int) -> None:
+        """Put ``widget`` in ``card`` at ``row`` (the row grows) with scroll bars shown only when needed."""
+        ys = theme.AutoScrollbar(card, orient="vertical", command=widget.yview, style="K.Vertical.TScrollbar")
+        xs = theme.AutoScrollbar(card, orient="horizontal", command=widget.xview,
+                                 style="K.Horizontal.TScrollbar")
+        widget.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        widget.grid(row=row, column=0, sticky="nsew")
+        ys.grid(row=row, column=1, sticky="ns", padx=(4, 0))
+        xs.grid(row=row + 1, column=0, sticky="ew", pady=(4, 0))
+        ys.grid_remove()
+        xs.grid_remove()
+        card.rowconfigure(row, weight=1)
+
+    def _list(self, card: ttk.Frame, row: int, **kw) -> tk.Listbox:
+        """Listbox in ``card`` at ``row``, see :meth:`_scrolled`."""
+        lb = tk.Listbox(card, exportselection=False, **kw)
+        theme.style_listbox(lb, self.fonts, self.palette)
+        self._scrolled(card, lb, row)
+        self._listboxes.append(lb)
+        return lb
+
+    def _combo(self, parent, var: tk.StringVar, width: int, **kw) -> ttk.Combobox:
+        cb = ttk.Combobox(parent, textvariable=var, state="readonly", width=width, **kw)
+        self._combos.append(cb)
+        return cb
+
+    # ------------------------------------------------------------------ themes
+    def set_theme(self, name: str) -> None:
+        """Switch to theme ``name`` (a key of :data:`calliopy.kalliope._theme.THEMES`).
+
+        Raises
+        ------
+        ValueError
+            Unknown theme.
+        """
+        pal = theme.palette(name)
+        self.theme_name, self.palette = name, pal
+        self.fonts = theme.apply(self.top, pal)
+        self.top.configure(bg=pal.bg)
+        self.theme_var.set(pal.label)
+        for lb in self._listboxes:
+            theme.style_listbox(lb, self.fonts, pal)
+        theme.style_text(self.info, self.fonts, pal)
+        for cb in self._combos:
+            theme.restyle_combobox(cb, self.fonts, pal)
+        self.lamp.configure(bg=pal.header_bg)
+        for dot, colour in self._legend_dots:
+            dot.configure(foreground=theme.status_colour(pal, colour))
+        self._colour_exp_list()
+
+    def on_theme(self) -> None:
+        """Theme drop-down changed."""
+        label = self.theme_var.get()
+        name = next((k for k, p in theme.THEMES.items() if p.label == label), theme.DEFAULT)
+        self.set_theme(name)
+
+    def _colour_exp_list(self) -> None:
+        s = self.session
+        for i, colour in enumerate((s.exp_colours + ["black"] * len(s.exp_items))[:len(s.exp_items)]):
+            self.exp_list.itemconfig(i, foreground=theme.status_colour(self.palette, colour))
+
     def _build(self) -> None:
         top = self.top
-        bar = tk.Frame(top, bg=_BG)
-        bar.pack(fill="x", padx=8, pady=6)
-        tk.Label(bar, text="User:", bg=_BG, fg=_FG, font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        top.columnconfigure(0, weight=1)
+        top.rowconfigure(1, weight=1)
+
+        # header: user and alumni on the left; ready lamp, theme and title on the right
+        bar = ttk.Frame(top, style="K.Header.TFrame", padding=(theme.PAD, 8))
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.columnconfigure(2, weight=1)
         self.user_var = tk.StringVar(value=self.session.user)
-        self.user_box = ttk.Combobox(bar, textvariable=self.user_var, state="readonly", width=22)
-        self.user_box.pack(side="left", padx=4)
+        self.user_box = self._combo(bar, self.user_var, 22)
+        self.user_box.grid(row=0, column=0, sticky="w")
         self.user_box.bind("<<ComboboxSelected>>", lambda e: self.on_user())
         self.alumni_var = tk.BooleanVar(value=self.session.alumni)
-        tk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni, bg=_BG,
-                       fg=_FG, selectcolor=_BG, activebackground=_BG).pack(side="left", padx=8)
-        self.lamp = tk.Canvas(bar, width=20, height=20, bg=_BG, highlightthickness=0)
-        self.lamp_item = self.lamp.create_oval(2, 2, 18, 18, fill=_LAMP["ready"], outline="")
-        self.lamp.pack(side="left", padx=12)
-        tk.Label(bar, text="Kalliope v1.00", bg=_BG, fg=_FG).pack(side="right")
+        ttk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni,
+                        style="K.Header.TCheckbutton").grid(row=0, column=1, padx=(10, 0))
+        self.lamp = tk.Canvas(bar, width=10, height=10, bg=self.palette.header_bg, highlightthickness=0)
+        self.lamp_item = self.lamp.create_oval(1, 1, 9, 9, fill=_LAMP["ready"], outline="")
+        self.lamp.grid(row=0, column=3, padx=(0, 6))
+        self.lamp_text = ttk.Label(bar, text="Ready", style="K.HeaderMuted.TLabel", width=8)
+        self.lamp_text.grid(row=0, column=4, sticky="w")
+        self.theme_var = tk.StringVar(value=self.palette.label)
+        self.theme_box = self._combo(bar, self.theme_var, 18, values=[p.label for p in theme.THEMES.values()])
+        self.theme_box.grid(row=0, column=5, padx=(8, 12))
+        self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.on_theme())
+        ttk.Label(bar, text="Kalliope", style="K.Header.TLabel").grid(row=0, column=6, sticky="e")
+        ttk.Label(bar, text="v1.00", style="K.HeaderMuted.TLabel").grid(
+            row=0, column=7, sticky="sw", padx=(6, 0), pady=(0, 2))
 
-        body = tk.Frame(top, bg=_BG)
-        body.pack(fill="both", expand=True, padx=8)
-        left = tk.Frame(body, bg=_BG)
-        left.pack(side="left", fill="both", expand=True)
-        right = tk.Frame(body, bg=_BG)
-        right.pack(side="left", fill="y", padx=(8, 0))
+        # body: [left | actions] above, log below; both splitters can be dragged
+        vsplit = ttk.Panedwindow(top, orient="vertical", style="K.TPanedwindow")
+        vsplit.grid(row=1, column=0, sticky="nsew", padx=theme.PAD, pady=(theme.PAD, 0))
+        hsplit = ttk.Panedwindow(vsplit, orient="horizontal", style="K.TPanedwindow")
+        vsplit.add(hsplit, weight=4)
 
-        row = tk.Frame(left, bg=_BG)
-        row.pack(fill="x")
-        tk.Label(row, text="Project", bg=_BG, fg="white").pack(side="left")
+        left = ttk.Frame(hsplit, style="K.TFrame")
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        hsplit.add(left, weight=1)
+
+        filters = ttk.Frame(left, style="K.TFrame")
+        filters.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        filters.columnconfigure(0, weight=2, uniform="filter")
+        filters.columnconfigure(1, weight=3, uniform="filter")
+        ttk.Label(filters, text="PROJECT", style="K.Field.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(filters, text="MOUSE", style="K.Field.TLabel").grid(row=0, column=1, sticky="w", padx=(8, 0))
         self.project_var = tk.StringVar()
-        self.project_box = ttk.Combobox(row, textvariable=self.project_var, state="readonly", width=14)
-        self.project_box.pack(side="left", padx=4)
+        self.project_box = self._combo(filters, self.project_var, 12)
+        self.project_box.grid(row=1, column=0, sticky="ew")
         self.project_box.bind("<<ComboboxSelected>>", lambda e: self.on_project())
-        tk.Label(row, text="Mice", bg=_BG, fg="white").pack(side="left", padx=(12, 0))
         self.mouse_var = tk.StringVar()
-        self.mouse_box = ttk.Combobox(row, textvariable=self.mouse_var, state="readonly", width=22)
-        self.mouse_box.pack(side="left", padx=4)
+        self.mouse_box = self._combo(filters, self.mouse_var, 18)
+        self.mouse_box.grid(row=1, column=1, sticky="ew", padx=(8, 0))
         self.mouse_box.bind("<<ComboboxSelected>>", lambda e: self.on_mouse())
 
-        tk.Label(left, text="ExpID - SiteID - ACode - Comment", bg=_BG, fg="white").pack(anchor="w", pady=(6, 0))
-        self.exp_list = tk.Listbox(left, selectmode="extended", height=14, width=60, exportselection=False)
-        self.exp_list.pack(fill="both", expand=True)
+        lists = ttk.Panedwindow(left, orient="vertical", style="K.TPanedwindow")
+        lists.grid(row=1, column=0, sticky="nsew")
+        legend = (("has adata file", "blue"), ("1", "red"), ("2", "magenta"), ("3", "green"))
+        exp_card = self._card(lists, "Experiments  ·  ExpID - SiteID - ACode - Comment", legend=legend)
+        self.exp_list = self._list(exp_card, 1, selectmode="extended", height=12, width=40)
         self.exp_list.bind("<<ListboxSelect>>", lambda e: self.on_exp_ids())
-        tk.Label(left, text="StackID comments", bg=_BG, fg="white").pack(anchor="w", pady=(6, 0))
-        self.stack_list = tk.Listbox(left, height=6, width=60, exportselection=False)
-        self.stack_list.pack(fill="x")
+        lists.add(exp_card, weight=3)
+        stack_card = self._card(lists, "Stacks  ·  StackID comments")
+        self.stack_list = self._list(stack_card, 1, height=4, width=40)
+        lists.add(stack_card, weight=1)
 
-        tk.Label(right, text="Files", bg=_BG, fg="white").pack(anchor="w")
-        self.files_list = tk.Listbox(right, selectmode="extended", height=9, width=14, exportselection=False)
-        self.files_list.pack(fill="x")
+        right = ttk.Frame(hsplit, style="K.TFrame")
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(0, weight=1)
+        hsplit.add(right, weight=0)
+
+        files_card = self._card(right, "Files")
+        files_card.grid(row=0, column=0, sticky="nsew", padx=(8, 0))
+        self.files_list = self._list(files_card, 1, selectmode="extended", height=5, width=18)
         self.files_list.bind("<<ListboxSelect>>", lambda e: self.on_files())
 
-        self.buttons: dict[str, tk.Button] = {}
+        self.buttons: dict[str, ttk.Button] = {}
 
-        def button(name, text, cmd, parent=right):
-            b = tk.Button(parent, text=text, command=cmd, width=16)
-            b.pack(fill="x", pady=1)
+        def button(card, name, text, cmd, primary=False):
+            b = ttk.Button(card, text=text, command=cmd, cursor="hand2",
+                           style="K.Primary.TButton" if primary else "K.TButton")
+            b.grid(row=len(card.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=2)
             self.buttons[name] = b
             return b
 
-        button("load", "Load", self.on_load)
-        button("register", "Register data", self.on_register)
-        button("check_reg", "Check reg", self.on_check_reg)
+        reg = self._card(right, "Registration")
+        reg.grid(row=1, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        button(reg, "load", "Load", self.on_load, primary=True)
+        button(reg, "register", "Register data", self.on_register)
+        button(reg, "check_reg", "Check reg", self.on_check_reg)
         self.fix_method_var = tk.StringVar(value=FIX_REG_METHODS[0])
-        self.fix_method_box = ttk.Combobox(right, textvariable=self.fix_method_var, values=FIX_REG_METHODS,
-                                           state="readonly", width=20)
-        self.fix_method_box.pack(fill="x", pady=(6, 1))
+        self.fix_method_box = self._combo(reg, self.fix_method_var, 18, values=FIX_REG_METHODS)
+        self.fix_method_box.grid(row=len(reg.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=(6, 2))
         self.fix_method_box.bind("<<ComboboxSelected>>", lambda e: self._update_fix_button())
-        button("fix_reg", "Fix reg", self.on_fix_reg)
-        self.fix_tip = _Tooltip(self.buttons["fix_reg"])
-        ttk.Separator(right).pack(fill="x", pady=4)
-        button("roi_data", "ROI data", self.on_roi_data)
-        button("calc_act", "Calc act", self.on_calc_act)
-        ttk.Separator(right).pack(fill="x", pady=4)
-        button("check_adata", "check adata", self.on_check_adata)
-        button("reload_adata", "Reload adata", self.on_reload_adata)
-        button("list_failed", "List failed", self.on_list_failed)
-        self.present_var = tk.BooleanVar(value=self.session.missing == "skip")
-        tk.Checkbutton(right, text="process present stacks only", variable=self.present_var,
-                       command=self.on_present_only, bg=_BG, fg="white", selectcolor=_BG,
-                       activebackground=_BG, anchor="w").pack(fill="x", pady=(6, 0))
-        self.continue_var = tk.BooleanVar(value=not self.session.stop_on_error)
-        tk.Checkbutton(right, text="continue after errors", variable=self.continue_var,
-                       command=self.on_continue, bg=_BG, fg="white", selectcolor=_BG,
-                       activebackground=_BG, anchor="w").pack(fill="x")
-        legend = tk.Frame(right, bg=_BG)
-        legend.pack(fill="x", pady=(6, 0))
-        for text, colour in (("BLUE: has adata file", "blue"), ("1", "red"), ("2", "magenta"), ("3", "green")):
-            tk.Label(legend, text=text, fg=COLOURS[colour], bg="white").pack(side="left", padx=1)
+        button(reg, "fix_reg", "Fix reg", self.on_fix_reg)
+        self.fix_tip = _Tooltip(self.buttons["fix_reg"], palette=lambda: self.palette)
 
+        act = self._card(right, "Activity")
+        act.grid(row=2, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        button(act, "roi_data", "ROI data", self.on_roi_data)
+        button(act, "calc_act", "Calc act", self.on_calc_act)
+
+        adata = self._card(right, "Adata")
+        adata.grid(row=3, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        button(adata, "check_adata", "Check adata", self.on_check_adata)
+        button(adata, "reload_adata", "Reload adata", self.on_reload_adata)
+        button(adata, "list_failed", "List failed", self.on_list_failed)
+
+        opts = self._card(right, "Options")
+        opts.grid(row=4, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        self.present_var = tk.BooleanVar(value=self.session.missing == "skip")
+        ttk.Checkbutton(opts, text="Process present stacks only", variable=self.present_var,
+                        command=self.on_present_only, style="K.Card.TCheckbutton").grid(row=1, column=0, sticky="w")
+        self.continue_var = tk.BooleanVar(value=not self.session.stop_on_error)
+        ttk.Checkbutton(opts, text="Continue after errors", variable=self.continue_var,
+                        command=self.on_continue, style="K.Card.TCheckbutton").grid(row=2, column=0, sticky="w")
+
+        log_card = self._card(vsplit, "Log")
+        self.info = tk.Text(log_card, height=6, state="disabled", wrap="none")
+        theme.style_text(self.info, self.fonts, self.palette)
+        self._scrolled(log_card, self.info, 1)
+        vsplit.add(log_card, weight=1)
+
+        # status bar: last message and a busy indicator
+        status = ttk.Frame(top, style="K.Status.TFrame", padding=(14, 6))
+        status.grid(row=2, column=0, sticky="ew", pady=(theme.PAD, 0))
+        status.columnconfigure(0, weight=1)
         self.status_var = tk.StringVar(value="")
-        tk.Label(top, textvariable=self.status_var, bg=_BG, fg="white", anchor="w").pack(fill="x", padx=8)
-        self.info = tk.Text(top, height=5, bg="#808080", fg="black", font=("TkDefaultFont", 9, "bold"),
-                            state="disabled", wrap="none")
-        self.info.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Label(status, textvariable=self.status_var, style="K.Status.TLabel", anchor="w").grid(
+            row=0, column=0, sticky="ew")
+        self.progress = ttk.Progressbar(status, mode="indeterminate", length=140,
+                                        style="K.Horizontal.TProgressbar")
+        self.progress.grid(row=0, column=1, sticky="e")
+        self.progress.grid_remove()
 
     # ------------------------------------------------------------------ redraw
     def refresh(self) -> None:
@@ -250,9 +377,9 @@ class KalliopeWindow:
         self.mouse_box.configure(values=s.mice)
         self.mouse_var.set(s.mouse)
         self.exp_list.delete(0, "end")
-        for i, (text, colour) in enumerate(zip(s.exp_items, s.exp_colours + ["black"] * len(s.exp_items))):
+        for text in s.exp_items:
             self.exp_list.insert("end", text)
-            self.exp_list.itemconfig(i, foreground=COLOURS.get(colour, "#000000"))
+        self._colour_exp_list()
         for i in s.exp_selection:
             self.exp_list.selection_set(i)
         if s.exp_selection:
@@ -308,6 +435,13 @@ class KalliopeWindow:
     def set_ready(self, ready: bool) -> None:
         """Ready lamp green (True) or red (False), MATLAB ``app.Ready.Color``."""
         self.lamp.itemconfig(self.lamp_item, fill=_LAMP["ready" if ready else "busy"])
+        self.lamp_text.configure(text="Ready" if ready else "Working")
+        if ready:
+            self.progress.stop()
+            self.progress.grid_remove()
+        else:
+            self.progress.grid()
+            self.progress.start(12)
 
     # ------------------------------------------------------------------ jobs
     def _poll(self) -> None:
@@ -670,7 +804,7 @@ class KalliopeWindow:
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
         missing: str = "error", block: bool = True, master: tk.Misc | None = None,
-        dialogs=None, threaded: bool = True) -> KalliopeWindow:
+        dialogs=None, threaded: bool = True, theme_name: str = "normal") -> KalliopeWindow:
     """Open the kalliope window (Data tab), MATLAB ``kalliope``.
 
     Parameters
@@ -690,6 +824,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         Replacement dialog object (tests).
     threaded : bool, default True
         Run long steps in a worker thread.
+    theme_name : {'normal', 'dark', 'oldschool', 'matrix'}
+        Initial look of the window (it can be changed in the window).
 
     Returns
     -------
@@ -705,10 +841,12 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     session = KalliopeSession(site, missing=missing)
     session.startup()
     own_root = master is None
+    if own_root:
+        theme.enable_high_dpi()
     root = tk.Tk() if own_root else master
     if own_root:
         root.withdraw()
-    win = KalliopeWindow(session, master=root, dialogs=dialogs, threaded=threaded)
+    win = KalliopeWindow(session, master=root, dialogs=dialogs, threaded=threaded, theme_name=theme_name)
     win._own_root = own_root
     if block:
         root.mainloop()

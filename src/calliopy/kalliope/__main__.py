@@ -22,6 +22,8 @@ def main(argv=None) -> int:
                    help=f"ExpLog SQLite file or ExpLog MAT-file (default: ${ENV_EXPLOG})")
     p.add_argument("--present-stacks-only", action="store_true",
                    help="start with 'process present stacks only' checked (missing='skip')")
+    p.add_argument("--theme", choices=("normal", "dark", "oldschool", "matrix"), default="normal",
+                   help="look of the window (can be changed in the window)")
     p.add_argument("--quiet", action="store_true", help="log warnings only")
     args = p.parse_args(argv)
     from ._site import Site
@@ -50,7 +52,7 @@ def main(argv=None) -> int:
 
     from ._window import run
 
-    run(site, missing="skip" if args.present_stacks_only else "error", block=True)
+    run(site, missing="skip" if args.present_stacks_only else "error", block=True, theme_name=args.theme)
     return 0
 
 

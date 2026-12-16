@@ -347,3 +347,39 @@ def test_module_help():
     r = subprocess.run([sys.executable, "-m", "calliopy.kalliope", "--help"], capture_output=True,
                        text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert r.returncode == 0 and "--explog" in r.stdout and "CALLIOPY_EXPLOG" in r.stdout
+
+
+# ---------------------------------------------------------------- themes
+def test_theme_switch_recolours_lists(open_window):
+    from calliopy.kalliope import _theme
+
+    win = open_window()
+    choose(win)
+    assert win.theme_name == "normal" and win.theme_var.get() == "Normal"
+    for name, pal in _theme.THEMES.items():
+        win.theme_var.set(pal.label)
+        win.on_theme()
+        assert win.theme_name == name
+        colours = [win.exp_list.itemcget(i, "foreground") for i in range(win.exp_list.size())]
+        assert colours == [_theme.status_colour(pal, c) for c in win.session.exp_colours]
+        assert win.info.cget("background") == pal.log_bg
+    win.set_theme("dark")
+    assert win.exp_list.itemcget(1, "foreground") == _theme.THEMES["dark"].status["blue"] != COLOURS["blue"]
+    win.set_theme("oldschool")  # white lists, MATLAB's colours
+    assert win.exp_list.cget("background") == "#ffffff"
+    assert win.exp_list.itemcget(1, "foreground") == COLOURS["blue"]
+    with pytest.raises(ValueError, match="unknown theme"):
+        win.set_theme("neon")
+
+
+def test_scrollbars_only_when_needed(root):
+    from calliopy.kalliope._theme import AutoScrollbar
+
+    frame = tk.Frame(root)
+    sb = AutoScrollbar(frame, orient="vertical")
+    sb.grid(row=0, column=0)
+    sb.set(0.0, 1.0)
+    assert not sb.winfo_manager()
+    sb.set(0.2, 0.6)
+    assert sb.winfo_manager() == "grid"
+    frame.destroy()

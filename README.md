@@ -29,7 +29,7 @@ The version is taken from git tags (e.g. tag `v0.1.0` gives version `0.1.0`).
 ## Porting progress
 
 Coverage of calliope (MATLAB, revision r2003) by calliopy, counted in `.m` files and computed
-from `docs/matlab_map.csv`. Last updated: 2026-12-14.
+from `docs/matlab_map.csv`. Last updated: 2026-12-16.
 
 **Overall: 301 of 382 MATLAB files (78.8 %).**
 
