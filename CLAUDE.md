@@ -220,3 +220,30 @@ remains unverified.
 - the `## Porting progress` section of `README.md` is recomputed from the map;
 - `uv run pytest` and `uv run ruff check .` pass, and the result is quoted in the report;
 - the report lists what was not compared with MATLAB and every decision left to the user.
+
+## Open work before the first release
+
+In order of priority. Rules 1 to 7 above apply to every item.
+
+1. **Verify against MATLAB.** No row of `docs/matlab_map.csv` is verified yet. Someone with
+   MATLAB and calliope r2003 runs `tests/matlab/make_reference.m`; then run the reference tests
+   with `CALLIOPY_TESTDATA` set, fix what fails, and fill `verified_against_r2003` only for
+   functions whose reference test passes. Start with `calliopy.io`, then the folders the lab
+   uses most.
+2. **Decide on suspected MATLAB bugs.** Rows whose `notes` say "suspected bug" keep MATLAB's
+   numbers on purpose. List them for the user; fix one only after the user decides.
+3. **Declare the optional dependencies.** openpyxl and Pillow are imported lazily but are not
+   in `pyproject.toml` (GitHub issue 1). Add them as optional extras with `uv add --optional`,
+   and say in the README which functions need them.
+4. **Finish the remaining ports.** `09_Plugins` (4 files) and one file at the repository root
+   have no row in the map yet. `load_exp` cannot read the file types in
+   `LOAD_EXP_DEFERRED_FTYPES` (`calliopy.data`), and `generate_proj_meta` raises
+   `NotImplementedError` for EEG, video, eye-tracking and tonotopy files.
+5. **Leave lab-infrastructure rows alone.** The `deferred` rows marked "lab infrastructure" do
+   not belong in this public repository. Do not port them here and do not describe that
+   infrastructure in any file.
+6. **Test the interactive tools by hand.** RoiQuest, kalliope and the viewers have only
+   synthetic tests. A lab member should use each one on real data before release; turn every
+   problem they find into a test.
+7. **Release.** When 1 to 4 are done: drop "Currently under porting" from the README, update
+   `## Porting progress`, and ask the user to tag `v0.1.0` (the version comes from the tag).
