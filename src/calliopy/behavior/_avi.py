@@ -93,7 +93,7 @@ class AviFrames:
             n_stream = 0
             while off + 12 <= end:
                 f.seek(off)
-                cid, size, form = struct.unpack("<4sI4s", f.read(12))
+                cid, size, _form = struct.unpack("<4sI4s", f.read(12))
                 if cid != b"RIFF":
                     break
                 riff_end = min(off + 8 + size, end)

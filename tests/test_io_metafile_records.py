@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from calliopy.io import load_metafile, load_metafile_records
 from mat73_writer import struct_array, write_mat73
+
+from calliopy.io import load_metafile, load_metafile_records
 
 
 def _record(i: int, j: int) -> dict:

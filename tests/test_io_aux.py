@@ -19,6 +19,7 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pytest
+
 from calliopy.io import _aux
 from calliopy.io._aux import (
     LvdData,

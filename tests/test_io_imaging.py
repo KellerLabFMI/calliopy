@@ -19,6 +19,7 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pytest
+
 from calliopy.io._imaging import (
     AuxVidData,
     BinData,

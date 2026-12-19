@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from calliopy.stats import find_groups, nbstrp, nbstrp_get_indices
 
 

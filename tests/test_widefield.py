@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from calliopy.widefield import GridTemplate, grid2vid, plot_roi_values, roi_image
 from scipy.io import savemat
+
+from calliopy.widefield import GridTemplate, grid2vid, plot_roi_values, roi_image
 
 
 @pytest.fixture

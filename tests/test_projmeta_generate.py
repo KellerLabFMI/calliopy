@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import struct
 
-import calliopy.analysis
 import numpy as np
 import pytest
+
+import calliopy.analysis
 from calliopy.io import MatStruct, save_mat
 from calliopy.projmeta import generate_proj_meta
 from calliopy.projmeta._struct import struct_array

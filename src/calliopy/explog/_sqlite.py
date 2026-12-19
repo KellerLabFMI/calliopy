@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 
 from ..io import MatStruct, load_mat
-from ._explog import EXPLOG_SQL, EXPLOG_SQL_EXTENDED, as_exp_log
+from ._explog import EXPLOG_SQL_EXTENDED, as_exp_log
 from ._query import SQL_METADATA_FILES, SQL_MICE, SQL_PIS, SQL_PROJECTS
 
 __all__ = ["connect_exp_log_sqlite", "exp_log_to_sqlite", "load_exp_log_file"]
@@ -402,7 +402,7 @@ def exp_log_to_sqlite(
                         d += " PRIMARY KEY NOT NULL"
                     defs.append(d)
                 if t["parent"] is not None:
-                    ccol, ptable, pcol = t["parent"]
+                    ccol, ptable, _pcol = t["parent"]
                     ccol = next(c for c in t["columns"] if c.lower() == ccol.lower())
                     defs.append(f'FOREIGN KEY ("{ccol}") REFERENCES "{ptable}" ("{layout[ptable]["key"]}")')
                 con.execute(f'CREATE TABLE "{table}" ({", ".join(defs)})')

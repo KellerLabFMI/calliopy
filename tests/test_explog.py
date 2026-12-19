@@ -7,6 +7,7 @@ import sqlite3
 
 import numpy as np
 import pytest
+
 from calliopy.explog import (
     as_exp_log,
     clear_exp_log_cache,

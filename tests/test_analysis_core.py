@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pytest
 import scipy.signal
+
 from calliopy.analysis import (
     avg_psd_in_range,
     check_vis_speed,

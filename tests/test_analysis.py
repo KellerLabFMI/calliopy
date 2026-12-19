@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from calliopy.analysis import AmpdAdaptiveDebug, AmpdExtendedDebug, AmpdOriginalDebug, ampd
 
 

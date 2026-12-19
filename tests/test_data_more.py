@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_explog_more import make_exp_log
+
 from calliopy.data import (
     get_adata_index,
     get_data_path_all,
@@ -18,7 +20,6 @@ from calliopy.data import (
     list_all_adata_files,
     list_file_types,
 )
-from test_explog_more import make_exp_log
 
 
 def test_get_stackid():

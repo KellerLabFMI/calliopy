@@ -9,6 +9,7 @@ holds the reference files.
 from __future__ import annotations
 
 import numpy as np
+
 from calliopy.analysis import (
     avg_psd_in_range,
     check_vis_speed,

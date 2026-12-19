@@ -10,6 +10,7 @@ holds the reference files.
 from __future__ import annotations
 
 import numpy as np
+
 from calliopy.analysis import ampd
 from calliopy.data import correct_line_shift, estimate_line_shift
 from calliopy.plotting import cmap_centered

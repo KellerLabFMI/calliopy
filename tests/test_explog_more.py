@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from calliopy.explog import (
     eid,
     expid2adata_path,

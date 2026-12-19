@@ -569,8 +569,8 @@ def get_data_path_all(exp_id: int, search_dirs, exp_log=None, *, main_channel: s
     exp_id : int
         Looked up as a **stack** ID in the ExpLog, as MATLAB does.
     search_dirs : sequence of paths
-        Raw data roots, in search order (MATLAB: local RawData share, project backup
-        destinations, lab backup paths, archive).
+        Raw data roots, in search order (MATLAB: the data locations of the lab's site
+        configuration).
     exp_log : ExpLog, optional
         Default: the cached table.
     main_channel, secondary_channels

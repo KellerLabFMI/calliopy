@@ -130,8 +130,8 @@ def psmooth(trace, win_size: int | None = None) -> np.ndarray:
     -----------------------
     - An odd ``win_size`` or one with ``round(0.08 * win_size) == 0`` raises ``ValueError``
       (MATLAB fails inside ``repmat`` / with an invalid index).
-    - p-ECT refers to a ``psmooth_fast``, which does not exist at r2003; this port is the
-      fast form of ``psmooth``.
+    - Some lab analyses call a ``psmooth_fast``, which does not exist at r2003; this port is
+      the fast form of ``psmooth``.
     """
     a = np.asarray(trace)
     if a.ndim > 2 or (a.ndim == 2 and min(a.shape) > 1):

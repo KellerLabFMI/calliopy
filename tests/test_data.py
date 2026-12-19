@@ -7,6 +7,8 @@ import struct
 import numpy as np
 import pytest
 import scipy.ndimage
+from test_explog import make_db
+
 from calliopy.data import (
     correct_line_shift,
     estimate_line_shift,
@@ -16,7 +18,6 @@ from calliopy.data import (
 )
 from calliopy.explog import clear_exp_log_cache, get_exp_log
 from calliopy.io import save_mat
-from test_explog import make_db
 
 
 @pytest.fixture

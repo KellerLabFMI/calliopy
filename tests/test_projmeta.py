@@ -5,9 +5,12 @@ from __future__ import annotations
 import struct
 import warnings
 
-import calliopy.analysis
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
+from test_explog_more import make_exp_log
+
+import calliopy.analysis
 from calliopy.io import MatStruct
 from calliopy.projmeta import (
     act2mat,
@@ -40,8 +43,6 @@ from calliopy.projmeta import (
 )
 from calliopy.projmeta._generate import _nbr_frames_widefield, _parse_comment
 from calliopy.projmeta._struct import grid_struct_array, struct_array
-from matplotlib.figure import Figure
-from test_explog_more import make_exp_log
 
 
 @pytest.fixture

@@ -5,6 +5,7 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+
 from calliopy.io import MatStruct
 from calliopy.plotting import (
     bootstrap_overlap_pvalues,

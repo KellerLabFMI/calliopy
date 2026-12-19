@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from calliopy.io import MatFile, MatlabObject, MatStruct, load_mat
 from mat73_writer import Empty, Obj, cell, struct_array, write_mat73
 from scipy import sparse
+
+from calliopy.io import MatFile, MatlabObject, MatStruct, load_mat
 
 
 @pytest.fixture

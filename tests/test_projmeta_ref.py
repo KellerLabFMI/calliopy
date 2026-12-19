@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from calliopy.data import get_stackid
 from calliopy.explog import as_exp_log, eid, qexp, remove_html
 from calliopy.io import MatStruct

@@ -56,8 +56,7 @@ def _exp_log(extended=False):
         el["dob"] = _obj(["01.01.2019"] * 5 + ["05.05.2019"])
         el["dod"] = _obj([""] * 5 + ["01.01.2022"])
         el["vivariumid"] = np.array([7, 7, 7, 7, 7, 8])
-        order = ("stackid expid comment stackdate datadeleted stacktime paradigm siteid analysiscode rawdatastatus "
-                 "animalid project location depth pi gender dob dod strain vivariumid").split()
+        order = ["stackid", "expid", "comment", "stackdate", "datadeleted", "stacktime", "paradigm", "siteid", "analysiscode", "rawdatastatus", "animalid", "project", "location", "depth", "pi", "gender", "dob", "dod", "strain", "vivariumid"]
         el = {k: el[k] for k in order}  # column order of the extended query
     return el
 

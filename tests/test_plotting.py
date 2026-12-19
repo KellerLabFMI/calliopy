@@ -6,6 +6,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+
 from calliopy.plotting import cmap_centered, linespec_kwargs, plot_bstrp, violin, violinplot
 
 

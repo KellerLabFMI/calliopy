@@ -111,7 +111,7 @@ def _object_address(obj: h5py.HLObject) -> int | None:
     """Address of an HDF5 object in its file (None when the library does not give one)."""
     try:
         return int(h5py.h5o.get_info(obj.id).addr)
-    except Exception:  # pragma: no cover - library without address information
+    except Exception:  # noqa: BLE001  # pragma: no cover - any failure: no address, caller falls back
         return None
 
 

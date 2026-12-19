@@ -5,8 +5,9 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-from calliopy.viewstack import get_rot_ind, view_stack
 from matplotlib.backend_bases import KeyEvent
+
+from calliopy.viewstack import get_rot_ind, view_stack
 
 
 @pytest.fixture(autouse=True)
