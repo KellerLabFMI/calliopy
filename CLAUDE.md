@@ -44,7 +44,8 @@ only location that is written down: where a working copy sits on a machine is ne
 6. **Never write "verified" for something that was not compared with MATLAB output.** An agent
    cannot run MATLAB. The user runs `tests/matlab/make_reference.m`; until a reference test
    passes, the function is `ported` with an empty `verified_against_r2003`.
-7. **Do not commit, push or tag** unless the user asks.
+7. **Do not merge or tag without the user's yes.** Commits and pushes to the session's own
+   branch are fine. Never commit or push directly to `main`.
 
 ## Dependencies
 
@@ -190,9 +191,9 @@ Language:
 
 ## Porting progress in README.md
 
-`README.md` ends with the section `## Porting progress`. Bring it up to date as the last step
-before every commit, also when the user makes the commit himself: hand the work over with the
-section already updated.
+`README.md` ends with the section `## Porting progress`. Several open branches would all
+change the same table and conflict, so recompute it only as the last step before a pull request
+is merged, after updating the branch from `main`. Do not touch it in earlier commits.
 
 - It is always the last section of `README.md`. Replace it as a whole; change nothing above it.
 - `docs/matlab_map.csv` is the only source. Give every file you ported or triaged its row
@@ -207,6 +208,24 @@ section already updated.
   above the table gives the same for all folders together.
 - Write the date of the update. Keep the explanatory notes under the table.
 
+## Working in parallel
+
+The open issues and draft pull requests on GitHub are the work plan. They are public: no lab
+infrastructure details.
+
+- At the start of a session: update to the latest `main`, then read the open issues, the open
+  pull requests, and the files each one changes. If someone is working on the files you need,
+  tell the user before editing.
+- Before starting: open or claim an issue that says what will change and which files or modules
+  it touches.
+- On the first day: push a branch and open a draft pull request that links the issue. No direct
+  commits to `main`.
+- One topic per pull request, merged within a day or two. Update from `main` at least daily while
+  it is open.
+- Large renames, moves, and reformatting go in a pull request of their own, agreed with the
+  others first.
+- Close the issue, or say in it that the work has stopped.
+
 ## Working with sub-agents
 
 Give each sub-agent files nobody else writes. Shared helpers (`_matlab.py`, anything two
@@ -217,7 +236,8 @@ remains unverified.
 ## Done means
 
 - every `.m` file of the folder has a row in `docs/matlab_map.csv`;
-- the `## Porting progress` section of `README.md` is recomputed from the map;
+- the `## Porting progress` section of `README.md` is recomputed from the map, as the last step
+  before merging;
 - `uv run pytest` and `uv run ruff check .` pass, and the result is quoted in the report;
 - the report lists what was not compared with MATLAB and every decision left to the user.
 
