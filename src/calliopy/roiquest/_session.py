@@ -113,8 +113,10 @@ class RoiQuestSession:
     Parameters
     ----------
     exp_log
-        ExpLog table (any form :func:`calliopy.explog.as_exp_log` accepts). Needed for
-        chronic series (ExpIDs recorded at the same site) and for :meth:`from_expid`.
+        ExpLog table (any form :func:`calliopy.explog.as_exp_log` accepts), or a function
+        that takes an ExpID and returns a table with every row of its site
+        (:meth:`calliopy.kalliope.Site.exp_log_of`). Needed for chronic series (ExpIDs
+        recorded at the same site) and for :meth:`from_expid`.
     adata_dir
         Root of the adata folders (``<adata_dir>/<pi>/<animal>/<file>``), MATLAB
         ``set_lab_paths``. Needed with ``exp_log``.
@@ -197,7 +199,7 @@ class RoiQuestSession:
     """
 
     def __init__(self, *, exp_log=None, adata_dir=None, roi_template_dir=None, seed: int = 42):
-        self.exp_log = None if exp_log is None else as_exp_log(exp_log)
+        self.exp_log = exp_log if exp_log is None or callable(exp_log) else as_exp_log(exp_log)
         self.adata_dir = None if adata_dir is None else Path(adata_dir)
         self.roi_template_dir = None if roi_template_dir is None else Path(roi_template_dir)
         self._seed = seed
@@ -306,12 +308,16 @@ class RoiQuestSession:
         s.load_new_expid(exp_id, load_original_rois=load_original_rois)
         return s
 
+    def exp_log_of(self, exp_id: int):
+        """The ExpLog table to look an ExpID up in (see ``exp_log``)."""
+        return as_exp_log(self.exp_log(int(exp_id))) if callable(self.exp_log) else self.exp_log
+
     def prefs_default_name(self) -> str | None:
         """Default preferences file name ``<pi>_<project>.json`` from the ExpLog (MATLAB:
         ``<pi>_<project>.xml``), or None without ExpLog or ExpID."""
         if self.exp_log is None or self.curr_exp_id is None:
             return None
-        el = self.exp_log
+        el = self.exp_log_of(self.curr_exp_id)
         rows = np.flatnonzero(np.asarray(el["expid"], dtype=np.float64) == self.curr_exp_id)
         if rows.size == 0 or "pi" not in el or "project" not in el:
             return None
@@ -366,7 +372,7 @@ class RoiQuestSession:
         """Load the adata file of another ExpID, MATLAB ``RoiQuest.loadNewExpid``."""
         if self.exp_log is None or self.adata_dir is None:
             raise ValueError("loading by ExpID needs exp_log and adata_dir")
-        path, orig = _load.expid2adata_path(int(exp_id), self.adata_dir, self.exp_log)
+        path, orig = _load.expid2adata_path(int(exp_id), self.adata_dir, self.exp_log_of(exp_id))
         log.info("Loading new AData file:\n\t- %s", path)
         return self.load_new_adata(path, orig, load_original_rois=load_original_rois)
 

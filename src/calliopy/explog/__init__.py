@@ -1,5 +1,6 @@
 """The ExpLog experiment database (calliope ``02_ExpLog``)."""
 
+from ._client import ExpLogClient
 from ._explog import (
     EXPLOG_SQL,
     EXPLOG_SQL_EXTENDED,
@@ -8,6 +9,7 @@ from ._explog import (
     clear_exp_log_cache,
     exp_log_rows,
     get_exp_log,
+    get_exp_log_part,
     read_info_from_exp_log,
 )
 from ._query import (
@@ -35,6 +37,7 @@ __all__ = [
     "EXPLOG_SQL",
     "EXPLOG_SQL_EXTENDED",
     "EidResult",
+    "ExpLogClient",
     "ExpLogProjectsResult",
     "Expid2AdataPathResult",
     "QexpResult",
@@ -51,6 +54,7 @@ __all__ = [
     "format_qexp_output",
     "get_exp_log",
     "get_exp_log_metadata_files",
+    "get_exp_log_part",
     "get_exp_log_pis",
     "get_exp_log_projects",
     "get_mice_exp_log",

@@ -940,7 +940,7 @@ def run(adata_path=None, *, expid: int | None = None, exp_log=None, adata_dir=No
             raise ValueError("opening by ExpID needs exp_log and adata_dir")
         from ._load import expid2adata_path
 
-        path, orig = expid2adata_path(int(expid), s.adata_dir, s.exp_log)
+        path, orig = expid2adata_path(int(expid), s.adata_dir, s.exp_log_of(expid))
     else:
         if adata_path is None:
             adata_path = dlg.askopenfilename("Select an AData file")

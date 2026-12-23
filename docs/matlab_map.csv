@@ -75,7 +75,7 @@ get_frame_times,04_Calliope,get_frame_times,calliopy.preprocessing,ported,,retur
 get_rot_ind,07_ViewStack,get_rot_ind,calliopy.viewstack,ported,,cf and returned linear indices 0-based (column-major)
 view_stack,07_ViewStack,view_stack; StackViewer,calliopy.viewstack,ported,,"matplotlib viewer; frames/frame_zero/marks 0-based; mouse/console keys (a p f w W v) are methods; movie export (m), registration check (r), blocking marks mode (E) and loading by ExpID not ported"
 StackAligner,07_ViewStack,run_stack_aligner; StackAlignerSession; StackAlignerView,calliopy.viewers,ported,,"start_xyz and returned offset (x, y, z) are 0-based (MATLAB 1-based; spiny_regions corner = offset + 1); crop uses MATLAB round of the 1-based offset; closing without Enter returns None (MATLAB [])"
-getExpLog,02_ExpLog,get_exp_log,calliopy.explog,ported,,DB-API connection or offline ExpLog.mat passed in (connectToExpLog is not in r2003; no driver dependency); module cache replaces the base workspace; offline ExpLog files of any MAT version are read (load_exp_log_file); exp_log_to_sqlite / connect_exp_log_sqlite give a local SQLite copy of the database for connection=
+getExpLog,02_ExpLog,get_exp_log,calliopy.explog,ported,,DB-API connection or offline ExpLog.mat passed in (connectToExpLog is not in r2003; no driver dependency); module cache replaces the base workspace; offline ExpLog files of any MAT version are read (load_exp_log_file); exp_log_to_sqlite / connect_exp_log_sqlite give a local SQLite copy of the database for connection=; connection= also takes an ExpLogClient (rows from a web API); get_exp_log_part reads one experiment/site/animal/project (no MATLAB counterpart)
 adodb_query,02_ExpLog,,calliopy.explog,elsewhere,,replaced by the DB-API cursor in get_exp_log
 read_info_from_ExpLog,02_ExpLog,read_info_from_exp_log,calliopy.explog,ported,,data_dir and channels are arguments (get_data_path / getProjDef not ported); unknown ExpID gives a warning and an empty struct as MATLAB
 find_adata_file,01_DataManagement,find_adata_file,calliopy.data,ported,,marked OBSOLETE in calliope; kept because analysis code calls it
@@ -116,13 +116,13 @@ save_adata,01_DataManagement,save_adata; adata_file_path_from_fnames,calliopy.io
 adodb_connect,02_ExpLog,,calliopy.explog,elsewhere,,Windows ActiveX ADODB connection; calliopy.explog takes a caller-opened DB-API 2.0 connection (as for adodb_query)
 eid,02_ExpLog,eid,calliopy.explog,ported,,numbers are not matched against character codes of text values
 euthanizeMice,02_ExpLog,,,deferred,,lab infrastructure (database writes / site configuration): out of scope for the public package; see the lab-infrastructure issue
-expid2adataPath,02_ExpLog,expid2adata_path,calliopy.explog,ported,,adata root an argument; looks up the cached/passed ExpLog table or runs the SQL on a DB-API connection (read-only)
-expid2rawDataStatus,02_ExpLog,expid2raw_data_status,calliopy.explog,ported,,ExpLog table or DB-API connection (read-only)
+expid2adataPath,02_ExpLog,expid2adata_path,calliopy.explog,ported,,adata root an argument; looks up the cached/passed ExpLog table or runs the SQL on a DB-API connection (read-only) or asks an ExpLogClient
+expid2rawDataStatus,02_ExpLog,expid2raw_data_status,calliopy.explog,ported,,"ExpLog table, DB-API connection or ExpLogClient (read-only)"
 formatQexpOutput,02_ExpLog,format_qexp_output,calliopy.explog,ported,,both layouts are 1-D columns in calliopy; returns as_exp_log of the qexp result
 getExpLogMetaDataFiles,02_ExpLog,get_exp_log_metadata_files,calliopy.explog,ported,,caller-supplied DB-API connection (read-only query)
-getExpLogPIs,02_ExpLog,get_exp_log_pis,calliopy.explog,ported,,caller-supplied DB-API connection (read-only query)
-getExpLogProjects,02_ExpLog,get_exp_log_projects,calliopy.explog,ported,,caller-supplied DB-API connection; several matching projects use the first (MATLAB fails); no match raises LookupError
-getMiceExpLog,02_ExpLog,get_mice_exp_log,calliopy.explog,ported,,caller-supplied DB-API connection (read-only query)
+getExpLogPIs,02_ExpLog,get_exp_log_pis,calliopy.explog,ported,,caller-supplied DB-API connection or ExpLogClient (read-only query)
+getExpLogProjects,02_ExpLog,get_exp_log_projects,calliopy.explog,ported,,caller-supplied DB-API connection or ExpLogClient; several matching projects use the first (MATLAB fails); no match raises LookupError
+getMiceExpLog,02_ExpLog,get_mice_exp_log,calliopy.explog,ported,,caller-supplied DB-API connection or ExpLogClient (read-only query)
 getVectorDB,02_ExpLog,get_vector_db,calliopy.explog,ported,,caller-supplied DB-API connection to the vector inventory; failing query raises (MATLAB prints then fails)
 listProjectsExpLog,02_ExpLog,list_projects_exp_log,calliopy.explog,ported,,takes the Projects table; returns the matching rows and logs the table
 newMouseExpLog,02_ExpLog,,,deferred,,lab infrastructure (database writes / site configuration): out of scope for the public package; see the lab-infrastructure issue

@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from ..explog import exp_log_rows
 from ._site import Site
 
 __all__ = [
@@ -280,11 +281,15 @@ class KalliopeSession:
         self._text_cache: dict[str, list[str]] = {}
 
     # ------------------------------------------------------------------ ExpLog columns
+    def _table(self) -> Any:
+        """The ExpLog, or the part of it that holds the selected project (:class:`Site`)."""
+        return self.site.exp_log_of_project(self.project, contains=self.match == "contains")
+
     def _col(self, name: str) -> np.ndarray:
-        return np.asarray(self.site.exp_log()[name])
+        return np.asarray(self._table()[name])
 
     def _text_col(self, name: str) -> list[str]:
-        table = self.site.exp_log()
+        table = self._table()
         if self._cache_of is not table:
             self._cache_of, self._text_cache = table, {}
         if name not in self._text_cache:
@@ -343,7 +348,8 @@ class KalliopeSession:
         loads a cached ``adata_list.mat`` and the user error log from the adata folder.
         """
         self.users = [SELECT_USER, *self.pis()]
-        self.site.exp_log()
+        if not self.site.reads_parts:
+            self.site.exp_log()
         self.adata_list = self.site.adata_exp_ids()
         self.user_was_selected = False
         log.info("kalliope ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
@@ -613,7 +619,7 @@ class KalliopeSession:
         log.info("Loading Exp --- %d --- %s", exp_id, self.clock().strftime("%d-%b-%Y %H:%M:%S"))
         pdef = self.site.defaults(self.site.project(exp_id))
         self.loaded = _data.load_exp(
-            exp_id, ftypes, self.site.exp_log(),
+            exp_id, ftypes, self.site.exp_log_of(exp_id),
             raw_data_dir=self.site.raw_data_dir, adata_dir=self.site.adata_dir,
             main_channel=pdef.main_channel, secondary_channels=pdef.secondary_channels,
             wid_name_shutter=pdef.wid_name_shutter, wid_name_trig=pdef.wid_name_trig)
@@ -762,9 +768,10 @@ class KalliopeSession:
             except Exception as err:  # noqa: BLE001 - MATLAB: try load ... catch -> skip
                 log.warning("couldn't load Adata for ExpID [%i] (%s)", e, err)
                 continue
-            rows = np.flatnonzero(self._col("stackid") == e)
-            comment = self._text_col("comment")[rows[0]] if rows.size else ""
-            mouse = self._text_col("animalid")[rows[0]] if rows.size else ""
+            el = self.site.exp_log_of(e)
+            rows = np.flatnonzero(np.asarray(el["stackid"]) == e)
+            comment = _text(el["comment"][rows[0]]) if rows.size else ""
+            mouse = _text(el["animalid"][rows[0]]) if rows.size else ""
             title = f"{mouse}  {e}  {comment}".strip()
             out.append((e, plot_check_registration(dx, dy, template, title=title)))
             sec = v.get("template_sec")
@@ -797,9 +804,8 @@ class KalliopeSession:
         from ..widefield import warp_image
 
         ids = [int(e) for e in exp_ids]
-        siteid = self._col("siteid")
-        expid = self._col("expid")
-        sites = {int(siteid[np.flatnonzero(expid == e)[0]]) for e in ids if np.any(expid == e)}
+        tables = [self.site.exp_log_of(e) for e in ids]
+        sites = {int(el["siteid"][r[0]]) for e, el in zip(ids, tables) if (r := exp_log_rows(el, e)).size}
         if len(sites) != 1:
             raise ValueError("All provided ExpIDs should belong to the same SiteID")
         orig = sites.pop()
@@ -879,7 +885,7 @@ class KalliopeSession:
         from ..roiquest._load import expid2adata_path
 
         e = self._first_selected()
-        path, orig = expid2adata_path(e, self.site.adata_dir, self.site.exp_log())
+        path, orig = expid2adata_path(e, self.site.adata_dir, self.site.exp_log_of(e))
         return e, Path(path), None if orig is None else Path(orig)
 
 

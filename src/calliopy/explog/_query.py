@@ -4,7 +4,8 @@ queries of ``getExpLogMetaDataFiles``, ``getExpLogPIs``, ``getExpLogProjects``,
 ``getMiceExpLog`` and ``getVectorDB``.
 
 Everything here reads; nothing writes to the database. Functions that query the database
-take a caller-supplied DB-API 2.0 ``connection`` (as :func:`calliopy.explog.get_exp_log`);
+take a caller-supplied DB-API 2.0 ``connection`` or an :class:`calliopy.explog.ExpLogClient`
+(as :func:`calliopy.explog.get_exp_log`), where the client offers the table;
 functions that work on the ExpLog table take it as ``exp_log`` (default: the cached table).
 """
 
@@ -21,7 +22,8 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..io import MatStruct
-from ._explog import _query, as_exp_log, get_exp_log
+from ._client import client_table, is_client
+from ._explog import _query, as_exp_log, get_exp_log, get_exp_log_part
 
 __all__ = [
     "EidResult",
@@ -701,8 +703,9 @@ def expid2adata_path(exp_id: int, adata_dir: str | os.PathLike, *, exp_log=None,
         Adata root (MATLAB ``set_lab_paths``).
     exp_log : ExpLog, optional
         Table to look the ExpID up in (default: the cached table).
-    connection : DB-API 2.0 connection, optional
-        Run MATLAB's single-experiment query on the database instead.
+    connection : DB-API 2.0 connection or ExpLogClient, optional
+        Run MATLAB's single-experiment query on the database instead. A client is asked for
+        the experiment's stacks, so an experiment without any stack is not found.
 
     Returns
     -------
@@ -715,7 +718,10 @@ def expid2adata_path(exp_id: int, adata_dir: str | os.PathLike, *, exp_log=None,
         The ExpID is not in the ExpLog.
     """
     exp_id = _check_exp_id(exp_id)
-    if connection is not None:
+    if is_client(connection):
+        data = get_exp_log_part(connection, exp_id=exp_id)
+        rows = np.arange(len(data["expid"]))
+    elif connection is not None:
         data = _query(connection, "SELECT Experiments.expid, Animals.pi, Sites.animalid FROM Experiments "
                                   "INNER JOIN Sites ON Experiments.siteid = Sites.siteid "
                                   "INNER JOIN Animals ON Sites.animalid = Animals.animalid "
@@ -737,10 +743,14 @@ def expid2raw_data_status(exp_id: int, *, exp_log=None, connection=None):
 
     Returns the value of the ``rawdatastatus`` column for ``exp_id`` (from the ExpLog
     table, or from the database when ``connection`` is given), or None when the ExpID
-    does not exist (MATLAB ``[]``).
+    does not exist (MATLAB ``[]``). ``connection`` may be an ExpLogClient, which does not
+    find an experiment without any stack.
     """
     exp_id = _check_exp_id(exp_id)
-    if connection is not None:
+    if is_client(connection):
+        data = get_exp_log_part(connection, exp_id=exp_id)
+        rows = np.arange(len(data["expid"]))
+    elif connection is not None:
         data = _query(connection, "SELECT Experiments.expid, Experiments.rawdatastatus FROM Experiments "
                                   f"WHERE Experiments.expid = {exp_id}")
         rows = np.arange(len(data.get("expid", [])))
@@ -802,7 +812,7 @@ def get_exp_log_projects(connection, *, uname: str = "", project: str = "") -> E
 
     Parameters
     ----------
-    connection : DB-API 2.0 connection
+    connection : DB-API 2.0 connection or ExpLogClient
         Open connection to the ExpLog database.
     uname : str, optional
         Return only the project IDs whose PI list contains this user name.
@@ -823,7 +833,11 @@ def get_exp_log_projects(connection, *, uname: str = "", project: str = "") -> E
     When several project IDs contain ``project`` the first is used (MATLAB fails); no
     match raises ``LookupError`` (MATLAB fails on the empty index).
     """
-    projects = _query(connection, SQL_PROJECTS)
+    if is_client(connection):
+        projects = client_table(connection.projects(),
+                                ("projectid", "name", "pis", "description", "startdate", "status"))
+    else:
+        projects = _query(connection, SQL_PROJECTS)
     info: Any = ""
     if project and project != "none":
         hits = [i for i, p in enumerate(np.asarray(projects["projectid"], dtype=object)) if project in str(p)]
@@ -845,7 +859,7 @@ def get_exp_log_metadata_files(connection, *, uname: str = "") -> MatStruct:
 
     Columns ``metadataname``, ``projectid``, ``description``, ``recordinglocation``,
     ``stimulationlocation``, ``paradigm``, ``marker``. With ``uname``, only the rows of
-    that user's projects (:func:`get_exp_log_projects`).
+    that user's projects (:func:`get_exp_log_projects`). Needs a DB-API connection.
     """
     table = _query(connection, SQL_METADATA_FILES)
     if uname:
@@ -860,8 +874,9 @@ def get_exp_log_pis(connection, select: str | None = None) -> np.ndarray:
     """PI user names of the ExpLog database (``02_ExpLog/getExpLogPIs.m``).
 
     The active PIs, or all with ``select='all'``. Returned as an object array of str.
+    ``connection`` is a DB-API connection or an ExpLogClient.
     """
-    table = _query(connection, SQL_PIS)
+    table = client_table(connection.pis(), ("pi", "active")) if is_client(connection) else _query(connection, SQL_PIS)
     pis = np.asarray(table["pi"], dtype=object)
     if select is None:
         active = np.array([bool(_scalar(a)) for a in np.asarray(table["active"], dtype=object)])
@@ -880,9 +895,14 @@ def get_mice_exp_log(connection, *, uname: str = "") -> MatStruct:
     """The Animals table of the ExpLog database (``02_ExpLog/getMiceExpLog.m``).
 
     With ``uname``: only that user's living animals (no date of death) that are not
-    human subjects.
+    human subjects. ``connection`` is a DB-API connection or an ExpLogClient; the
+    ``source`` column is absent when the client does not return it.
     """
-    table = _query(connection, SQL_MICE)
+    if is_client(connection):
+        table = client_table(connection.animals(pi=uname or None),
+                             ("animalid", "pi", "gender", "dob", "dod", "strain", "vivariumid", "pyratid"))
+    else:
+        table = _query(connection, SQL_MICE)
     if uname:
         pi = np.asarray(table["pi"], dtype=object)
         dod = np.asarray(table["dod"], dtype=object)

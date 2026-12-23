@@ -756,7 +756,7 @@ class KalliopeWindow:
                 from ..roiquest import run as run_roiquest
 
                 self.roiquest = self._guard(lambda: run_roiquest(
-                    path, original_adata_path=orig, exp_log=self.session.site.exp_log(),
+                    path, original_adata_path=orig, exp_log=self.session.site.exp_log_of,
                     adata_dir=self.session.site.adata_dir, block=False, master=self.top,
                     dialogs=self.dialogs if self._fake_dialogs() else None), "ROI data")
         finally:

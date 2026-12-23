@@ -23,9 +23,12 @@ from ..explog import (
     connect_exp_log_sqlite,
     exp_log_rows,
     get_exp_log,
+    get_exp_log_part,
+    get_exp_log_projects,
     load_exp_log_file,
     read_info_from_exp_log,
 )
+from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
 
 __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "ProjectDefaults", "Site"]
@@ -53,6 +56,19 @@ class ProjectDefaults:
     wid_name_trig: str = "CamExp"
 
 
+def _stack_tables(parts: list[MatStruct]) -> MatStruct:
+    """ExpLog parts without common rows as one table, ordered by stack ID."""
+    if len(parts) == 1:
+        return parts[0]
+    if not parts:
+        return client_table([], EXPLOG_FIELDS)
+    order = np.argsort(np.concatenate([p["stackid"] for p in parts]), kind="stable")
+    out = type(parts[0])()
+    for name in parts[0]:
+        out[name] = np.concatenate([p[name] for p in parts])[order]
+    return out
+
+
 @dataclass
 class Site:
     """Data locations and ExpLog of one installation.
@@ -68,8 +84,9 @@ class Site:
     explog : path, optional
         ExpLog source: a SQLite file (:func:`calliopy.explog.exp_log_to_sqlite`) or an
         ExpLog MAT-file (name ending in ``.mat``).
-    connection : DB-API 2.0 connection, optional
-        Open connection to the ExpLog database, used instead of ``explog``.
+    connection : DB-API 2.0 connection or ExpLogClient, optional
+        Open connection to the ExpLog database, or a client object that fetches the rows
+        (:class:`calliopy.explog.ExpLogClient`), used instead of ``explog``.
     project_defaults : mapping, optional
         ``{project: ProjectDefaults}`` (or a mapping with those field names) for projects
         that differ from the defaults.
@@ -77,7 +94,8 @@ class Site:
     Notes
     -----
     The ExpLog table is read once, on first use, and kept (MATLAB keeps it in the base
-    workspace); :meth:`exp_log` with ``refresh=True`` reads it again.
+    workspace); :meth:`exp_log` with ``refresh=True`` reads it again. With an ExpLogClient,
+    only the rows of the sites and projects that are looked at are fetched (and kept).
     """
 
     raw_data_dir: Path
@@ -86,6 +104,7 @@ class Site:
     connection: Any = None
     project_defaults: Mapping[str, Any] = field(default_factory=dict)
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
+    _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.raw_data_dir = Path(self.raw_data_dir)
@@ -132,9 +151,19 @@ class Site:
             raise LookupError("this site has no SQLite ExpLog file")
         return connect_exp_log_sqlite(self.explog, read_only=read_only)
 
+    @property
+    def reads_parts(self) -> bool:
+        """True when the ExpLog is fetched in parts (an ExpLogClient, whole table not read)."""
+        return self._exp_log is None and is_client(self.connection)
+
     def exp_log(self, *, refresh: bool = False) -> MatStruct:
-        """The ExpLog table (:func:`calliopy.explog.get_exp_log` layout)."""
+        """The whole ExpLog table (:func:`calliopy.explog.get_exp_log` layout).
+
+        With an ExpLogClient this downloads every row; :meth:`exp_log_of` and
+        :meth:`exp_log_of_project` fetch what one experiment or project needs.
+        """
         if self._exp_log is None or refresh:
+            self._parts.clear()
             if self.connection is not None:
                 table = get_exp_log(connection=self.connection, suppress_warning=True)
             elif self.explog is None:
@@ -150,19 +179,53 @@ class Site:
             self._exp_log = as_exp_log(table)
         return self._exp_log
 
+    def exp_log_of(self, exp_id: int) -> MatStruct:
+        """An ExpLog table that holds at least every row of the experiment's site.
+
+        The whole table, or with an ExpLogClient the rows of the site (no rows for an
+        unknown experiment).
+        """
+        if not self.reads_parts:
+            return self.exp_log()
+        for part in self._parts.values():
+            if exp_log_rows(part, exp_id).size:
+                return part
+        part = get_exp_log_part(self.connection, site_of=int(exp_id))
+        if part["siteid"].size:
+            self._parts["site", int(part["siteid"][0])] = part
+        return part
+
+    def exp_log_of_project(self, project: str, *, contains: bool = False) -> MatStruct:
+        """An ExpLog table that holds at least every row of a project.
+
+        The whole table, or with an ExpLogClient the rows of the project; with ``contains``
+        those of every project whose ID contains the text. No project (``''``) gives no rows.
+        """
+        if not self.reads_parts:
+            return self.exp_log()
+        key = ("project", project, contains)
+        if key not in self._parts:
+            names = [project] if project else []
+            if contains and project:
+                ids = get_exp_log_projects(self.connection).exp_log_projects["projectid"]
+                names = [p for p in ids if project.lower() in p.lower()]
+            parts = [get_exp_log_part(self.connection, project=p) for p in names]
+            self._parts[key] = _stack_tables(parts)
+        return self._parts[key]
+
     def _rows(self, exp_id: int) -> np.ndarray:
-        rows = exp_log_rows(self.exp_log(), exp_id)
+        rows = exp_log_rows(self.exp_log_of(exp_id), exp_id)
         if rows.size == 0:
             raise LookupError(f"no experiment {int(exp_id)} in the ExpLog")
         return rows
 
     def stack_ids(self, exp_id: int) -> np.ndarray:
         """Stack IDs of an experiment, in ExpLog order (int64)."""
-        return np.asarray(self.exp_log()["stackid"])[self._rows(exp_id)].astype(np.int64)
+        return np.asarray(self.exp_log_of(exp_id)["stackid"])[self._rows(exp_id)].astype(np.int64)
 
     def project(self, exp_id: int) -> str:
         """Project of an experiment."""
-        return str(np.asarray(self.exp_log()["project"])[self._rows(exp_id)][0])
+        return str(np.asarray(self.exp_log_of(exp_id)["project"])[self._rows(exp_id)][0])
 
     def defaults(self, project: str) -> ProjectDefaults:
         """Settings of a project (MATLAB ``getProjDef``): the given ones, else the defaults."""
@@ -191,7 +254,7 @@ class Site:
         return read_info_from_exp_log(
             exp_id,
             suppress_warning,
-            self.exp_log(),
+            self.exp_log_of(exp_id),
             just_behavior,
             data_dir=self.raw_data_dir,
             main_channel=pdef.main_channel,
@@ -201,13 +264,13 @@ class Site:
     def file_types(self, exp_id: int) -> list[str]:
         """File types recorded for an experiment (:func:`calliopy.data.list_file_types`)."""
         self._rows(exp_id)
-        return list_file_types(exp_id, self.raw_data_dir, self.exp_log())
+        return list_file_types(exp_id, self.raw_data_dir, self.exp_log_of(exp_id))
 
     # ------------------------------------------------------------------ adata
     def adata_path(self, exp_id: int) -> Path:
         """``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.mat`` (the file need not exist)."""
         rows = self._rows(exp_id)
-        el = self.exp_log()
+        el = self.exp_log_of(exp_id)
         user = str(np.asarray(el["pi"])[rows][0])
         mouse = str(np.asarray(el["animalid"])[rows][0])
         return adata_file_path(self.adata_dir, user, mouse, int(exp_id))

@@ -525,7 +525,7 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     _check_missing(missing)
     exp_id = int(exp_id)
     path = site.adata_path(exp_id)
-    el = site.exp_log()
+    el = site.exp_log_of(exp_id)
     rows_el = exp_log_rows(el, exp_id)
     if rows_el.size == 0:
         raise LookupError(f"no experiment {exp_id} in the ExpLog")
