@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from ..io import MatStruct, load_mat
+from ._client import matlab_date
 from ._explog import EXPLOG_SQL_EXTENDED, as_exp_log
 from ._query import SQL_METADATA_FILES, SQL_MICE, SQL_PIS, SQL_PROJECTS
 
@@ -449,9 +450,7 @@ class _MatlabDates(sqlite3.Cursor):
 
     @staticmethod
     def _text(v):
-        if isinstance(v, _dt.datetime):
-            return v.strftime("%d.%m.%Y") if (v.hour, v.minute, v.second) == (0, 0, 0) else v.strftime("%d.%m.%Y %H:%M:%S")
-        return v
+        return matlab_date(v)
 
     def fetchall(self):
         return [tuple(self._text(v) for v in row) for row in super().fetchall()]

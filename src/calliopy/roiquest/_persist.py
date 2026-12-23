@@ -101,7 +101,7 @@ def series_file(s: RoiQuestSession, exp_id: int) -> Path | None:
     """Adata file of an ExpID of the current series (the open file for the current ExpID)."""
     if s.curr_exp_id is not None and int(exp_id) == int(s.curr_exp_id):
         return s.adata_full_path
-    return adata_file_of(exp_id, s.adata_dir, s.exp_log)
+    return adata_file_of(exp_id, s.adata_dir, s.exp_log_of(exp_id))
 
 
 def _mark_saved(s: RoiQuestSession) -> None:

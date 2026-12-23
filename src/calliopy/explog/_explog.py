@@ -9,7 +9,9 @@ them.
 
 calliopy has no database driver dependency. The caller opens a DB-API 2.0 connection to the
 ExpLog database with the driver of their choice and passes it in; ``get_exp_log`` runs
-MATLAB's query on it. The offline copy MATLAB falls back to (``ExpLog.mat``) is read with
+MATLAB's query on it. An :class:`ExpLogClient` (rows from a web API) can be passed in its
+place. :func:`get_exp_log_part` reads only the rows of one experiment, site, animal or
+project. The offline copy MATLAB falls back to (``ExpLog.mat``) is read with
 :func:`calliopy.io.load_mat`.
 """
 
@@ -25,6 +27,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..io import MatStruct, load_mat
+from ._client import EXPLOG_FIELDS, NUMERIC_FIELDS, client_table, is_client
 
 __all__ = [
     "EXPLOG_SQL",
@@ -34,6 +37,7 @@ __all__ = [
     "clear_exp_log_cache",
     "exp_log_rows",
     "get_exp_log",
+    "get_exp_log_part",
     "read_info_from_exp_log",
 ]
 
@@ -135,6 +139,8 @@ def as_exp_log(exp_log) -> MatStruct:
 
 
 def _query(connection, sql: str) -> MatStruct:
+    if is_client(connection):
+        raise NotImplementedError("an ExpLog client cannot run this query: pass a database connection")
     cur = connection.cursor()
     try:
         cur.execute(sql)
@@ -167,9 +173,11 @@ def get_exp_log(
 
     Parameters
     ----------
-    connection : DB-API 2.0 connection, optional
+    connection : DB-API 2.0 connection or ExpLogClient, optional
         Open connection to the ExpLog database (any driver). The query is
-        :data:`EXPLOG_SQL` or :data:`EXPLOG_SQL_EXTENDED`.
+        :data:`EXPLOG_SQL` or :data:`EXPLOG_SQL_EXTENDED`. An :class:`ExpLogClient` is
+        asked for the same table; that download is large, so prefer
+        :func:`get_exp_log_part` where a part is enough.
     explog_file : path, optional
         Offline copy ``ExpLog.mat`` (MATLAB's fallback when the database is unreachable).
         Used when no connection is given, or when the query fails.
@@ -212,7 +220,11 @@ def get_exp_log(
     exp_log = None
     if connection is not None:
         try:
-            exp_log = _query(connection, EXPLOG_SQL_EXTENDED if extended else EXPLOG_SQL)
+            if is_client(connection):
+                log.warning("downloading the whole ExpLog (get_exp_log_part reads only what is needed)")
+                exp_log = _client_exp_log(connection, extended)
+            else:
+                exp_log = _query(connection, EXPLOG_SQL_EXTENDED if extended else EXPLOG_SQL)
         except Exception as err:
             if explog_file is None:
                 raise
@@ -233,6 +245,80 @@ def get_exp_log(
     _cache["exp_log"] = exp_log
     _cache["extended"] = bool(extended) and "dob" in exp_log
     return exp_log
+
+
+def _client_exp_log(client, extended: bool, **filters) -> MatStruct:
+    return client_table(client.get_exp_log(extended=extended, as_dataframe=False, **filters), EXPLOG_FIELDS)
+
+
+def get_exp_log_part(
+    connection,
+    *,
+    exp_id: int | None = None,
+    site_of: int | None = None,
+    site_id: int | None = None,
+    animal: str | None = None,
+    project: str | None = None,
+    pi: str | None = None,
+    extended: bool = False,
+) -> MatStruct:
+    """The ExpLog rows of one experiment, site, animal, project or PI.
+
+    The result has the layout of :func:`get_exp_log` and can be passed as ``exp_log=``
+    wherever only these rows are needed. calliope has no such function: MATLAB always reads
+    the whole table. The result is not cached and never replaces the table
+    :func:`get_exp_log` keeps.
+
+    Parameters
+    ----------
+    connection : DB-API 2.0 connection or ExpLogClient
+        Where to read.
+    exp_id : int, optional
+        Experiment ID.
+    site_of : int, optional
+        Experiment ID: all rows of the site it belongs to. This is what the functions that
+        look an experiment up need, because :func:`read_info_from_exp_log` also lists the
+        other experiments of the site.
+    site_id : int, optional
+        Site ID.
+    animal, project, pi : str, optional
+        Whole names (upper and lower case as the database compares them).
+    extended : bool, default False
+        Also fetch the extended fields.
+
+    Returns
+    -------
+    MatStruct
+        The matching rows, ordered by stack ID; empty columns when there are none.
+
+    Raises
+    ------
+    ValueError
+        No selection is given (:func:`get_exp_log` reads the whole table).
+    """
+    if site_of is not None:
+        found = np.unique(get_exp_log_part(connection, exp_id=site_of)["siteid"])
+        if found.size == 0:  # unknown experiment: no rows
+            return get_exp_log_part(connection, exp_id=site_of, extended=extended)
+        if site_id is not None and int(site_id) != int(found[0]):
+            raise ValueError(f"experiment {int(site_of)} does not belong to site {int(site_id)}")
+        site_id = int(found[0])
+    wanted = {"exp": exp_id, "site": site_id, "animal": animal, "project": project, "pi": pi}
+    wanted = {k: int(v) if k in ("exp", "site") else str(v) for k, v in wanted.items() if v is not None}
+    if not wanted or "" in wanted.values():
+        raise ValueError("give an experiment, site, animal, project or PI")
+    if is_client(connection):
+        return _client_exp_log(connection, extended, **wanted)
+    columns = {"exp": "Stacks.expid", "site": "Experiments.siteid", "animal": "Sites.animalid",
+               "project": "Sites.project", "pi": "Animals.pi"}
+    literal = {k: str(v) if isinstance(v, int) else "'" + v.replace("'", "''") + "'" for k, v in wanted.items()}
+    where = " AND ".join(f"{columns[k]} = {v}" for k, v in literal.items())
+    head, order = (EXPLOG_SQL_EXTENDED if extended else EXPLOG_SQL).split(" ORDER BY ")
+    out = _query(connection, f"{head} WHERE {where} ORDER BY {order}")
+    for name in NUMERIC_FIELDS & set(out):
+        if out[name].dtype == object:  # no value in any row, which reads as text
+            out[name] = np.full(len(out[name]), np.nan) if len(out[name]) else np.empty(0, dtype=np.int64)
+    return out
 
 
 def exp_log_rows(exp_log, exp_id: int) -> np.ndarray:

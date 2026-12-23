@@ -225,7 +225,7 @@ def get_info_from_adata(s: RoiQuestSession, path: Path) -> None:
 
     s.curr_exp_id = parse_exp_id(path)
     if s.exp_log is not None and s.curr_exp_id is not None:
-        el = s.exp_log
+        el = s.exp_log_of(s.curr_exp_id)
         s.exp_group = [int(v) for v in exp_group(s.curr_exp_id, el["expid"], el["siteid"])]
     else:
         s.exp_group = [] if s.curr_exp_id is None else [s.curr_exp_id]

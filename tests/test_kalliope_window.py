@@ -333,6 +333,8 @@ def test_close_removes_log_handler(root, site):  # noqa: F811
 
 
 def test_run_from_environment(root, site, monkeypatch):  # noqa: F811
+    if site.explog is None:
+        pytest.skip("the environment names an ExpLog file, never a client")
     monkeypatch.setenv("CALLIOPY_RAW_DATA_DIR", str(site.raw_data_dir))
     monkeypatch.setenv("CALLIOPY_ADATA_DIR", str(site.adata_dir))
     monkeypatch.setenv("CALLIOPY_EXPLOG", str(site.explog))

@@ -8,6 +8,7 @@ import datetime
 
 import numpy as np
 import pytest
+from explog_client import FakeClient
 
 import calliopy.data as cdata
 import calliopy.kalliope as kpkg
@@ -65,8 +66,8 @@ FF30 = (np.arange(48, dtype=np.uint16).reshape(6, 8) * 3)
 A30 = np.array([[1.0, 0, 0], [0, 1, 0], [1, 2, 1]]).T  # translation x+1, y+2 (MATLAB tform.A)
 
 
-@pytest.fixture
-def site(tmp_path):
+@pytest.fixture(params=["sqlite", "client"])
+def site(request, tmp_path):
     raw = tmp_path / "raw"
     for user, mouse, names in (
         ("usera", "AA_1", ["S1-T30_ch525.bin", "S1-T31_ch525.bin", "S1-T30.lvd", "S1-T20.wid",
@@ -78,7 +79,10 @@ def site(tmp_path):
         for n in names:
             (raw / user / mouse / n).write_bytes(b"")
     db = exp_log_to_sqlite(_exp_log(), tmp_path / "explog.sqlite")
-    s = Site(raw, tmp_path / "adata", db)
+    if request.param == "sqlite":
+        s = Site(raw, tmp_path / "adata", db)
+    else:  # refuses to hand out the whole table
+        s = Site(raw, tmp_path / "adata", connection=FakeClient(_exp_log()))
 
     def adata(exp_id, **values):
         p = s.adata_path(exp_id)
