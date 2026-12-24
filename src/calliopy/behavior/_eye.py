@@ -124,8 +124,8 @@ def find_saccades(idata) -> FindSaccadesResult:
     2. from 9 points around the centre (fixed offsets), the distance to the first pixel
        below the threshold downwards (``x1``), upwards (``x2``), rightwards (``y1``) and
        leftwards (``y2``), averaged over the 9 points;
-    3. if all 36 searches succeed: ``pupil_diam = sqrt(((x1+x2)/2)**2 + ((y1-y2)/2)**2)`` and
-       ``pupil_pos = centre + [x1-x2, y1-y2]/2``; otherwise both are copied from the
+    3. if all 36 searches succeed: ``pupil_diam = 2 * sqrt(((x1+x2)/2)**2 + ((y1-y2)/2)**2)``
+       and ``pupil_pos = centre + [x1-x2, y1-y2]/2``; otherwise both are copied from the
        previous frame;
     4. ``blink`` = mean intensity of a 21 x 21 window (clipped) at the rounded pupil
        position.
@@ -144,7 +144,8 @@ def find_saccades(idata) -> FindSaccadesResult:
     FindSaccadesResult
         - ``saccade_frames``: float64 column ``(k, 1)`` of **1-based** frame numbers (the
           values MATLAB returns and stores).
-        - ``pupil_diam``: float64 column ``(L, 1)``.
+        - ``pupil_diam``: float64 column ``(L, 1)``, in pixels, for a round pupil. Twice the
+          value of calliope, see *Differences from MATLAB*.
         - ``pupil_pos``: float64 ``(2, L)``, rows (row, column) in MATLAB's **1-based**
           pixel coordinates.
         - ``blink``: float64 column ``(L, 1)``.
@@ -162,6 +163,9 @@ def find_saccades(idata) -> FindSaccadesResult:
 
     Differences from MATLAB
     -----------------------
+    - ``pupil_diam`` is the diameter. MATLAB r2003 returns the radius under this name (half a
+      chord of the pupil and the distance of that chord from its middle). Values from calliope,
+      also those stored in metafiles, have to be doubled before they are compared with these.
     - Computation is in float64 also for ``single`` stacks (MATLAB's ``mean`` keeps
       ``single``).
     - A stack smaller than 50 x 50 pixels raises ``ValueError`` (MATLAB fails with an
@@ -223,7 +227,8 @@ def find_saccades(idata) -> FindSaccadesResult:
             ys2.append(hits[3])
         if found:
             x1, x2, y1, y2 = (float(np.mean(v)) for v in (xs1, xs2, ys1, ys2))
-            pupil_diam[ind - 1] = math.sqrt(((x1 + x2) / 2) ** 2 + ((y1 - y2) / 2) ** 2)
+            # half the chord along x, and how far that chord is from the pupil's middle: the radius
+            pupil_diam[ind - 1] = 2 * math.sqrt(((x1 + x2) / 2) ** 2 + ((y1 - y2) / 2) ** 2)
             pupil_pos[:, ind - 1] = np.array([cr, cc]) + np.array([x1 - x2, y1 - y2]) / 2
             nothing_yet = False
         else:

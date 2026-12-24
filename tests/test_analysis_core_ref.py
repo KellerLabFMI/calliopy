@@ -106,8 +106,9 @@ def test_ref_find_saccades(matlab_ref):
     r = matlab_ref("analysis_core_find_saccades")
     res = find_saccades(np.asarray(r.out1))
     check(res.saccade_frames, r.out2, rtol=0, atol=0)
-    for k, got in enumerate(res[1:]):
-        check(got, r[f"out{3 + k}"])
+    check(res.pupil_diam, 2 * np.asarray(r.out3))  # MATLAB gives the radius
+    for k, got in enumerate(res[2:]):
+        check(got, r[f"out{4 + k}"])
 
 
 def _cells(c):
