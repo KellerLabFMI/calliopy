@@ -113,7 +113,7 @@ def _saturating_frame_diff(stack: np.ndarray) -> np.ndarray:
 
 
 def find_saccades(idata) -> FindSaccadesResult:
-    """Pupil diameter, position, blinks, saccades and facial movement from an eye video.
+    """Pupil size, position, blinks, saccades and facial movement from an eye video.
 
     Port of calliope ``10_Behavior/find_saccades.m`` ("a bit of a hack", GK). For every
     frame ``ind = 4 .. T-2`` (1-based):
@@ -144,7 +144,8 @@ def find_saccades(idata) -> FindSaccadesResult:
     FindSaccadesResult
         - ``saccade_frames``: float64 column ``(k, 1)`` of **1-based** frame numbers (the
           values MATLAB returns and stores).
-        - ``pupil_diam``: float64 column ``(L, 1)``.
+        - ``pupil_diam``: float64 column ``(L, 1)``. Despite its name the **radius** of a
+          round pupil in pixels, as in MATLAB; the diameter is twice this value.
         - ``pupil_pos``: float64 ``(2, L)``, rows (row, column) in MATLAB's **1-based**
           pixel coordinates.
         - ``blink``: float64 column ``(L, 1)``.
