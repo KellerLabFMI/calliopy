@@ -172,7 +172,7 @@ def _ini_value(text: str) -> Any:
     return date if date is not None else text
 
 
-def read_ini(path: str | PathLike) -> MatStruct:
+def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
     """Read an ini-style file of ``tag = value`` lines into a nested struct.
 
     Reads ``.ini`` files and also ``.ach`` files, which have the same layout. The
@@ -196,6 +196,13 @@ def read_ini(path: str | PathLike) -> MatStruct:
     ----------
     path
         The ini file.
+    conflicts
+        What to do when a tag is used both as a value and as a struct (``a = 1`` and
+        ``a.b = 2``). ``"raise"`` (default) raises ``ValueError``. ``"matlab"`` gives
+        MATLAB's result: a value stays and the lines below it (``a.b``) are left out,
+        while a value that comes after its sub-fields replaces them. The number of
+        lines left out is logged. Use ``"matlab"`` for ``.ach`` files, which hold both
+        ``auxrec.channel0 = "label"`` and ``auxrec.channel0.physical_channel = ...``.
 
     Returns
     -------
@@ -207,8 +214,9 @@ def read_ini(path: str | PathLike) -> MatStruct:
     FileNotFoundError
         If ``path`` is not a file.
     ValueError
-        If a line has no delimiter, a tag is empty, or two tags conflict (``a`` is a
-        value on one line and ``a.b`` on another). The message gives the line number.
+        If a line has no delimiter, a tag is empty, or two tags conflict and
+        ``conflicts`` is ``"raise"``; the message gives the line number. Also if
+        ``conflicts`` is neither ``"raise"`` nor ``"matlab"``.
 
     Differences from MATLAB
     -----------------------
@@ -228,7 +236,7 @@ def read_ini(path: str | PathLike) -> MatStruct:
       field names such as ``frame-rate``, values containing ``'``, a tag used both as
       value and as struct). Python keeps tags with any characters as plain keys (reach
       them with ``s["frame-rate"]``), keeps values containing ``'``, and raises for
-      conflicting tags.
+      conflicting tags unless ``conflicts="matlab"``.
     * MATLAB crashed on blank lines and on lines without delimiter, and returned nothing
       useful for an empty file. Here blank lines are skipped, a line without delimiter
       raises ``ValueError``, and an empty file gives an empty struct.
@@ -241,6 +249,8 @@ def read_ini(path: str | PathLike) -> MatStruct:
     Retained from MATLAB: removing *all* ``"`` from values (so ``"123"`` becomes the
     number 123), cutting tags at ``_[``, and skipping a first line ``[main]``.
     """
+    if conflicts not in ("raise", "matlab"):
+        raise ValueError(f"conflicts must be 'raise' or 'matlab', not {conflicts!r}")
     p = _file_path(path)
     lines = _split_lines(_read_text(p))
     first_no = 1
@@ -252,6 +262,7 @@ def read_ini(path: str | PathLike) -> MatStruct:
     if not numbered:
         return result
     delimiter = "\t" if "\t" in numbered[0][1] else "="
+    left_out: list[int] = []
     for no, line in numbered:
         if delimiter == "=":
             tag, sep, value = line.partition("=")
@@ -265,11 +276,18 @@ def read_ini(path: str | PathLike) -> MatStruct:
         parts = _ini_tag(tag).split(".")
         if not all(parts):
             raise ValueError(f"{p.name}, line {no}: empty tag or field name in {tag.strip()!r}")
+        value = _ini_value(value.replace('"', "").strip())
         try:
-            value = value.replace('"', "").strip()
-            _set_nested(result, parts, _ini_value(value), strict=True)
+            _set_nested(result, parts, value, strict=conflicts == "raise")
         except ValueError as err:
-            raise ValueError(f"{p.name}, line {no}: {err}") from None
+            if conflicts == "raise":
+                raise ValueError(f"{p.name}, line {no}: {err}") from None
+            left_out.append(no)
+    if left_out:
+        _log.info(
+            "%s: %d line(s) left out, their tag is below one that holds a value (first: line %d)",
+            p.name, len(left_out), left_out[0],
+        )
     return result
 
 

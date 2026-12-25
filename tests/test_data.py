@@ -115,6 +115,23 @@ def test_load_exp_bin_ini(tmp_path, exp_log):
     assert {"dx", "dy", "nbr_frames", "template", "act_map"} <= set(ws)
 
 
+def test_load_exp_ach_and_ini_with_conflicting_tags(tmp_path, exp_log):
+    """Tags that are both a value and a struct: the aux recorder and the microscope write them."""
+    raw, adir, _ = _experiment(tmp_path)
+    folder = raw / "userA" / "M1"
+    (folder / "S1-T502.ach").write_text(
+        '[main]\nauxrec.channel0 = "Running"\nauxrec.channel0.physical_channel = "Dev9/ai0"\n'
+        'auxrec.channel1 = "galvo"\nauxrec.channel1.physical_channel = "Dev9/ai1"\n'
+        'auxrec.scanrate = "1000"\nVR_controller.Feedback = "True"\n')
+    (folder / "S1-T502_ch525.ini").write_text(
+        '[main]\npmt.1.hv = "1"\npmt.1.hv.set = "2"\npiezo.nbrlayers = "1"\n')
+    ws = load_exp(501, [".ach", ".lvd", ".ini"], exp_log, raw_data_dir=raw, adata_dir=adir)
+    assert dict(ws.ach.auxrec) == {"channel0": "Running", "channel1": "galvo", "scanrate": 1000.0}
+    assert ws.ach.VR_controller.Feedback == "True"
+    assert ws.aux_names == ["velM", "galvo"] and ws.aux_scanrate == 1000
+    assert ws.frame_times.size == 16
+
+
 def test_load_exp_registration_and_errors(tmp_path, exp_log):
     raw, adir, _ = _experiment(tmp_path)
     ws = load_exp(501, [".bin"], exp_log, raw_data_dir=raw, adata_dir=adir)
