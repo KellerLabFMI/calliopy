@@ -237,6 +237,51 @@ def test_read_ini_empty_array_becomes_struct(tmp_path):
     assert s.a.b == 1.0
 
 
+# Made up, with the structure of the files that the aux recorder writes.
+ACH_DETAILS = """\
+[main]
+auxrec.channel0 = "shutter"
+auxrec.channel0.values = "[0 1]"
+auxrec.channel0.key = "[closed,open]"
+auxrec.channel0.description = "opens = starts"
+auxrec.channel0.physical_channel = "Dev9/ai0"
+auxrec.channel1 = "Running"
+auxrec.channel1.values = "[-10:0.1:10]"
+auxrec.channel1.physical_channel = "Dev9/ai1"
+auxrec.scanrate = "1000"
+mfb.PSduration = "1.500000"
+VR_controller.Feedback = "True"
+VR_controller.file(usedialog) = "Data is not parsed"
+VR_controller.PSduration[s] = "1.000000"
+VR_controller.PSvalues = " 1"
+""".replace("\n", "\r\n")
+
+
+def test_read_ini_ach_with_channel_details(tmp_path):
+    f = write(tmp_path / "S1-T5.ach", ACH_DETAILS)
+    with pytest.raises(ValueError, match=r"line 3: .*'auxrec.channel0' already holds a value"):
+        read_ini(f)
+    with captured_log() as messages:
+        s = read_ini(f, conflicts="matlab")
+    assert dict(s.auxrec) == {"channel0": "shutter", "channel1": "Running", "scanrate": 1000.0}
+    assert s.mfb.PSduration == 1.5
+    assert dict(s.VR_controller) == {
+        "Feedback": "True", "file(usedialog)": "Data is not parsed", "PSduration[s]": 1.0, "PSvalues": 1.0,
+    }
+    assert len(messages) == 1 and "6 line(s) left out" in messages[0] and "line 3" in messages[0]
+
+
+def test_read_ini_conflicts_as_in_matlab(tmp_path):
+    text = "a = 1\na.b = 2\na.b.c = 3\nd.e = 4\nd = 5\nf =\nf.g = 6\nh = 7\n"
+    s = read_ini(write(tmp_path / "a.ini", text), conflicts="matlab")
+    assert s == {"a": 1.0, "d": 5.0, "f": {"g": 6.0}, "h": 7.0}
+    # Only conflicting tags are left out, other faulty lines still raise.
+    with pytest.raises(ValueError, match="line 2"):
+        read_ini(write(tmp_path / "b.ini", "a = 1\nno delimiter\n"), conflicts="matlab")
+    with pytest.raises(ValueError, match="conflicts must be"):
+        read_ini(tmp_path / "a.ini", conflicts="skip")
+
+
 def test_read_ini_accepts_str_path_and_latin1(tmp_path):
     f = tmp_path / "a.ini"
     f.write_bytes("unit = \xb5m\n".encode("latin-1"))

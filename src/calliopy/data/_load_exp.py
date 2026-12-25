@@ -131,6 +131,9 @@ def load_exp(
       ``warnings.warn``).
     - Requesting '.ini' also loads the aux data, which its frame-time step needs (MATLAB
       crashes when '.ini' is requested alone).
+    - Kept from MATLAB: ``ach.auxrec.channel<k>`` is the label of the channel; the lines with
+      its details (``auxrec.channel<k>.physical_channel``, ``.values``, ...) are left out,
+      because the field already holds the label.
     - Kept from MATLAB: the list of adata fields to return is replaced, not extended, by
       the two-photon branch ('dx', 'dy', 'nbr_frames', 'template', 'act_map') and by the
       secondary-channel branch ('template_sec'), so ``ROIs``/``owl`` are only returned when
@@ -190,7 +193,7 @@ def load_exp(
     aux_files = list(info.get("aux_files", []))
     aux_base = aux_files[0][:-4] if aux_files and aux_files[0] else None
     if load_ach:
-        out.ach = read_ini(aux_base + ".ach")
+        out.ach = read_ini(aux_base + ".ach", conflicts="matlab")
 
     aux_length: list[int] = []
     if load_aux:
@@ -216,7 +219,7 @@ def load_exp(
         fnames = info.get("fnames", [])
         if not fnames:
             raise FileNotFoundError(f"no .bin file of ExpID {exp_id} for the .ini")
-        ini = read_ini(fnames[0][:-3] + "ini")
+        ini = read_ini(fnames[0][:-3] + "ini", conflicts="matlab")
         nbr_piezo_layers = int(np.ravel(ini["piezo"]["nbrlayers"])[0])
         nbr_frames = np.ravel(np.asarray(adata["nbr_frames"])).astype(np.int64)
         frame_times = []

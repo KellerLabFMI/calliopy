@@ -47,7 +47,7 @@ image_similarty_snippets,06_Library,image_similarity_snippets; plot_image_simila
 prctile,06_Library,prctile,calliopy._matlab (private),elsewhere,,"MathWorks copy, not translated: numpy percentile with method hazen"
 WF_grid2vid,21_Analysis,wf_grid2vid; grid2vid,calliopy.widefield,ported,,"ROI grid template is an argument; needed by quiver_video; ported twice: grid2vid (widefield/_grid.py, takes a GridTemplate) and wf_grid2vid (widefield/_flow.py); one of the two should go"
 wf_transform_ROIs_from_ROItemplate,08_RoiQuest/+utils,transform_rois_from_template,calliopy.widefield,ported,,needed by make_plotting_grid_ROIs_template
-readini,05_LoadData,read_ini,calliopy.io,ported,,ported with calliopy.io before this map existed; row added afterwards from the module docstring; verification date not recorded here
+readini,05_LoadData,read_ini,calliopy.io,ported,,"ported with calliopy.io before this map existed; row added afterwards from the module docstring; verification date not recorded here; conflicts=""matlab"" leaves out tags below one that holds a value, as MATLAB does (needed for .ach files); the default raises"
 parse_ach,05_LoadData,parse_ach,calliopy.io,ported,,ported with calliopy.io before this map existed; row added afterwards from the module docstring; verification date not recorded here
 load_lvd,05_LoadData,load_lvd,calliopy.io,ported,,ported with calliopy.io before this map existed; row added afterwards from the module docstring; verification date not recorded here
 load_wcp,05_LoadData,load_wcp,calliopy.io,ported,,ported with calliopy.io before this map existed; row added afterwards from the module docstring; verification date not recorded here

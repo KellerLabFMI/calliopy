@@ -142,7 +142,7 @@ def cam_exposure_check(cam_trace: Any, shutter_trace: Any, *, samples_per_ms: fl
 
 
 def aux_channel_names(ach: Mapping[str, Any]) -> list:
-    """Channel names from a parsed ``.ach`` file (``read_ini(...)``): the values of the
-    ``auxrec`` fields whose name contains ``channel``, in file order (``checkAux.m``)."""
+    """Channel names from a parsed ``.ach`` file (``read_ini(..., conflicts="matlab")``): the
+    values of the ``auxrec`` fields whose name contains ``channel``, in file order (``checkAux.m``)."""
     aux = ach["auxrec"]
     return [str(v) for k, v in aux.items() if "channel" in str(k)]
