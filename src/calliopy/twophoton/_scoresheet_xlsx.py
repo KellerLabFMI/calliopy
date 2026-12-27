@@ -360,7 +360,8 @@ def _check_layout(xl: XlsRead, name: str) -> None:
 
 def _date_format(start_text: str) -> str:
     """``dateformat`` chosen by MATLAB from the start-date text (cell C1)."""
-    if re.search(r"\d{2}\.\d{2}\.\d{4}", start_text, flags=re.IGNORECASE):
+    # "/" in an Excel date format stands for the date separator of the computer
+    if re.search(r"\d{2}[./]\d{2}[./]\d{4}", start_text):
         return "dd.mm.yyyy"
     if re.search(r"\d{2}-\w{3}-\d{2}", start_text, flags=re.IGNORECASE):
         return "dd-mm-yy"
@@ -378,7 +379,7 @@ def _parse_sheet_date(text: str, dateformat: str) -> datetime.datetime:
     """``datenum(text, dateformat)`` for the two formats the score-sheet code uses."""
     s = text.strip()
     if dateformat == "dd.mm.yyyy":
-        m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{1,4})", s)
+        m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{1,4})", s)
         if m:
             day, month, year = (int(g) for g in m.groups())
             return _make_date(year, month, day, text)
@@ -598,6 +599,9 @@ def check_score_sheet_mouse(path: str | os.PathLike,
     -----------------------
     - Takes the score-sheet path instead of a user name and mouse resolved through the lab
       paths.
+    - ``dd/mm/yyyy`` is read like ``dd.mm.yyyy``. Excel shows the ``/`` of a date format as the
+      date separator of the computer, so MATLAB receives ``27.11.2026`` for such a cell where
+      that is a dot. Day comes first, as in MATLAB.
     - Dates written as ``dd-Mon-yy`` are read with English month abbreviations, and two-digit
       years with MATLAB's pivot (current year - 50 to + 49). Whether MATLAB's ``datenum``
       accepts a month name for the format ``dd-mm-yy`` was not checked.

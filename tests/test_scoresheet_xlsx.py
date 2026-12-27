@@ -183,6 +183,8 @@ def test_two_digit_year_pivot_and_text_dates():
     assert ssx._expand_two_digit_year(80, datetime.date(2026, 1, 1)) == 1980
     assert ssx._expand_two_digit_year(75, datetime.date(2026, 1, 1)) == 2075
     assert ssx._date_format("01.03.2024") == "dd.mm.yyyy"
+    assert ssx._date_format("01/03/2024") == "dd.mm.yyyy"
+    assert ssx._parse_sheet_date("13/03/2024", "dd.mm.yyyy") == datetime.datetime(2024, 3, 13)
     assert ssx._date_format("01-Mar-24") == "dd-mm-yy"
     with pytest.raises(ValueError):
         ssx._date_format("2024-03-01")
@@ -243,6 +245,21 @@ def test_check_mouse_matches_core_and_month_names(tmp_path):
             [(datetime.datetime(2024, 3, d), s) for d, s in ((2, 2), (3, 0), (5, 1))], now)
         assert check_score_sheet_mouse(p, now) == core
     assert check_score_sheet_mouse(p, datetime.datetime(2024, 3, 7))
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+def test_check_mouse_start_date_with_slashes(tmp_path, as_text):
+    # the start date with slashes, the observations as calliope writes them, with dots
+    p = make_sheet(tmp_path / "s.xlsx", obs=daily_obs(2))
+    wb = openpyxl.load_workbook(p)
+    cell = wb.active["C1"]
+    cell.value = "01/03/2024" if as_text else datetime.datetime(2024, 3, 1)
+    cell.number_format = "dd/mm/yyyy"
+    wb.save(p)
+    assert not check_score_sheet_mouse(p, datetime.datetime(2024, 3, 4))
+    assert check_score_sheet_mouse(p, datetime.datetime(2024, 3, 7))
+    res = update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 4)})
+    assert res.updated[0][1]["F1"] == "04.03.2024"
 
 
 def test_check_mouse_errors(tmp_path):
