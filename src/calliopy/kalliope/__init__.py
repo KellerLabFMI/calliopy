@@ -7,8 +7,15 @@ kalliope window, :func:`run` opens the window (also ``python -m calliopy.kalliop
 """
 
 from ._dispatch import ExpResult, adata_check, calc_act, register_exp
-from ._session import BATCH_CHOICES, FIX_REG_METHODS, KalliopeSession, WidCheckFrames, parse_exp_ids
-from ._site import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, ProjectDefaults, Site
+from ._session import (
+    BATCH_CHOICES,
+    FIX_REG_METHODS,
+    TAB_FUNCTIONS,
+    KalliopeSession,
+    WidCheckFrames,
+    parse_exp_ids,
+)
+from ._site import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, Account, ProjectDefaults, Site
 
 __all__ = [
     "BATCH_CHOICES",
@@ -16,6 +23,8 @@ __all__ = [
     "ENV_EXPLOG",
     "ENV_RAW_DATA_DIR",
     "FIX_REG_METHODS",
+    "TAB_FUNCTIONS",
+    "Account",
     "ExpResult",
     "KalliopeSession",
     "KalliopeWindow",

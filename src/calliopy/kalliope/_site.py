@@ -10,7 +10,7 @@ variables. No location is stored in the package.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from ..explog import (
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
 
-__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "ProjectDefaults", "Site"]
+__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "Site"]
 
 ENV_RAW_DATA_DIR = "CALLIOPY_RAW_DATA_DIR"
 """Environment variable naming the raw data root (``<root>/<user>/<animal>/S1-T<stack>...``)."""
@@ -54,6 +54,21 @@ class ProjectDefaults:
     secondary_channels: tuple[str, ...] = ()
     wid_name_shutter: str = "Shutter"
     wid_name_trig: str = "CamExp"
+
+
+@dataclass(frozen=True)
+class Account:
+    """How a person signs in to the ExpLog, for an ExpLog that asks who is there.
+
+    ``sign_in`` returns the name of the person who is signed in. If nobody is, it lets the
+    person sign in first (this may take minutes), and raises an exception when that fails.
+    ``sign_out`` forgets the person, so that the next ``sign_in`` asks again; without it the
+    kalliope window has no button for signing in as someone else. The window calls both in a
+    worker thread.
+    """
+
+    sign_in: Callable[[], str]
+    sign_out: Callable[[], None] | None = None
 
 
 def _stack_tables(parts: list[MatStruct]) -> MatStruct:
@@ -90,6 +105,15 @@ class Site:
     project_defaults : mapping, optional
         ``{project: ProjectDefaults}`` (or a mapping with those field names) for projects
         that differ from the defaults.
+    account : Account, optional
+        Sign-in of the ExpLog. The kalliope window then opens first, signs in and reads the
+        ExpLog afterwards, and stays usable for a new attempt when that fails.
+    saves : object, optional
+        The functions that save, as attributes (:data:`calliopy.kalliope.TAB_FUNCTIONS`
+        names them). calliopy has none: how and where something is saved is known only to
+        the installation. What needs a function that is missing is grayed out.
+    menus : mapping, optional
+        ``{name: values}`` offered by the drop-down lists of the forms.
 
     Notes
     -----
@@ -103,6 +127,9 @@ class Site:
     explog: Path | None = None
     connection: Any = None
     project_defaults: Mapping[str, Any] = field(default_factory=dict)
+    account: Account | None = None
+    saves: Any = None
+    menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
@@ -137,6 +164,12 @@ class Site:
         if missing:
             raise LookupError(f"set {', '.join(missing)} (or pass the location)")
         return cls(**values)
+
+    # ------------------------------------------------------------------ saving
+    def save_function(self, name: str) -> Callable | None:
+        """The installation's function ``name`` that saves, or None when it supplies none."""
+        fn = getattr(self.saves, name, None)
+        return fn if callable(fn) else None
 
     # ------------------------------------------------------------------ ExpLog
     def connect(self, *, read_only: bool = True):

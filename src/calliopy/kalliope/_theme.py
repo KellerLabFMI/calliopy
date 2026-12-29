@@ -172,6 +172,7 @@ def apply(root: tk.Misc, pal: Palette) -> dict[str, tuple]:
     st.configure("K.Header.TFrame", background=p.header_bg)
     st.configure("K.Status.TFrame", background=p.bg)
     st.configure("K.Section.TLabel", background=p.surface, foreground=p.muted, font=f["section"])
+    st.configure("K.Notice.TLabel", background=p.surface, foreground=p.text, font=f["body"])
     st.configure("K.Status.TLabel", background=p.bg, foreground=p.muted, font=f["small"])
     st.configure("K.Header.TLabel", background=p.header_bg, foreground=p.header_fg, font=f["title"])
     st.configure("K.HeaderMuted.TLabel", background=p.header_bg, foreground=p.header_muted,
@@ -238,6 +239,16 @@ def apply(root: tk.Misc, pal: Palette) -> dict[str, tuple]:
                      darkcolor=p.secondary_hover, relief="flat", gripcount=0, arrowsize=8)
         st.map(name, background=[("active", p.muted)], lightcolor=[("active", p.muted)],
                darkcolor=[("active", p.muted)])
+    # tabs: the selected one looks like the cards; one that cannot be used is gray
+    st.configure("K.TNotebook", background=p.bg, borderwidth=0, tabmargins=(0, 0, 0, 0),
+                 lightcolor=p.bg, darkcolor=p.bg, bordercolor=p.bg)
+    st.configure("K.TNotebook.Tab", background=p.bg, foreground=p.muted, padding=(14, 5), font=f["body"],
+                 borderwidth=1, lightcolor=p.bg, darkcolor=p.bg, bordercolor=p.bg)
+    st.map("K.TNotebook.Tab",
+           background=[("selected", p.surface), ("disabled", p.bg), ("active", p.secondary_hover)],
+           foreground=[("disabled", p.disabled_fg), ("selected", p.text)],
+           lightcolor=[("selected", p.surface)], bordercolor=[("selected", p.border)],
+           padding=[("selected", (14, 5))], expand=[("selected", (0, 0, 0, 0))])
     st.configure("K.TPanedwindow", background=p.bg)
     st.configure("Sash", sashthickness=PAD, gripcount=0, background=p.bg, lightcolor=p.bg,
                  darkcolor=p.bg, bordercolor=p.bg)
