@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import math
+import warnings
+from os import PathLike
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
 from .._matlab import mround
+from ..io import load_eye_monitor_data
 
 __all__ = [
     "EyeDataAtFrames",
+    "EyeValues",
     "FindSaccadesResult",
     "find_saccades",
     "leinweber_performance",
+    "load_eye_values",
     "map_eye_data_to_frame_times",
 ]
 
@@ -255,6 +263,190 @@ def find_saccades(idata) -> FindSaccadesResult:
     facial = np.concatenate([fm.mean(axis=1), [0.0]]).reshape(-1, 1)
     return FindSaccadesResult(
         sacc, pupil_diam.reshape(-1, 1), pupil_pos, blink.reshape(-1, 1), facial
+    )
+
+
+# --------------------------------------------------------------------------- live values
+
+
+class EyeValues(NamedTuple):
+    """Result of :func:`load_eye_values`: ``imeta_info`` as from
+    :func:`calliopy.io.load_eye_monitor_data`, the outputs of :func:`find_saccades`, and
+    in which images the pupil was found."""
+
+    imeta_info: np.ndarray
+    saccade_frames: np.ndarray
+    pupil_diam: np.ndarray
+    pupil_pos: np.ndarray
+    blink: np.ndarray
+    facial_mov: np.ndarray
+    pupil_found: np.ndarray
+
+
+_TIMES_COLUMNS = ("image", "ms", "clock_ms")
+_POINTS_COLUMNS = (
+    "image", "saved", "clock_ms", "pupil_x", "pupil_y", "pupil_diameter", "eye_brightness", "face_motion",
+)
+_CLOCK_TOL_MS = 0.002  # the tables have three decimals
+
+
+def _read_table(path: str | PathLike, columns: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """The named columns of a comma-separated table with one header line, NaN where empty.
+
+    A last line without its line end was cut off while it was written, and is left out.
+    """
+    p = Path(path)
+    text = p.read_bytes().decode("utf-8-sig")
+    whole = text[: text.rfind("\n") + 1]
+    if whole != text:
+        warnings.warn(f"{p.name}: the last line is incomplete and is ignored", stacklevel=3)
+    rows = [row for row in csv.reader(io.StringIO(whole, newline="")) if row]
+    head = rows[0] if rows else []
+    missing = [c for c in columns if c not in head]
+    if missing:
+        raise ValueError(f"{p.name} has no column {', '.join(missing)}")
+    if any(len(row) != len(head) for row in rows):
+        raise ValueError(f"{p.name}: not all lines have the {len(head)} columns of the first one")
+    at = [head.index(c) for c in columns]
+    try:
+        values = [[float(row[k]) if row[k] else np.nan for k in at] for row in rows[1:]]
+    except ValueError as err:
+        raise ValueError(f"{p.name}: {err}") from None
+    table = np.array(values, dtype=np.float64).reshape(-1, len(at))
+    return dict(zip(columns, table.T, strict=True))
+
+
+def _saccades_from_positions(pupil_pos: np.ndarray) -> np.ndarray:
+    """Middle (1-based, rounded) of every run of steps of more than 5 pixels, as column.
+
+    The rule of :func:`find_saccades`, also for a run that starts with the first step or ends
+    with the last one: there the first and last images never have a step.
+    """
+    with np.errstate(invalid="ignore"):
+        step = np.sqrt(np.sum(np.diff(pupil_pos, axis=1) ** 2, axis=0)) > 5
+    ds = np.diff(np.concatenate([[0], step.astype(np.int8), [0]]))
+    on, off = np.flatnonzero(ds == 1), np.flatnonzero(ds == -1)
+    return np.asarray(mround((on + off) / 2), dtype=np.float64).reshape(-1, 1)
+
+
+def load_eye_values(times_path: str | PathLike, *points_paths: str | PathLike) -> EyeValues:
+    """Eye values that pyRIS measured during the recording, in the form of :func:`find_saccades`.
+
+    New in Python, without a MATLAB counterpart. pyRIS follows the pupil live and saves the
+    values of each image beside the video, or in place of it. This function reads them, so
+    that :func:`calliopy.twophoton.get_iframe_times` (with ``imeta_info``) and
+    :func:`map_eye_data_to_frame_times` run on them as on the results from a video.
+
+    Parameters
+    ----------
+    times_path
+        The file that lists the images: the ``.eye`` video if all images are in it (only its
+        meta info is read), otherwise the table ``*_times.csv``.
+    *points_paths
+        The table ``*_points.csv`` with the values; several if the recording has several.
+
+    Returns
+    -------
+    EyeValues
+        One column or element for each of the ``n`` images that ``times_path`` lists.
+
+        - ``imeta_info``: float64 ``(9, n)``. From an ``.eye`` file its meta info. From a
+          table only rows 0 (ms since the start signal) and 1 (ms on the clock of the
+          program) are known; the others are -1.
+        - ``saccade_frames``: float64 column ``(k, 1)`` of **1-based** image numbers.
+        - ``pupil_diam``: float64 column ``(n, 1)``, the **radius** of the pupil in pixels, as
+          from :func:`find_saccades` (half of the diameter that pyRIS saves).
+        - ``pupil_pos``: float64 ``(2, n)``, **1-based** pixel coordinates along the first and
+          second axis of ``idata`` (x and y of the camera image).
+        - ``blink``: float64 column ``(n, 1)``, mean intensity at the pupil. NaN where there is
+          no value.
+        - ``facial_mov``: float64 column ``(n, 1)``, change from this image to the next one,
+          0 for the last one. NaN where there is no value.
+        - ``pupil_found``: bool column ``(n, 1)``. Where it is false, ``pupil_diam`` and
+          ``pupil_pos`` are those of the image before, as in :func:`find_saccades`, and NaN
+          before the pupil was found for the first time.
+
+    Raises
+    ------
+    ValueError
+        A column is missing, an image has values twice, the values belong to another
+        recording (their times differ from those of the images), or ``times_path`` is a
+        ``*_few.eye`` file, which holds only some of the images.
+
+    Warns
+    -----
+    UserWarning
+        The last line of a table is incomplete, or there are values of images that
+        ``times_path`` does not list. Both are left out.
+
+    Notes
+    -----
+    Differences from :func:`find_saccades` on the video:
+
+    - pyRIS finds the pupil by its outline, not by a threshold, so size and position are not
+      identical.
+    - All images have values, also the first three and the last two.
+    - The arrays have ``n`` elements also if the images have more pixels per side than there
+      are images.
+    - Positions count from the corner of the whole camera image. If pyRIS saved only a part of
+      it, they are shifted against the video by the corner of that part.
+    """
+    if not points_paths:
+        raise ValueError("no file with values given")
+    times_path = Path(times_path)
+    if times_path.suffix.lower() == ".csv":
+        times = _read_table(times_path, _TIMES_COLUMNS)
+        numbers = times["image"]
+        imeta = np.full((9, numbers.size), -1.0)
+        imeta[0], imeta[1] = times["ms"], times["clock_ms"]
+        key = "image"
+    elif times_path.stem.endswith("_few"):
+        raise ValueError(f"{times_path.name} holds only some of the images; give the table with the times")
+    else:
+        imeta = load_eye_monitor_data(times_path, load_img=False).imeta_info
+        numbers = np.arange(imeta.shape[1], dtype=np.float64)
+        key = "saved"
+    n = numbers.size
+
+    tables = [_read_table(p, _POINTS_COLUMNS) for p in points_paths]
+    points = {c: np.concatenate([t[c] for t in tables]) for c in _POINTS_COLUMNS}
+    wanted = points[key]
+    if np.unique(wanted[np.isfinite(wanted)]).size != np.isfinite(wanted).sum():
+        raise ValueError("an image has values more than once")
+    order = np.argsort(numbers)
+    at = np.searchsorted(numbers, wanted, sorter=order)
+    known = at < n
+    at[known] = order[at[known]]
+    known[known] = numbers[at[known]] == wanted[known]
+    if not known.all():
+        warnings.warn(
+            f"{int((~known).sum())} image(s) with values are not in {times_path.name}; "
+            "their values are ignored",
+            stacklevel=2,
+        )
+    at = at[known]
+    if np.any(np.abs(imeta[1, at] - points["clock_ms"][known]) > _CLOCK_TOL_MS):
+        raise ValueError(f"the times of the values are not those of {times_path.name}: another recording?")
+
+    def per_image(column: str) -> np.ndarray:
+        out = np.full(n, np.nan)
+        out[at] = points[column][known]
+        return out
+
+    pupil = np.stack([per_image("pupil_x") + 1, per_image("pupil_y") + 1, per_image("pupil_diameter") / 2])
+    found = np.isfinite(pupil).all(axis=0)
+    last = np.maximum.accumulate(np.where(found, np.arange(n), -1))  # image it was found in last
+    pupil = np.where(last >= 0, pupil[:, last], np.nan)
+    motion = per_image("face_motion")
+    facial = np.concatenate([motion[1:], [0.0]]) if n else motion
+    return EyeValues(
+        imeta,
+        _saccades_from_positions(pupil[:2]),
+        pupil[2].reshape(-1, 1),
+        pupil[:2],
+        per_image("eye_brightness").reshape(-1, 1),
+        facial.reshape(-1, 1),
+        found.reshape(-1, 1),
     )
 
 
