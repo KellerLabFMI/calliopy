@@ -1,0 +1,347 @@
+"""Folders in which calliopy must not change files.
+
+Two rules, both for everything that runs in this Python process, whichever function writes:
+
+- **Raw data** (:func:`protect_raw_data`): nothing is created, changed, renamed or deleted. This is
+  always on for the raw data folder of a :class:`calliopy.app.Site` and for the one in the
+  environment variable ``CALLIOPY_RAW_DATA_DIR``.
+- **Existing files** (:func:`protect_existing`): new files can be made, but a file that calliopy did
+  not make itself cannot be changed, replaced, renamed or deleted. For trying calliopy out on real data.
+
+A write that is refused raises :class:`ProtectedError` before anything has happened to the file.
+
+There is no function that takes a protection away again. The check sits below all functions that write
+(Python's audit events, and ``h5py.File``, which opens files without them). Other programs are not
+stopped, also not those that calliopy starts.
+"""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import getpass
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+from collections.abc import Callable
+from functools import wraps
+
+__all__ = ["ProtectedError", "check_write", "protect_existing", "protect_raw_data", "save_records"]
+
+log = logging.getLogger(__name__)
+
+RECORDS = "_calliopy_testing"
+"""Folder in a folder with protected files: which files calliopy has made there."""
+
+_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_MTIME_S = 2.0  # file servers round and delay it
+
+
+class ProtectedError(PermissionError):
+    """calliopy must not change this file."""
+
+
+# ---------------------------------------------------------------------------------- paths
+def _key(path: str) -> str:
+    """One spelling for a path: absolute, upper and lower case as the system has it, servers without their domain."""
+    return _server(os.path.normcase(os.path.abspath(path)))
+
+
+def _server(path: str) -> str:
+    """``\\\\server.some.where\\share`` and ``\\\\?\\UNC\\server\\share`` as ``\\\\server\\share``."""
+    if path.startswith("\\\\"):
+        path = re.sub(r"^\\\\\?\\(unc\\)?", lambda m: "\\\\" if m[1] else "", path)
+        path = re.sub(r"^(\\\\[^\\.]*[a-z][^\\.]*)\.[^\\]*", r"\1", path)
+    return path
+
+
+def _keys(path: str) -> list[str]:
+    """The path as it is written, and where it really is (links, network drives)."""
+    keys = [_key(path)]
+    with contextlib.suppress(OSError, ValueError):
+        real = _key(os.path.realpath(path))
+        if real not in keys:
+            keys.append(real)
+    return keys
+
+
+def _roots(folder: str | os.PathLike) -> list[str]:
+    text = os.path.abspath(os.fspath(folder))
+    # a server that is switched off would hold this up for a long time
+    return [_key(text)] if text.startswith("\\\\") else _keys(text)
+
+
+def _below(key: str, root: str) -> str | None:
+    """Path of ``key`` in ``root`` (``''`` for the folder itself), None when it is elsewhere."""
+    if key == root:
+        return ""
+    start = root if root.endswith(os.sep) else root + os.sep
+    return key[len(start):] if key.startswith(start) else None
+
+
+# ---------------------------------------------------------------------------------- files that calliopy has made
+def _stamp(path: str) -> tuple[int, float] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime
+
+
+class _Existing:
+    """A folder whose existing files are protected, with the files made by calliopy.
+
+    Each process writes a record of its own, one line for each state in which it left a file. A
+    file counts as made by calliopy only in such a state: if another program has written it
+    since, it is protected.
+    """
+
+    def __init__(self, folder: str | os.PathLike):
+        self.folder, self.roots = os.path.abspath(os.fspath(folder)), _roots(folder)
+        self.records = os.path.join(self.folder, RECORDS)
+        self.made: dict[str, set[tuple[int, float]]] = {}  # by path in the folder
+        self.open: dict[str, str] = {}  # written by this process since the last save_records
+        self.folders: set[str] = set()
+        self.file = os.path.join(self.records, f"{_who()}-{time.time_ns()}-{os.getpid()}.jsonl")
+        self.read: dict[str, int] = {}
+
+    def below(self, keys: list[str]) -> str | None:
+        return next((b for k in keys for r in self.roots if (b := _below(k, r)) is not None), None)
+
+    def read_records(self) -> None:
+        """What other processes have made; only what is new since the last time."""
+        try:
+            files = [e for e in os.scandir(self.records) if e.name.endswith(".jsonl")]
+        except OSError:
+            return
+        for entry in files:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                with open(entry.path, encoding="utf-8") as f:
+                    f.seek(self.read.get(entry.name, 0))
+                    lines = f.readlines()
+                    self.read[entry.name] = f.tell()
+                for line in lines:
+                    item = json.loads(line)
+                    self.made.setdefault(item["file"], set()).add((int(item["size"]), float(item["time"])))
+
+    def ours(self, name: str, path: str) -> bool:
+        if name in self.open or name in self.folders:
+            return True
+        now = _stamp(path)
+
+        def known():
+            return now is not None and any(
+                size == now[0] and abs(t - now[1]) <= _MTIME_S for size, t in self.made.get(name, ()))
+
+        if known():
+            return True
+        self.read_records()
+        return known()
+
+    def save(self) -> None:
+        """Write down the state in which this process has left its files."""
+        lines = []
+        for name, path in list(self.open.items()):
+            now = _stamp(path)
+            if now is not None:
+                self.made.setdefault(name, set()).add(now)
+                lines.append(json.dumps({"file": name, "size": now[0], "time": now[1]}) + "\n")
+            del self.open[name]
+        if lines:
+            try:
+                os.makedirs(self.records, exist_ok=True)
+                with open(self.file, "a", encoding="utf-8") as f:
+                    f.writelines(lines)
+            except OSError as err:
+                log.warning("files made by calliopy cannot be noted down, and will be protected next time: %s", err)
+
+
+def _who() -> str:
+    try:
+        return re.sub(r"\W+", "_", getpass.getuser())
+    except Exception:  # noqa: BLE001 - no user name in the environment
+        return "user"
+
+
+# ---------------------------------------------------------------------------------- the check
+_raw: list[str] = []
+_existing: list[_Existing] = []
+_lock = threading.RLock()
+_installed = False
+
+
+def _refuse_raw(path: str) -> None:
+    raise ProtectedError(f"calliopy never writes to raw data: {path}")
+
+
+def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
+    """Raise ProtectedError if ``path`` must not be written.
+
+    ``folder``: it is a folder. ``note``: the write happens now, so what is made belongs to calliopy.
+    """
+    if not _raw and not _existing:
+        return
+    path = os.path.abspath(path)
+    keys = _keys(path)
+    if any(_below(k, r) is not None for k in keys for r in _raw):
+        _refuse_raw(path)
+    for place in _existing:
+        name = place.below(keys)
+        if name is None or name.split(os.sep)[0] == RECORDS:
+            continue
+        with _lock:
+            if os.path.lexists(path) and not place.ours(name, path):
+                what = "folder" if os.path.isdir(path) else "file"
+                raise ProtectedError(
+                    f"this {what} exists already: {path}. This is a testing version of calliopy. It makes new files, "
+                    "but does not change those that it has not made itself, or that another program has changed since")
+            if note and folder:
+                place.folders.add(name)
+            elif note:
+                place.open[name] = path
+
+
+def _text(path) -> str | None:
+    """The path of an event as text; None for an open file (a number)."""
+    if path is None or isinstance(path, int):
+        return None
+    return os.fsdecode(path)
+
+
+def _at(path, dir_fd=-1) -> str | None:
+    """The path of an event that may be relative to an open folder (not on Windows)."""
+    path = _text(path)
+    if path is not None and isinstance(dir_fd, int) and dir_fd >= 0 and not os.path.isabs(path):
+        with contextlib.suppress(OSError):
+            return os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), path)
+    return path
+
+
+def _on_open(path, _mode, flags) -> None:
+    if flags & _WRITES and (p := _text(path)) is not None:
+        _check(p)
+
+
+def _on_mkdir(path, _mode=0, dir_fd=-1) -> None:
+    p = _at(path, dir_fd)
+    if p is not None and not os.path.isdir(p):  # it fails by itself, as makedirs(exist_ok=True) expects
+        _check(p, folder=True)
+
+
+def _on_change(path, *args) -> None:
+    """Deleting, permissions and times. The last number is the open folder, if there is one."""
+    p = _at(path, args[-1] if args else -1)
+    if p is not None:
+        _check(p)
+
+
+def _holds_protected(path: str) -> bool:
+    """A protected folder is this one, or somewhere in it."""
+    roots = [*_raw, *(r for place in _existing for r in place.roots)]
+    return any(_below(r, k) is not None for k in _keys(path) for r in roots)
+
+
+def _on_rename(source, target, source_fd=-1, target_fd=-1) -> None:
+    a, b = _at(source, source_fd), _at(target, target_fd)
+    if a is not None and b is not None:
+        if _holds_protected(a):
+            raise ProtectedError(f"calliopy does not rename a folder with protected data: {a}")
+        folder = os.path.isdir(a)
+        _check(a, folder=folder)
+        _check(b, folder=folder)
+
+
+def _on_link(source, target, *_args) -> None:
+    """A link in a protected folder is something new there; one to a file there is a way to write to it."""
+    for p in (_text(source), _text(target)):
+        if p is not None:
+            _check(p)
+
+
+def _on_rmtree(path, dir_fd=None) -> None:
+    p = _at(path, -1 if dir_fd is None else dir_fd)
+    if p is None:
+        return
+    if _holds_protected(p):
+        raise ProtectedError(f"calliopy does not delete a folder with protected data: {p}")
+    if any(_below(k, r) is not None for k in _keys(p) for r in (*_raw, *(r for e in _existing for r in e.roots))):
+        for folder, _folders, files in os.walk(p):
+            for name in (*files, ""):
+                _check(os.path.join(folder, name) if name else folder, note=False)
+
+
+def _on_copy(_source, target, *_args) -> None:
+    if (p := _text(target)) is not None:
+        _check(p)
+
+
+_EVENTS: dict[str, Callable[..., None]] = {
+    "open": _on_open, "os.mkdir": _on_mkdir, "os.rename": _on_rename, "os.link": _on_link, "os.symlink": _on_copy,
+    "shutil.rmtree": _on_rmtree, "_winapi.CopyFile2": _on_copy,
+    **dict.fromkeys(("os.remove", "os.rmdir", "os.chmod", "os.chown", "os.utime"), _on_change),
+    **dict.fromkeys(("os.truncate", "os.setxattr", "os.removexattr"), lambda path, *_: _on_change(path)),
+}
+
+
+def _hook(event: str, args: tuple) -> None:
+    on = _EVENTS.get(event)
+    if on is not None:
+        on(*args)
+
+
+def _install() -> None:
+    """Look at every write from now on. Python does not let this be taken away again."""
+    global _installed
+    if _installed:
+        return
+    _installed = True
+    import h5py
+
+    open_file = h5py.File.__init__
+
+    @wraps(open_file)
+    def checked(self, name, mode="r", *args, **kwargs):
+        if mode != "r" and isinstance(name, (str, bytes, os.PathLike)):
+            _check(os.fsdecode(name))
+        open_file(self, name, mode, *args, **kwargs)
+
+    h5py.File.__init__ = checked
+    sys.addaudithook(_hook)
+    atexit.register(save_records)
+
+
+# ---------------------------------------------------------------------------------- for others
+def protect_raw_data(*folders: str | os.PathLike) -> None:
+    """From now on nothing in these folders can be created, changed, renamed or deleted."""
+    with _lock:
+        _install()
+        _raw.extend(r for f in folders for r in _roots(f) if r not in _raw)
+
+
+def protect_existing(folder: str | os.PathLike) -> None:
+    """From now on only files that calliopy has made can be changed in this folder.
+
+    What calliopy makes is noted down in its folder :data:`RECORDS`, so that it can be changed later
+    and by others too, for example the score sheet of a new mouse.
+    """
+    with _lock:
+        _install()
+        if not any(set(place.roots) & set(_roots(folder)) for place in _existing):
+            _existing.append(_Existing(folder))
+
+
+def check_write(path: str | os.PathLike) -> None:
+    """Raise :class:`ProtectedError` if ``path`` cannot be written, before a long calculation for it."""
+    _check(os.fspath(path), note=False)
+
+
+def save_records() -> None:
+    """Note down the files that this process has made. Also done when Python ends."""
+    with _lock:
+        for place in _existing:
+            place.save()
+

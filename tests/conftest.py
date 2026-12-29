@@ -27,6 +27,16 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _protection_of_one_test():
+    """What a test protects (each Site does) ends with it. There is no such way in calliopy itself."""
+    from calliopy import protect
+
+    raw, existing = protect._raw[:], protect._existing[:]
+    yield
+    protect._raw[:], protect._existing[:] = raw, existing
+
+
 @pytest.fixture(scope="session")
 def testdata() -> Path:
     root = os.environ.get("CALLIOPY_TESTDATA")

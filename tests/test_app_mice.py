@@ -430,3 +430,25 @@ def test_losses_of_exactly_10_and_20_percent_for_every_weight():
         assert body_weight_score(round(0.8 * initial, 2) + 0.01, initial, math.nan) == 2
         assert body_weight_score(round(0.9 * initial, 2), initial, math.nan) == 2
         assert body_weight_score(round(0.9 * initial, 2) + 0.01, initial, math.nan) == 1
+
+
+def test_testing_version_keeps_existing_score_sheets(tab, site, monkeypatch):
+    from calliopy.protect import protect_existing
+
+    protect_existing(site.adata_dir)
+    t = tab()
+    pick(t, GOOD)
+    before = t.mice[0].sheet.read_bytes()
+    t.weight_vars[GOOD].set("19.6")
+    t.on_record()
+    assert "testing version" in t.win.dialogs.kinds("errordlg")[0][2] and t.mice[0].sheet.read_bytes() == before
+    opened = []  # the other program gets a copy: it could save its changes
+    monkeypatch.setattr(mice_module.subprocess, "Popen", lambda args, **_: opened.append(args[-1]))
+    monkeypatch.setattr(mice_module.os, "startfile", opened.append, raising=False)
+    mice_module.open_file(t.mice[0].sheet)
+    assert opened and mice_module.Path(opened[0]).read_bytes() == before and str(opened[0]) != str(t.mice[0].sheet)
+
+    new = score_sheet_path(site.adata_dir / "annasmit", name(3, 7))  # a mouse that was made with calliopy
+    new.parent.mkdir()
+    make_sheet(new, start=f"{TODAY - datetime.timedelta(days=3):%d.%m.%Y}", obs=[], mouse=name(3, 7))
+    write_score_sheet_cells(new, {"B1": "x"})

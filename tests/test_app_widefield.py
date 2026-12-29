@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from adata_compare import compare, load_any_mat
 from test_widefield_registration import blobs, stack, write_roi, write_wid, write_wii
+from unprotected import raw_data_open
 
 from calliopy.app import Site
 from calliopy.app import _widefield as kw
@@ -379,7 +380,8 @@ def test_adata_check_partial_stacks_cut_stored_activity(wsite):
     p = kw.register_wid_exp(wsite, 100)
     update_mat(p, {"ROIs": _as_cell(_rois())})
     kw.calc_widefield_act_exp(wsite, 100)
-    os.remove(wsite.raw_data_dir / "usera" / "AA_1" / "S1-T101.wid")
+    with raw_data_open():
+        os.remove(wsite.raw_data_dir / "usera" / "AA_1" / "S1-T101.wid")
     kw.wid_adata_check_exp(wsite, 100, missing="skip")       # first 110 frames
     assert load_mat(p).check_raw.act_similarity > 0.9999
     assert kw._stack_frames(str(wsite.raw_data_dir / "usera" / "AA_1" / "S1-T100.wid")) == 110

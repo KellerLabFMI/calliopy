@@ -30,6 +30,7 @@ from ..explog import (
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
+from ..protect import protect_existing, protect_raw_data
 
 __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
 
@@ -141,9 +142,16 @@ class Site:
     issues : str, optional
         Address of the list of issues of the installation's own part, for "Report a problem"
         (``https://github.com/<owner>/<repository>/issues``). Without it all reports go to calliopy.
+    testing : bool, optional
+        For trying calliopy out on real data: files in ``adata_dir`` that calliopy has not made
+        itself cannot be changed or deleted (:func:`calliopy.protect.protect_existing`), whatever
+        is started from this Python process.
 
     Notes
     -----
+    Nothing in ``raw_data_dir`` can be written from the moment a Site exists
+    (:func:`calliopy.protect.protect_raw_data`).
+
     The ExpLog table is read once, on first use, and kept (MATLAB keeps it in the base
     workspace); :meth:`exp_log` with ``refresh=True`` reads it again. With an ExpLogClient,
     only the rows of the sites and projects that are looked at are fetched (and kept).
@@ -158,6 +166,7 @@ class Site:
     saves: Any = None
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
     issues: str = ""
+    testing: bool = False
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
@@ -166,6 +175,9 @@ class Site:
         self.adata_dir = Path(self.adata_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
+        protect_raw_data(self.raw_data_dir)
+        if self.testing:
+            protect_existing(self.adata_dir)
 
     # ------------------------------------------------------------------ construction
     @classmethod

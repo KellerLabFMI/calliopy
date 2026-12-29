@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from calliopy.io import MatStruct, load_adata, load_mat
+from calliopy.protect import check_write
 from calliopy.rois import (
     ChronicRoiSave,
     RoiSaveError,
@@ -85,10 +86,18 @@ def write(s: RoiQuestSession, path: Path, variables: Mapping[str, Any],
           written: dict | None = None) -> None:
     """Back up ``path`` (first time only) and write ``variables`` into it."""
     path = Path(path)
+    check_write(path)  # before the backup: it would be left behind
     backup(s, path)
     _update_mat(path, variables)
     if written is not None:
         written[path] = tuple(written.get(path, ())) + tuple(variables)
+
+
+def _check_all(paths) -> None:
+    """All files of a series can be written, before the first one is."""
+    for path in paths:
+        if path is not None:
+            check_write(path)
 
 
 def _require_series(s: RoiQuestSession, what: str) -> None:
@@ -182,6 +191,7 @@ def _save_chronic(s: RoiQuestSession, written: dict,
         _mark_saved(s)
         return res
     log.info("Saving newly defined ROIs in all AData files of the series.")
+    _check_all(paths.get(exp) for exp in res.updated_rois)
     for exp, cell in res.updated_rois.items():
         p = paths.get(exp)
         if p is None:
@@ -251,6 +261,7 @@ def _save_wf(s: RoiQuestSession, written: dict, overwrite_activity: bool,
                        template_hw=hw, roi_template_parameters=s.roi_template_parameters,
                        timepoints=timepoints, overwrite_policy=overwrite_policy,
                        rois_ch610=red, overwrite_activity=overwrite_activity)
+    _check_all(paths.get(exp) for exp in out)
     for exp, variables in out.items():
         p = paths.get(exp)
         if p is None:
@@ -274,6 +285,7 @@ def delete_tracked(s: RoiQuestSession, selected_idx: list[int], add_new_rois) ->
     z = s.current_z
     num_rois = len(s.rois[z])
     written: dict = {}
+    _check_all(series_file(s, int(v)) for v in s.exp_group)
     _save_chronic(s, written, add_new_rois)
     sel = {int(i) for i in selected_idx}
     log.info("Deleting ROIs #[%s] from all timepoints.", " ".join(str(i + 1) for i in sorted(sel)))

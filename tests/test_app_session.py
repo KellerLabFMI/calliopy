@@ -9,6 +9,7 @@ import datetime
 import numpy as np
 import pytest
 from explog_client import FakeClient
+from unprotected import raw_data_open
 
 import calliopy.app as kpkg
 import calliopy.data as cdata
@@ -327,7 +328,8 @@ def test_register_refreshes_adata_list_even_on_error(session, monkeypatch, site)
 def test_needs_channel_choice(session, site):
     assert not session.needs_channel_choice([30])
     site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
-    (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
+    with raw_data_open():
+        (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
     assert session.needs_channel_choice([30])
 
 

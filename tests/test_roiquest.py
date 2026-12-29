@@ -599,6 +599,20 @@ def test_chronic_save_new_rois_and_tracked_delete(series):
     assert len(s.rois[0]) == 1
 
 
+def test_chronic_save_in_protected_files_changes_nothing(series):
+    from calliopy.protect import ProtectedError, protect_existing
+
+    adir, el = series
+    s = RoiQuestSession.from_expid(202, exp_log=el, adata_dir=adir)
+    _zoom_putative(s, BLOBS_Z0[1])
+    key_press(s, "a")
+    before = {p: p.read_bytes() for p in adir.rglob("*") if p.is_file()}
+    protect_existing(adir)
+    with pytest.raises(ProtectedError):
+        s.save(add_new_rois=lambda res: True)
+    assert {p: p.read_bytes() for p in adir.rglob("*") if p.is_file()} == before  # also no backup
+
+
 def test_chronic_mixed_delete_keeps_tracked(series):
     adir, el = series
     s = RoiQuestSession.from_expid(202, exp_log=el, adata_dir=adir)

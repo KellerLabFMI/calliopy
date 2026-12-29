@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from unprotected import raw_data_open
 
 from calliopy.app import Site
 from calliopy.app._twophoton import (
@@ -256,7 +257,8 @@ def test_register_bin_exp_existing_file_is_skipped(site, logs):
 
 
 def test_register_bin_exp_missing_stack(site):
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError, match="S1-T11"):
         register_bin_exp(site, 10)
     assert not site.adata_path(10).exists()
@@ -333,7 +335,8 @@ def test_calc_act_exp_override_drops_stale_fissa_and_np_only_path(site, logs):
 def test_calc_act_exp_missing_stack(site):
     path = register_bin_exp(site, 10)
     update_mat(path, {"ROIs": _rois()})
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError, match="S1-T11"):
         calc_act_exp(site, 10)
     calc_act_exp(site, 10, missing="skip")
@@ -378,7 +381,8 @@ def test_tpi_adata_check_exp_partial_and_status(site, logs):
     path = register_bin_exp(site, 10)
     update_mat(path, {"ROIs": _rois()})
     calc_act_exp(site, 10)  # activity over both stacks
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError):
         tpi_adata_check_exp(site, 10)
     tpi_adata_check_exp(site, 10, missing="skip")  # stored activity compared on stack 10's frames

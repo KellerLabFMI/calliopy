@@ -29,6 +29,7 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
+from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
 from . import _theme as theme
 from ._mice_tab import MiceTab
@@ -200,6 +201,9 @@ class CalliopyWindow:
         self.top.geometry(f"1080x{min(860, max(720, self.top.winfo_screenheight() - 120))}")
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
+        if session.site.testing:
+            self.notify("testing", "Testing version: raw data cannot be changed, and existing files in the adata folder "
+                        "neither. Only files that calliopy has made itself can be changed.")
         self.refresh()
         self._poll()
 
@@ -664,6 +668,7 @@ class CalliopyWindow:
 
     def _finish(self) -> None:
         self.busy = False
+        save_records()
         self.set_ready(True)
         self._update_buttons()
 
@@ -929,6 +934,8 @@ class CalliopyWindow:
         if res is None:
             return
         _exp_id, path, origin = res
+        if self._guard(lambda: check_write(path) or True, "Fix reg") is None:
+            return
         log.info("Now re-registering failed expIDs manually")
         from ..viewers import run_register_widefield_exp_manual
 
@@ -945,6 +952,10 @@ class CalliopyWindow:
         if res is None:
             return
         _exp_id, path, orig = res
+        try:
+            check_write(path)
+        except ProtectedError as err:
+            self.dialogs.msgbox("ROI data", f"You can look at the ROIs, but not save them: {err}", "warn")
         self.set_ready(False)
         try:
             if self.roiquest is not None and self.roiquest.exists():
