@@ -25,8 +25,7 @@ from ._mice import (
     record_observations,
     suggest_mouse_name,
 )
-from ._session import SELECT_USER
-from ._site import SaveReport
+from ._session import CANCEL, SELECT_USER
 
 if TYPE_CHECKING:
     from ._window import CalliopyWindow
@@ -34,7 +33,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("calliopy.app")
 
 DATE_FORMAT = "%d.%m.%Y"
-SAVE, CANCEL = "Save", "Cancel"
 MAX_WEIGHTS = 12
 """Mice that can be observed at once (one line for the weight of each)."""
 
@@ -424,39 +422,7 @@ class MiceTab:
 
     # ------------------------------------------------------------------ what saves in the ExpLog
     def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None]) -> None:
-        """Call the save function ``name`` as a check, ask, and save on "Save".
-
-        ``done()`` runs after everything was saved. Errors are shown; nothing is called saved
-        unless the function says so.
-        """
-        save, dialogs = self.site.save_function(name), self.win.dialogs
-
-        def bullets(lines):
-            return "\n".join(f"- {line}" for line in lines)
-
-        def checked(report: SaveReport):
-            self.win.status_var.set("")
-            if report.errors or not report.changes:
-                dialogs.errordlg(title, "Nothing was saved.\n" + bullets(
-                    [*report.errors, *report.warnings] or ["There is nothing to change."]))
-                return
-            text = "This will be saved:\n" + bullets(report.changes)
-            if report.warnings:
-                text += "\n\nPlease note:\n" + bullets(report.warnings)
-            if dialogs.questdlg(title, text, [SAVE, CANCEL], CANCEL) == SAVE:
-                self.win.run_job(title, lambda: save(form, dry_run=False), saved)
-
-        def saved(report: SaveReport):
-            self.win.status_var.set("")
-            for line in (*report.warnings, *(report.changes if report.saved else ())):
-                log.info(line)
-            if report.errors or not report.saved:
-                dialogs.errordlg(title, "Not everything was saved.\n" + bullets(report.errors))
-                self.reload()
-                return
-            done()
-
-        self.win.run_job(f"{title}: check", lambda: save(form, dry_run=True), checked)
+        self.win.check_and_save(title, name, form, done, self.reload)
 
     def _show_new_form(self) -> None:
         human = self.human_var.get()

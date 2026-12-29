@@ -8,6 +8,8 @@ Two rules, both for everything that runs in this Python process, whichever funct
 - **Existing files** (:func:`protect_existing`): new files can be made, but a file that calliopy did
   not make itself cannot be changed, replaced, renamed or deleted. For trying calliopy out on real data.
 
+The one exception is :func:`mark_for_deletion`, which adds ``-DELETE`` to the name of a raw file.
+
 A write that is refused raises :class:`ProtectedError` before anything has happened to the file.
 
 There is no function that takes a protection away again. The check sits below all functions that write
@@ -30,12 +32,15 @@ import time
 from collections.abc import Callable
 from functools import wraps
 
-__all__ = ["ProtectedError", "check_write", "protect_existing", "protect_raw_data", "save_records"]
+__all__ = ["ProtectedError", "check_write", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
 
 log = logging.getLogger(__name__)
 
 RECORDS = "_calliopy_testing"
 """Folder in a folder with protected files: which files calliopy has made there."""
+
+DELETE = "-DELETE"
+"""Added to the name of a raw file that can be deleted."""
 
 _WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _MTIME_S = 2.0  # file servers round and delay it
@@ -171,6 +176,7 @@ def _who() -> str:
 _raw: list[str] = []
 _existing: list[_Existing] = []
 _lock = threading.RLock()
+_marking = threading.local()  # .names: the one rename that mark_for_deletion is doing in this thread
 _installed = False
 
 
@@ -247,7 +253,7 @@ def _holds_protected(path: str) -> bool:
 
 def _on_rename(source, target, source_fd=-1, target_fd=-1) -> None:
     a, b = _at(source, source_fd), _at(target, target_fd)
-    if a is not None and b is not None:
+    if a is not None and b is not None and (a, b) != getattr(_marking, "names", None):
         if _holds_protected(a):
             raise ProtectedError(f"calliopy does not rename a folder with protected data: {a}")
         folder = os.path.isdir(a)
@@ -337,6 +343,35 @@ def protect_existing(folder: str | os.PathLike) -> None:
 def check_write(path: str | os.PathLike) -> None:
     """Raise :class:`ProtectedError` if ``path`` cannot be written, before a long calculation for it."""
     _check(os.fspath(path), note=False)
+
+
+def mark_for_deletion(path: str | os.PathLike) -> str:
+    """Add ``-DELETE`` to the name of a raw file and return the new path. The file itself is not changed.
+
+    This is all that calliopy can do to raw data. Not in a testing version.
+
+    Raises
+    ------
+    ProtectedError
+        This is a testing version (:func:`protect_existing`).
+    FileExistsError
+        There is a file with the new name already.
+    ValueError
+        It is not a file, or it is marked already.
+    """
+    path = os.path.abspath(os.fspath(path))
+    if _existing:
+        raise ProtectedError(f"the testing version of calliopy does not mark raw data for deletion: {path}")
+    if not os.path.isfile(path) or os.path.islink(path) or path.endswith(DELETE):
+        raise ValueError(f"not a file that can be marked for deletion: {path}")
+    if os.path.lexists(path + DELETE):
+        raise FileExistsError(f"there is already a file {path + DELETE}")
+    _marking.names = (path, path + DELETE)
+    try:
+        os.rename(path, path + DELETE)
+    finally:
+        _marking.names = None
+    return path + DELETE
 
 
 def save_records() -> None:

@@ -400,6 +400,26 @@ def test_tpi_adata_check_exp_partial_and_status(site, logs):
     assert np.isfinite(cr["roi_similarity"]) and cr["roi_similarity"] <= 1.0  # site 10's ROIs
 
 
+def test_check_result_and_figures_of_a_failed_check(site):
+    from calliopy.app import adata_check, inspect_adata
+
+    path = register_bin_exp(site, 10)
+    assert adata_check(site, [10])[0].passed is None  # no ROIs yet: nothing was checked
+    update_mat(path, {"ROIs": _rois()})
+    calc_act_exp(site, 10)
+    with pytest.raises(ValueError, match="not checked yet"):
+        inspect_adata(site, 10)
+    assert adata_check(site, [10])[0].passed is True
+    assert inspect_adata(site, 10).figures == []  # nothing is wrong
+    update_mat(path, {"check_raw": MatStruct(passed=0, act_similarity=np.array([[0.5, 1.0]]), roi_similarity=0.5)})
+    decision = inspect_adata(site, 10)
+    assert [title for title, _ in decision.figures] == ["site ROIs 1", "site ROIs 2", "activity similarity"]
+    assert decision.decide(True) == 1 and load_mat(path)["check_raw"]["passed"] == 1
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
+    assert len(inspect_adata(site, 10).figures) == 2  # without raw data
+
+
 # ============================================================================= MATLAB adata
 EXP = 261899
 DEFAULT_FRAMES = 4000

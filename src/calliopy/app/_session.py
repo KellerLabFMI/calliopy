@@ -7,10 +7,10 @@ Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn`
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
 are arguments here; :mod:`calliopy.app._window` asks them in tkinter.
 
-The Mice tab is in :mod:`calliopy.app._mice`; the Project and Metafile tabs are still
-empty (:data:`TAB_FUNCTIONS`). The management tab and
-the Data-tab buttons that write to the ExpLog database (Set acode, inspect failed, mark for
-deletion, reset wid check, set wid adata check) and the Spines tab are not ported here.
+The Mice tab is in :mod:`calliopy.app._mice`, the Project tab in ``_project_tab.py``; the Metafile
+tab is still empty (:data:`TAB_FUNCTIONS`). These tabs and the buttons of the Data tab that save in
+the ExpLog (:data:`DATA_FUNCTIONS`) call the functions of ``Site.saves``. The management and Spines
+tabs are not ported.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from ._site import Site
 __all__ = [
     "BATCH_CHOICES",
     "CHECK_REG_CHOICES",
+    "DATA_FUNCTIONS",
     "FIX_REG_AVAILABLE",
     "FIX_REG_METHODS",
     "TAB_FUNCTIONS",
@@ -42,6 +43,9 @@ log = logging.getLogger("calliopy.app")
 
 SELECT_USER = "--select--"
 """First item of the user list (MATLAB ``startupFcn``)."""
+
+SAVE, CANCEL = "Save", "Cancel"
+"""Buttons of the question before something is saved."""
 
 BATCH_CHOICES = ("All project experiments", "Only this animal", "Manually select")
 """The three answers of the batch questions of Register data, Calc act and check adata."""
@@ -75,6 +79,28 @@ TAB_FUNCTIONS = {
     "Metafile": ("describe_metafile",),
 }
 """Tabs beside Data, with the functions of ``Site.saves`` that they call."""
+
+DATA_FUNCTIONS = {
+    "set_acode": ("set_analysis_code",),
+    "set_status": ("set_raw_data_status",),
+    "reset_status": ("set_raw_data_status",),
+    "inspect_failed": ("set_raw_data_status",),
+    "mark_deletion": ("mark_for_deletion",),
+}
+"""Buttons of the Data tab that save, with the functions of ``Site.saves`` that they call.
+
+``set_analysis_code``: form ``exp_ids`` and ``code`` (text). ``set_raw_data_status``: form
+``status``, ``{exp_id: 0 | 1 | None}`` (not passed, passed, not checked). ``mark_for_deletion``: form
+``exp_ids``; it adds ``-DELETE`` to the names of the raw files (:func:`calliopy.protect.mark_for_deletion`)
+of experiments with status 1 and sets status 2 where every file has it. "Check adata" saves its result with
+``set_raw_data_status`` too, when there is one.
+"""
+
+ACODES = tuple(str(k) for k in range(30))
+"""Analysis codes offered by the window (MATLAB ``AcodeDropDown``); others can be typed."""
+
+INSPECT_CHOICES = ("All in this animal", "Just selected")
+"""The two answers of the question of "Inspect failed"."""
 
 WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
@@ -678,20 +704,73 @@ class CalliopySession:
     def check_adata(self, exp_ids: Sequence[int]) -> list:
         """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.app.adata_check`).
 
+        If the installation can save the raw-data status (``set_raw_data_status``), each
+        result is saved as such, and experiments that have a status are left out (MATLAB:
+        "already checked"); reset the status to check them again. Without it the result is
+        only in the adata file. The adata list is read again.
+
         Differences from MATLAB
         -----------------------
-        MATLAB takes back the ExpLog with the raw-data status the checks set; the calliopy
-        checks write into the adata files and leave the ExpLog unchanged, so the colours
-        are those of the ExpLog as read. The adata list is read again.
+        A status that could not be saved is an error of that experiment.
         """
         from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
+        save = self.site.save_function("set_raw_data_status")
+        saved = False
         try:
-            self.last_results = _k.adata_check(self.site, ids, stop_on_error=self.stop_on_error)
+            if save is None:
+                self.last_results = _k.adata_check(self.site, ids, stop_on_error=self.stop_on_error)
+                return self.last_results
+            status, self.last_results = self.raw_data_status(ids), []
+            for e in ids:
+                if status[e] is not None:
+                    log.info("ExpID %d is already checked - skipping", e)
+                    continue
+                result = _k.adata_check(self.site, [e], stop_on_error=self.stop_on_error)[0]
+                if result.passed is not None:
+                    try:
+                        report = save({"status": {e: int(result.passed)}}, dry_run=False)
+                        if report.errors or not report.saved:
+                            raise RuntimeError("; ".join(report.errors) or "no reason given")
+                        saved = True
+                    except Exception as err:
+                        problem = RuntimeError(f"exp {e} was checked, but its raw data status was not saved: {err}")
+                        if self.stop_on_error:
+                            raise problem from err
+                        result = result._replace(error=problem)
+                self.last_results.append(result)
         finally:
             self.adata_list = self.site.adata_exp_ids()
+            if saved:
+                self.site.forget()
         return self.last_results
+
+    # raw data status ----------------------------------------------------------------
+    def raw_data_status(self, exp_ids: Sequence[int]) -> dict[int, int | None]:
+        """Raw-data status of experiments of the selected project: 0, 1, 2 or None (not checked)."""
+        expid, status = self._col("expid"), np.asarray(self._col("rawdatastatus"), dtype=np.float64)
+        out: dict[int, int | None] = {}
+        for e in map(int, exp_ids):
+            rows = np.flatnonzero(expid == e)
+            if rows.size == 0:
+                raise LookupError(f"experiment {e} is not in project {self.project}")
+            out[e] = None if np.isnan(status[rows[0]]) else int(status[rows[0]])
+        return out
+
+    def failed_exp_ids(self, answer: str) -> list[int]:
+        """ExpIDs for "Inspect failed" (MATLAB ``inspectfailedButtonPushed``).
+
+        ``'All in this animal'``: those of the project and mouse with status 0. ``'Just
+        selected'``: the selected ones, without those whose raw data are marked for deletion
+        (MATLAB would set these back to 1).
+        """
+        if answer == INSPECT_CHOICES[0]:
+            ids = self.batch_exp_ids(BATCH_CHOICES[1]).tolist()
+            return [e for e, status in self.raw_data_status(ids).items() if status == 0]
+        if answer == INSPECT_CHOICES[1]:
+            return [e for e, status in self.raw_data_status(self.selected_exp_ids.tolist()).items() if status != 2]
+        raise ValueError(f"unknown answer {answer!r}")
 
     def after_batch(self) -> None:
         """Refresh the ExpIDs list after a batch (MATLAB ``updateExpIDs`` after check adata)."""

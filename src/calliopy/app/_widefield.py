@@ -854,6 +854,12 @@ def wid_adata_check_exp(
     differences of :func:`calliopy.widefield.wid_adata_check` apply (in particular its image
     similarity is not MATLAB's: identical frames give 1, MATLAB 0.9859).
     """
+    return _wid_check(site, exp_id, missing, site_adata_dir, img_similarity, rng, chunk_frames)[0]
+
+
+def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=None, img_similarity: float | None = None,
+               rng=None, chunk_frames: int | None = None) -> tuple[Path, bool]:
+    """:func:`wid_adata_check_exp`, also with whether the check passed."""
     _check_missing(missing)
     exp_id = int(exp_id)
     path = site.adata_path(exp_id)
@@ -918,4 +924,4 @@ def wid_adata_check_exp(
                   chunk_frames=chunk_frames)
     save_wid_adata_check_results(path, result)
     log.info("ExpID %d: check_raw saved (%s)", exp_id, path.name)
-    return path
+    return path, bool(result["passed"])

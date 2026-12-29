@@ -522,6 +522,12 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     - A project whose main channel is not ``ch525`` raises ``ValueError``: MATLAB
       requests ``'525.bin'`` and fails when that is not the main channel.
     """
+    return _tpi_check(site, exp_id, missing, recheck, max_frames)[0]
+
+
+def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = False,
+               max_frames: int | None = None) -> tuple[Path, bool | None]:
+    """:func:`tpi_adata_check_exp`, also with whether the check passed (None: it was skipped)."""
     _check_missing(missing)
     exp_id = int(exp_id)
     path = site.adata_path(exp_id)
@@ -536,15 +542,15 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
         checked = False
     if checked and not recheck:
         log.info("ExpID %d is already checked - skipping", exp_id)
-        return path
+        return path, None
     if not path.is_file():
         log.info("Found no Adata file - skipping")
-        return path
+        return path, None
     adata = Adata(path)
     names = set(adata.variables)
     if "ROIs" not in names:
         log.info("Found no ROIs in adata file - skipping")
-        return path
+        return path, None
     values = {n: adata[n] for n in ("ROIs", "template", "act_map", "np", "projections") if n in names}
     values["ROIs"] = _cells(values["ROIs"])
     for n in ("template", "act_map", "np"):
@@ -555,7 +561,7 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     reason = tpi_adata_incomplete(values)
     if reason:
         log.info("%s - skipping", reason)
-        return path
+        return path, None
     info = site.exp_info(exp_id)
     pdef = site.defaults(site.project(exp_id))
     if pdef.main_channel != "ch525":
@@ -580,4 +586,4 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
              "passed" if chk["passed"] else "failed", np.ravel(chk["act_similarity"]),
              chk["roi_similarity"])
     save_tpi_adata_check_results(path, MatStruct(check_raw=chk))
-    return path
+    return path, bool(chk["passed"])

@@ -90,6 +90,31 @@ def test_nothing_new_in_raw_data(file, tmp_path):
     assert load_mat(file).a.size == 3
 
 
+def test_only_the_mark_for_deletion_can_be_added(file):
+    protect_raw_data(file.parent)
+    before = file.read_bytes()
+    marked = Path(protect.mark_for_deletion(file))
+    assert marked.name == file.name + "-DELETE" and marked.read_bytes() == before and not file.exists()
+    for change in (marked.unlink, lambda: marked.rename(file), lambda: marked.write_bytes(b"")):
+        with pytest.raises(ProtectedError):
+            change()
+    for wrong in (marked, file, file.parent):
+        with pytest.raises(ValueError, match="not a file"):
+            protect.mark_for_deletion(wrong)
+
+
+def test_no_mark_over_another_file_or_in_the_testing_version(file):
+    other = file.with_name(file.name + "-DELETE")
+    other.write_text("x")
+    protect_raw_data(file.parent)
+    with pytest.raises(FileExistsError):
+        protect.mark_for_deletion(file)
+    protect_existing(file.parent.parent.parent / "adata")
+    with pytest.raises(ProtectedError, match="testing version"):
+        protect.mark_for_deletion(file)
+    assert file.is_file() and other.read_text() == "x"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="links need rights on Windows")
 def test_through_a_link(file, tmp_path):
     (tmp_path / "link").symlink_to(file.parent)
