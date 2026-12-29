@@ -114,7 +114,7 @@ def test_a_server_that_is_away():
     protect_raw_data(r"\\server.invalid\Raw")
     for path in (r"\\SERVER\raw\u\S1.bin", r"\\server.invalid\raw\u\S1.bin", "//server/Raw/x"):
         with pytest.raises(ProtectedError, match="raw data"):
-            open(path, "wb")
+            Path(path).write_bytes(b"")
 
 
 # ---------------------------------------------------------------- files that calliopy has made
