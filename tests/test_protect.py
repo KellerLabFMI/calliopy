@@ -109,6 +109,14 @@ def test_other_names_of_a_server(monkeypatch):
     assert protect._key(r"\\10.1.2.3\raw") != protect._key(r"\\10.1.2.4\raw")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="names of Windows servers")
+def test_a_server_that_is_away():
+    protect_raw_data(r"\\server.invalid\Raw")
+    for path in (r"\\SERVER\raw\u\S1.bin", r"\\server.invalid\raw\u\S1.bin", "//server/Raw/x"):
+        with pytest.raises(ProtectedError, match="raw data"):
+            open(path, "wb")
+
+
 # ---------------------------------------------------------------- files that calliopy has made
 def test_new_files_can_be_changed_again(file):
     adata = file.parent.parent
