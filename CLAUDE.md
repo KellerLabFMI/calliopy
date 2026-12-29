@@ -255,9 +255,9 @@ In order of priority. Rules 1 to 7 above apply to every item.
    uses most.
 2. **Decide on suspected MATLAB bugs.** Rows whose `notes` say "suspected bug" keep MATLAB's
    numbers on purpose. List them for the user; fix one only after the user decides.
-3. **Declare the optional dependencies.** openpyxl and Pillow are imported lazily but are not
-   in `pyproject.toml` (GitHub issue 1). Add them as optional extras with `uv add --optional`,
-   and say in the README which functions need them.
+3. **Optional dependencies: done.** openpyxl (extra `xlsx`) and Pillow (extra `video`) are
+   declared in `pyproject.toml`; the README says what needs them. Keep both in step with the
+   code.
 4. **Finish the remaining ports.** `09_Plugins` (4 files) and one file at the repository root
    have no row in the map yet. `load_exp` cannot read the file types in
    `LOAD_EXP_DEFERRED_FTYPES` (`calliopy.data`), and `generate_proj_meta` raises
