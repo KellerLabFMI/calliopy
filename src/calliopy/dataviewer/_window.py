@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from ..data import FrameSeries, Recording, open_recording
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, StatusDot, icon, plot_pen, set_kind
-from ._engine import Position, group_files, load_channels, mean_image
+from ._engine import Position, Trace, group_files, load_traces, mean_image
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _COLORMAPS = {"Grey": "CET-L1", "Magma": "magma"}
@@ -109,7 +109,8 @@ class TracePanel(Panel):
         super().__init__("Aux traces")
         self.rec = rec
         self.pending: tuple[list[int], Future] | None = None
-        self.loaded: dict[int, np.ndarray] = {}
+        self.loaded: dict[int, Trace] = {}
+        self.curves: list[tuple] = []  # curve, trace, height of its zero line
         self.plot = pyqtgraph.PlotWidget()
         self.plot.setLabel("bottom", "Time (s)")
         self.plot.hideButtons()
@@ -140,8 +141,8 @@ class TracePanel(Panel):
         split.setStretchFactor(0, 1)
         split.setSizes([900, 260])
         self.body.addWidget(split)
+        self.plot.getViewBox().sigXRangeChanged.connect(lambda *_: self.draw_range())
         self.table.itemChanged.connect(lambda item: self.draw() if item.column() == 0 else None)
-        self.curves: list = []
 
     def chosen(self) -> list[int]:
         return [k for k in range(self.table.rowCount())
@@ -149,26 +150,26 @@ class TracePanel(Panel):
 
     def draw(self) -> None:
         """Draw the chosen channels that have been read; the first one is at the top."""
-        for curve in self.curves:
+        for curve, *_ in self.curves:
             self.plot.removeItem(curve)
         self.curves = []
         chosen = self.chosen()
         ticks = []
-        seconds = np.arange(self.rec.aux.shape[1]) / self.rec.aux_rate
         for row, k in enumerate(chosen):
             base = len(chosen) - 1 - row
             ticks.append((base + 0.45, self.rec.aux_names[k]))
-            if k not in self.loaded:
-                continue
-            y = self.loaded[k]
-            low, high = (float(np.nanmin(y)), float(np.nanmax(y))) if y.size else (0.0, 0.0)
-            curve = pyqtgraph.PlotDataItem(seconds, base + 0.9 * (y - low) / ((high - low) or 1.0), pen=plot_pen(k))
-            self.plot.addItem(curve)
-            curve.setDownsampling(auto=True, method="peak")
-            curve.setClipToView(True)
-            self.curves.append(curve)
+            if k in self.loaded:
+                self.curves.append((self.plot.plot(pen=plot_pen(k)), self.loaded[k], base))
         self.plot.getAxis("left").setTicks([ticks])
         self.plot.setYRange(-0.05, max(len(chosen), 1), padding=0)
+        self.draw_range()
+
+    def draw_range(self) -> None:
+        """Only the part in view, with as many points as the screen can show."""
+        start, stop = self.plot.getViewBox().viewRange()[0]
+        for curve, trace, base in self.curves:
+            x, y = trace.points(start, stop)
+            curve.setData(x, base + 0.9 * (y - trace.low) / ((trace.high - trace.low) or 1.0))
 
     def show_time(self, at: float) -> None:
         self.cursor.blockSignals(True)
@@ -179,7 +180,7 @@ class TracePanel(Panel):
         sample = self.rec.sample_at(at)
         self.table.blockSignals(True)
         for k in range(self.table.rowCount()):
-            text = f"{self.loaded[k][sample]:.3f}" if k in self.loaded else ""
+            text = f"{self.loaded[k].values[sample]:.3f}" if k in self.loaded else ""
             if self.table.item(k, 1).text() != text:
                 self.table.item(k, 1).setText(text)
         self.table.blockSignals(False)
@@ -482,12 +483,13 @@ class ViewerWindow(QMainWindow):
             try:
                 traces.loaded.update(zip(channels, future.result(), strict=True))
             except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
-                traces.loaded.update({k: np.full(traces.rec.aux.shape[1], np.nan, np.float32) for k in channels})
+                nothing = Trace(np.full(traces.rec.aux.shape[1], np.nan, np.float32), traces.rec.aux_rate)
+                traces.loaded.update(dict.fromkeys(channels, nothing))
                 self.problems.add(f"The aux file cannot be read: {err}")
             traces.draw()
         missing = [k for k in traces.chosen() if k not in traces.loaded]
         if missing and traces.pending is None:
-            traces.pending = missing, self._traces_pool.submit(load_channels, traces.rec, missing)
+            traces.pending = missing, self._traces_pool.submit(load_traces, traces.rec, missing)
 
     def closeEvent(self, event) -> None:
         self.timer.stop()

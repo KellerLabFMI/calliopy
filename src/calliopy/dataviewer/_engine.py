@@ -66,6 +66,41 @@ def load_channels(rec: Recording, channels: Sequence[int], block: int = 1 << 20)
     return out
 
 
+class Trace:
+    """One aux channel, ready to be drawn at every zoom: ``values`` (float32, one per sample) and the
+    smallest and largest value of ever longer blocks of samples, so that no peak gets lost."""
+
+    STEP = 8
+
+    def __init__(self, values: np.ndarray, rate: float):
+        self.values, self.rate = values, rate
+        self._levels = [np.stack([values, values])]  # lowest, highest
+        while self._levels[-1].shape[1] > 4 * self.STEP:
+            low, high = self._levels[-1]
+            starts = np.arange(0, low.size, self.STEP)
+            self._levels.append(np.stack([np.fmin.reduceat(low, starts), np.fmax.reduceat(high, starts)]))
+        self.low, self.high = ((float(np.nanmin(self._levels[-1])), float(np.nanmax(self._levels[-1])))
+                               if np.isfinite(values).any() else (0.0, 0.0))
+
+    def points(self, start: float, stop: float, most: int = 4000) -> tuple[np.ndarray, np.ndarray]:
+        """Times (s) and values to draw from ``start`` to ``stop`` (s) and a little beyond, at most
+        about ``most`` points."""
+        first, last = max(int(start * self.rate) - 1, 0), min(int(np.ceil(stop * self.rate)) + 2, self.values.size)
+        level, block = 0, 1
+        while (last - first) / block * (2 if level else 1) > most and level < len(self._levels) - 1:
+            level, block = level + 1, block * self.STEP
+        if level == 0:
+            return np.arange(first, last) / self.rate, self.values[first:last]
+        a, b = first // block, -(-last // block)
+        times = (np.arange(a, b)[:, None] * block + np.array([0.25, 0.75]) * block) / self.rate
+        return times.ravel(), self._levels[level][:, a:b].T.ravel()
+
+
+def load_traces(rec: Recording, channels: Sequence[int]) -> list[Trace]:
+    """:func:`load_channels` as one :class:`Trace` for each channel."""
+    return [Trace(y, rec.aux_rate) for y in load_channels(rec, channels)]
+
+
 class Position:
     """Where the viewer stands in a recording.
 

@@ -15,7 +15,14 @@ from test_recording import START, _aux, _bin, _eye, _signals
 
 import calliopy.dataviewer
 from calliopy.data import FrameSeries, open_recording
-from calliopy.dataviewer import Position, group_files, launch_viewer, load_channels, mean_image
+from calliopy.dataviewer import (
+    Position,
+    Trace,
+    group_files,
+    launch_viewer,
+    load_channels,
+    mean_image,
+)
 
 
 @pytest.fixture
@@ -83,6 +90,21 @@ def test_channels_are_read_in_blocks(recording):
     out = load_channels(rec, [3, 0], block=777)
     assert out.dtype == np.float32
     np.testing.assert_array_equal(out, np.asarray(rec.aux)[[3, 0]].astype(np.float32))
+
+
+def test_a_trace_keeps_its_peaks_at_every_zoom():
+    y = np.zeros(1_000_003, np.float32)
+    y[777_777], y[1_000_002] = 5, -3
+    trace = Trace(y, 1000.0)
+    assert (trace.low, trace.high) == (-3, 5)
+    x, v = trace.points(0, 1000.003)
+    assert x.size <= 4100 and (v.min(), v.max()) == (-3, 5) and np.all(np.diff(x) > 0)
+    assert x[v.argmax()] == pytest.approx(777.777, abs=0.6)
+    x, v = trace.points(777, 778)  # every sample
+    assert x[v.argmax()] == 777.777 and np.diff(x) == pytest.approx(0.001)
+    empty = Trace(np.full(100, np.nan, np.float32), 10.0)
+    assert (empty.low, empty.high) == (0, 0) and np.isnan(empty.points(0, 10)[1]).all()
+    assert Trace(np.empty(0, np.float32), 10.0).points(0, 1)[0].size == 0
 
 
 def test_the_engine_needs_no_window():

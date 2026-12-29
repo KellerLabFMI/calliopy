@@ -6,9 +6,27 @@ opens the window, :func:`launch_viewer` does so from another program without wai
 window needs the extra ``gui`` (PySide6 and pyqtgraph), which is imported only when it opens.
 """
 
-from ._engine import Position, RecordingFiles, group_files, load_channels, mean_image
+from ._engine import (
+    Position,
+    RecordingFiles,
+    Trace,
+    group_files,
+    load_channels,
+    load_traces,
+    mean_image,
+)
 
-__all__ = ["Position", "RecordingFiles", "group_files", "launch_viewer", "load_channels", "mean_image", "open_viewer"]
+__all__ = [
+    "Position",
+    "RecordingFiles",
+    "Trace",
+    "group_files",
+    "launch_viewer",
+    "load_channels",
+    "load_traces",
+    "mean_image",
+    "open_viewer",
+]
 
 
 def open_viewer(paths, parent=None):
