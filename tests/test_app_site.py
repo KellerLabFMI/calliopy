@@ -146,13 +146,14 @@ def calls(monkeypatch, site):
         return run
 
     for module, names in (
-        ("_twophoton", ["register_bin", "calc_act", "tpi_adata_check"]),
-        ("_widefield", ["register_wid", "calc_widefield_act", "wid_adata_check"]),
+        ("_twophoton", ["register_bin", "calc_act"]),
+        ("_widefield", ["register_wid", "calc_widefield_act"]),
         ("_behavior", ["preprocess_owl"]),
     ):
         fake = types.ModuleType(f"calliopy.app.{module}")
         for n in names:
             setattr(fake, f"{n}_exp", recorder(n))
+        fake._tpi_check = fake._wid_check = lambda s, exp_id: (s.adata_path(exp_id), exp_id == 10)
         monkeypatch.setitem(sys.modules, f"calliopy.app.{module}", fake)
     return seen
 
@@ -175,3 +176,4 @@ def test_calc_act_and_adata_check_dispatch(site, calls):
     assert calls[0] == ("calc_act", 10, {"calc_on_ch": 1, "missing": "error"})
     res = dispatch.adata_check(site, [10, 20, 30])
     assert [r.steps for r in res] == [("tpi_adata_check",), ("wid_adata_check",), ()]
+    assert [r.passed for r in res] == [True, False, None]
