@@ -106,8 +106,9 @@ def body_weight_score(body_weight: float, initial_weight: float, last_weight: fl
 
     Differences from MATLAB
     -----------------------
-    A loss of exactly 20 % scores 3. In MATLAB it could score 2, because ``(16 / 20 - 1) * 100``
-    is slightly above -20 in floating point (decided 2026-12-29).
+    A loss of exactly 10 % scores 2 and of exactly 20 % scores 3. In MATLAB they could score 1
+    and 2, because ``(18 / 20 - 1) * 100`` is slightly above -10 in floating point (decided
+    2026-12-29).
     """
     if np.isnan(last_weight):
         last_weight = initial_weight
@@ -116,9 +117,9 @@ def body_weight_score(body_weight: float, initial_weight: float, last_weight: fl
         raise ValueError("weight change is NaN")
     if ch > -5:
         return 0
-    if ch > -10:
+    if ch > -10 + 1e-9:  # exactly 10 % and 20 % count, whatever the rounding
         return 1
-    if ch > -20 + 1e-9:  # exactly 20 % counts, whatever the rounding
+    if ch > -20 + 1e-9:
         return 2
     return 3
 

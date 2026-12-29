@@ -101,6 +101,8 @@ def cells(mouse, column):
     ({"Lackofgrooming": 1}, 20, 0.5, "Give painkillers"),
     ({"Hunchedposture": 3, "Minorbleeding": 1}, 18.5, 3, "Give painkillers and Give wet food and Care for wound"),
     ({"Selfmutliation": 1}, 20, 3, "Termination criteria reached - euthanize mouse"),
+    ({}, 18.01, 1, "Give wet food"),
+    ({}, 18, 2, "Give wet food"),  # exactly 10 % lost
     ({}, 16.01, 2, "Give wet food"),
     ({}, 16, 3, "Termination criteria reached - euthanize mouse"),  # exactly 20 % lost
     ({}, 15.9, 3, "Termination criteria reached - euthanize mouse"),
@@ -421,8 +423,10 @@ def test_explog_that_fails_is_not_asked_again_by_itself(tab, site, monkeypatch):
     assert len(t.win.dialogs.kinds("errordlg")) == 1
 
 
-def test_exactly_20_percent_lost_scores_3_for_every_weight():
+def test_losses_of_exactly_10_and_20_percent_for_every_weight():
     for tenths in range(100, 401):  # 10.0 to 40.0 g
         initial = tenths / 10
         assert body_weight_score(round(0.8 * initial, 2), initial, math.nan) == 3
         assert body_weight_score(round(0.8 * initial, 2) + 0.01, initial, math.nan) == 2
+        assert body_weight_score(round(0.9 * initial, 2), initial, math.nan) == 2
+        assert body_weight_score(round(0.9 * initial, 2) + 0.01, initial, math.nan) == 1
