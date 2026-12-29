@@ -9,8 +9,10 @@ variables. No location is stored in the package.
 
 from __future__ import annotations
 
+import contextlib
 import os
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -146,6 +148,9 @@ class Site:
         For trying calliopy out on real data: files in ``adata_dir`` that calliopy has not made
         itself cannot be changed or deleted (:func:`calliopy.protect.protect_existing`), whatever
         is started from this Python process.
+    mouse_dir : path, optional
+        Root of the folders with the score sheets, holding ``<user>/<animal>/ScoreSheet_<animal>.xlsx``
+        (default: ``adata_dir``).
 
     Notes
     -----
@@ -167,17 +172,21 @@ class Site:
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
     issues: str = ""
     testing: bool = False
+    mouse_dir: Path | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.raw_data_dir = Path(self.raw_data_dir)
         self.adata_dir = Path(self.adata_dir)
+        self.mouse_dir = self.adata_dir if self.mouse_dir is None else Path(self.mouse_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
         protect_raw_data(self.raw_data_dir)
         if self.testing:
             protect_existing(self.adata_dir)
+            if not self.mouse_dir.is_relative_to(self.adata_dir):
+                protect_existing(self.mouse_dir)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -251,6 +260,11 @@ class Site:
                     con.close()
             self._exp_log = as_exp_log(table)
         return self._exp_log
+
+    def forget(self) -> None:
+        """Forget what was read from the ExpLog: the next use reads it again, after something was saved."""
+        self._exp_log = None
+        self._parts.clear()
 
     def exp_log_of(self, exp_id: int) -> MatStruct:
         """An ExpLog table that holds at least every row of the experiment's site.
@@ -354,9 +368,21 @@ class Site:
         mouse = str(np.asarray(el["animalid"])[rows][0])
         return adata_file_path(self.adata_dir, user, mouse, int(exp_id))
 
-    def adata_exp_ids(self) -> np.ndarray:
-        """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted)."""
+    def adata_exp_ids(self, folders: Iterable[tuple[str, str]] | None = None) -> np.ndarray:
+        """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted).
+
+        ``folders``: only in the folders of these ``(user, animal)``. All of them take long on a
+        file server.
+        """
         if not self.adata_dir.is_dir():
             return np.empty(0, dtype=np.int64)
-        ids = [int(s) for s in list_all_adata_files(self.adata_dir) if str(s).isdigit()]
+        if folders is None:
+            found = list_all_adata_files(self.adata_dir)
+        else:
+            found = []
+            for user, animal in set(folders):
+                with contextlib.suppress(OSError):  # an animal without a folder
+                    found += [m[1] for name in os.listdir(self.adata_dir / user / animal)
+                              if "adata" in name.lower() and (m := re.search(r"(\d+)\.mat$", name))]
+        ids = [int(s) for s in found if str(s).isdigit()]
         return np.unique(np.asarray(ids, dtype=np.int64))

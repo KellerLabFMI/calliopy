@@ -445,9 +445,19 @@ def test_window_opens_before_somebody_is_signed_in(open_window, site):  # noqa: 
     win = open_window(threaded=True)
     assert win.busy and win.who_text.cget("text") == "Signing in ..."
     assert str(win.user_box.cget("state")) == "disabled" and state(win, "reload_adata") == "disabled"
+    reading = threading.Event()  # the lists take a while: the window says so
+    startup = win.session.startup
+    win.session.startup = lambda: (reading.wait(30), startup())
     gate.set()
+    for _ in range(300):
+        win.top.update()
+        if win.status_var.get() == "Reading ExpLog ...":
+            break
+        time.sleep(0.02)
+    assert win.busy and win.who_text.cget("text") == "Signed in: ann@lab"
+    reading.set()
     win.wait()
-    assert win.who_text.cget("text") == "Signed in: ann@lab"
+    assert win.who_text.cget("text") == "Signed in: ann@lab" and win.status_var.get() != "Reading ExpLog ..."
     assert str(win.sign_in_button.cget("state")) == "disabled"  # no sign_out
     choose(win, exp=30)
     assert state(win, "load") == "normal"
@@ -532,3 +542,11 @@ def test_testing_version(open_window, site):  # noqa: F811
     errors = win.dialogs.kinds("errordlg")
     assert len(errors) == 2 and all("does not change those" in e[2] for e in errors)
     assert path.read_bytes() == before
+
+
+def test_start_does_not_look_at_all_adata_folders(open_window, site, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("calliopy.app._site.list_all_adata_files", lambda *a: pytest.fail("this takes minutes on a file server"))
+    win = open_window()
+    choose(win, exp=30)
+    assert "blue" in win.session.exp_colours
+    win.on_reload_adata()

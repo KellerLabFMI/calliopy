@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-from ..protect import ProtectedError, check_write
+from ..protect import ProtectedError, check_write, keep_changeable
 from ..twophoton import (
     ObservationScore,
     check_score_sheet_mouse,
@@ -236,7 +236,7 @@ def open_file(path: str | os.PathLike) -> None:
     if not path.is_file():
         raise FileNotFoundError(f"there is no file {path.name}")
     try:
-        check_write(path)
+        keep_changeable(path)  # the other program will save it
     except ProtectedError:  # the other program could change it: show a copy
         copy = Path(tempfile.mkdtemp(prefix="calliopy-")) / path.name
         shutil.copyfile(path, copy)

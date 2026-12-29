@@ -32,7 +32,8 @@ only location that is written down: where a working copy sits on a machine is ne
    and check the work with an existing interpreter, but do not write a second workflow down.
 3. **No new dependency without the user's yes.** The runtime dependencies are numpy, scipy,
    matplotlib, h5py, tifffile, openpyxl (xlsx score sheets only, imported lazily) and Pillow
-   (JPEG frames of Motion-JPEG videos only, imported lazily). See
+   (JPEG frames of Motion-JPEG videos only, imported lazily), and PySide6-Essentials with
+   pyqtgraph (extra `gui`, imported only by code that opens a window). See
    "Dependencies" below for how to decide.
 4. **The existing public API does not change.** Add names; do not rename, move or change the
    behaviour of what `calliopy.io` (or any released subpackage) already exports.
@@ -171,6 +172,9 @@ Language:
 ## Layout
 
 - The program and its window are called calliopy. "kalliope" is the MATLAB program and is written only where that is meant.
+- Windows in PySide6 (so far `calliopy.dataviewer`) follow the Keller lab GUI guidelines v2.0.0
+  (https://github.com/KellerLabFMI/i-gui-guidelines). The look comes only from `calliopy/labstyle`, an
+  unchanged copy that is never edited here: no colour codes, fonts or `setStyleSheet` in other code.
 - One subpackage per kind of work (`calliopy.io`, `calliopy.widefield`, ...). Implementation
   files are private (`_name.py`), grouped by topic, never named after one function. The
   subpackage `__init__.py` re-exports the public names and lists them in `__all__`.
