@@ -17,9 +17,23 @@ This creates `.venv` with calliopy (editable) and the dev tools. To use it in an
 pip install git+https://github.com/KellerLabFMI/calliopy
 ```
 
+Two packages are needed only by some functions, and are installed as extras:
+
+| Extra | Package | Needed for |
+|---|---|---|
+| `xlsx` | openpyxl | reading and writing score sheets (`calliopy.twophoton`, the Mice tab of `calliopy.kalliope`) |
+| `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`, `preprocess_owl_exp` in `calliopy.kalliope`) |
+
+`uv sync --all-extras` installs both in a clone. In another environment:
+
+```
+pip install "calliopy[xlsx,video] @ git+https://github.com/KellerLabFMI/calliopy"
+```
+
 ## Develop
 
 ```
+uv sync --all-extras # with openpyxl, otherwise the score sheet tests are skipped
 uv run pytest        # tests
 uv run ruff check .  # lint
 ```

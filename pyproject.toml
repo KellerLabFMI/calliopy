@@ -19,6 +19,10 @@ dependencies = [
     "tifffile>=2026.3.3",
 ]
 
+[project.optional-dependencies]  # imported only by the functions that need them, see README
+xlsx = ["openpyxl>=3.1.5"]       # score sheets
+video = ["pillow"]               # Motion-JPEG videos
+
 [dependency-groups]              # developer tools; installed by `uv sync`, never by users
 dev = ["pytest", "ruff"]
 
