@@ -18,16 +18,21 @@ grayed out and a line under the header says why, with a button to try again.
 
 from __future__ import annotations
 
+import datetime
 import logging
 import queue
+import re
 import threading
 import tkinter as tk
+from collections import deque
 from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
+from . import _report as report
 from . import _theme as theme
 from ._mice_tab import MiceTab
+from ._report_window import ReportWindow
 from ._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
@@ -145,6 +150,8 @@ class KalliopeWindow:
         Person who is signed in (empty without :class:`~calliopy.kalliope.Account`).
     explog_problem : str
         Why the ExpLog cannot be used (empty: it can).
+    last_problem : Problem or None
+        The last error that was shown, for "Report a problem".
     figures : list
         Figures and viewers opened by Check reg (kept so they are not garbage collected).
     """
@@ -165,6 +172,9 @@ class KalliopeWindow:
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, ttk.Frame] = {}
+        self.last_problem: report.Problem | None = None
+        self.steps: deque[str] = deque(maxlen=15)
+        self.report_window: ReportWindow | None = None
         self.figures: list = []
         self.roiquest = None
         self._own_root = False
@@ -305,9 +315,11 @@ class KalliopeWindow:
         self.theme_box = self._combo(bar, self.theme_var, 18, values=[p.label for p in theme.THEMES.values()])
         self.theme_box.grid(row=0, column=5, padx=(8, 12))
         self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.on_theme())
-        ttk.Label(bar, text="Kalliope", style="K.Header.TLabel").grid(row=0, column=6, sticky="e")
+        self.report_button = ttk.Button(bar, text="Report a problem", command=self.on_report, style="K.TButton")
+        self.report_button.grid(row=0, column=6, padx=(0, 12))
+        ttk.Label(bar, text="Kalliope", style="K.Header.TLabel").grid(row=0, column=7, sticky="e")
         ttk.Label(bar, text="v1.00", style="K.HeaderMuted.TLabel").grid(
-            row=0, column=7, sticky="sw", padx=(6, 0), pady=(0, 2))
+            row=0, column=8, sticky="sw", padx=(6, 0), pady=(0, 2))
 
         # messages that stay until they are dealt with (see notify)
         self.notices = ttk.Frame(top, style="K.TFrame")
@@ -586,6 +598,7 @@ class KalliopeWindow:
 
         def failed(err):
             self.explog_problem = f"ExpLog cannot be used: {err}"
+            self.last_problem = report.Problem("Signing in", err)
             self.status_var.set("")
             log.error(self.explog_problem)
             self.notify("explog", self.explog_problem, "Try again", self.sign_in)
@@ -597,6 +610,22 @@ class KalliopeWindow:
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
         self.sign_in(as_someone_else=bool(self.signed_in_as))
+
+    # ------------------------------------------------------------------ report a problem
+    def private_names(self) -> set[str]:
+        """People, projects, mice and servers that a public report must not contain."""
+        s = self.session
+        found = {self.signed_in_as, self.signed_in_as.partition("@")[0], *report.names_here()}
+        found.update((*s.users, *s.projects, *s.mice, *(str(e) for e in s.exp_ids), *s.site.menus.get("licence", ())))
+        for folder in (s.site.raw_data_dir, s.site.adata_dir):
+            found.update(re.split(r"[\\/]+", folder.drive))  # server and share; paths go as a whole
+        return {n for n in found if n}
+
+    def on_report(self) -> None:
+        """Button "Report a problem"; the text is about the last error, if there was one."""
+        if self.report_window is None:
+            self.report_window = ReportWindow(self)
+        self.report_window.top.lift()
 
     # ------------------------------------------------------------------ jobs
     def _poll(self) -> None:
@@ -641,7 +670,8 @@ class KalliopeWindow:
         self._update_buttons()
 
     def _error(self, label: str, err: BaseException) -> None:
-        msg = f"{label} failed: {type(err).__name__}: {err}"
+        self.last_problem = report.Problem(label, err)
+        msg = str(self.last_problem)
         log.error(msg)
         self.session.update_info(msg)
         self._show_info()
@@ -669,6 +699,7 @@ class KalliopeWindow:
         if self.busy:
             raise RuntimeError("kalliope is busy")
         self.busy = True
+        self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {label}")
         self.set_ready(False)
         self._update_buttons()
         self.status_var.set(f"{label} ...")
@@ -791,6 +822,7 @@ class KalliopeWindow:
         failed = [r for r in results or [] if getattr(r, "error", None) is not None]
         for r in failed:
             self.session.update_info(f"exp {r.exp_id} failed: {r.error}")
+            self.last_problem = report.Problem(self.steps[-1].partition("  ")[2] if self.steps else "Batch", r.error)
         self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
         self.refresh()
         self.status_var.set("")

@@ -138,6 +138,9 @@ class Site:
     menus : mapping, optional
         ``{name: values}`` offered by the drop-down lists of the forms: ``genotype``,
         ``origin`` and ``licence`` for a new mouse.
+    issues : str, optional
+        Address of the list of issues of the installation's own part, for "Report a problem"
+        (``https://github.com/<owner>/<repository>/issues``). Without it all reports go to calliopy.
 
     Notes
     -----
@@ -154,6 +157,7 @@ class Site:
     account: Account | None = None
     saves: Any = None
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    issues: str = ""
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
