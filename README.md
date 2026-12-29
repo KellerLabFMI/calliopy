@@ -30,6 +30,15 @@ Two packages are needed only by some functions, and are installed as extras:
 pip install "calliopy[xlsx,video] @ git+https://github.com/KellerLabFMI/calliopy"
 ```
 
+## Start the calliopy window
+
+On Windows, double-click `calliopy.bat` in the clone. It needs [uv](https://docs.astral.sh/uv/) and gets the packages at the
+first start. `CALLIOPY_RAW_DATA_DIR`, `CALLIOPY_ADATA_DIR` and `CALLIOPY_EXPLOG` say where the data are; so do the options of
+`uv run python -m calliopy --help`, which starts the window on other systems.
+
+A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
+beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
+
 ## Develop
 
 ```
