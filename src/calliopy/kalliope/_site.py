@@ -240,6 +240,11 @@ class Site:
             self._exp_log = as_exp_log(table)
         return self._exp_log
 
+    def forget(self) -> None:
+        """Forget what was read from the ExpLog: the next use reads it again, after something was saved."""
+        self._exp_log = None
+        self._parts.clear()
+
     def exp_log_of(self, exp_id: int) -> MatStruct:
         """An ExpLog table that holds at least every row of the experiment's site.
 

@@ -25,22 +25,29 @@ import re
 import threading
 import tkinter as tk
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from tkinter import ttk
 from typing import Any
 
 from . import _report as report
 from . import _theme as theme
+from ._dispatch import inspect_adata
 from ._mice_tab import MiceTab
+from ._project_tab import ProjectTab
 from ._report_window import ReportWindow
 from ._session import (
+    ACODES,
     BATCH_CHOICES,
+    CANCEL,
     CHECK_REG_CHOICES,
+    DATA_FUNCTIONS,
     FIX_REG_METHODS,
+    INSPECT_CHOICES,
+    SAVE,
     TAB_FUNCTIONS,
     KalliopeSession,
 )
-from ._site import Site
+from ._site import SaveReport, Site
 
 __all__ = ["KalliopeWindow", "run"]
 
@@ -52,6 +59,9 @@ _LAMP = {"ready": "#22c55e", "busy": "#ef4444"}
 _MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
 _MSG_CALC = "Do you want to calculate activity for all data?"
 _MSG_CHECK = "What do you want to check wid adata for?"
+_MSG_INSPECT = "What do you want to visualize?"
+_MSG_DELETION = ("Which raw data do you want to mark for deletion? Only experiments that passed the check (1) are "
+                 "marked. You see the files before anything is renamed.")
 _MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
 _MSG_CHECK_REG = "This looks like wid data - do you want to check the entire site or just selected expIDs?"
 
@@ -157,7 +167,7 @@ class KalliopeWindow:
     """
 
     ACTION_BUTTONS = ("load", "register", "check_reg", "fix_reg", "calc_act", "roi_data",
-                      "check_adata", "reload_adata", "list_failed")
+                      "check_adata", "reload_adata", "list_failed", *DATA_FUNCTIONS)
 
     def __init__(self, session: KalliopeSession, *, master: tk.Misc, dialogs=None,
                  threaded: bool = True, theme_name: str = theme.DEFAULT):
@@ -270,6 +280,7 @@ class KalliopeWindow:
             dot.configure(foreground=theme.status_colour(pal, colour))
         self._colour_exp_list()
         self.mice_tab.colour_list()
+        self.project_tab.style()
 
     def on_theme(self) -> None:
         """Theme drop-down changed."""
@@ -338,7 +349,8 @@ class KalliopeWindow:
             self.tabs.add(frame, text=name)
         self.tab_tip = _TabTooltip(self.tabs, self._tab_problem, palette=lambda: self.palette)
         self.mice_tab = MiceTab(self, self.tab_frames["Mice"])
-        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.mice_tab.show())
+        self.project_tab = ProjectTab(self, self.tab_frames["Project"])
+        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self._show_tabs())
 
         left = ttk.Frame(hsplit, style="K.TFrame")
         left.columnconfigure(0, weight=1)
@@ -415,8 +427,32 @@ class KalliopeWindow:
         button(adata, "reload_adata", "Reload adata", self.on_reload_adata)
         button(adata, "list_failed", "List failed", self.on_list_failed)
 
+        codes = self._card(right, "ExpLog")
+        codes.grid(row=0, column=1, rowspan=3, sticky="new", padx=(8, 0))
+
+        def choice(var, values, name, text, cmd):
+            line = ttk.Frame(codes, style="K.CardInner.TFrame")
+            line.grid(row=len(codes.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=2)
+            line.columnconfigure(1, weight=1)
+            box = self._combo(line, var, 4, values=values)
+            box.grid(row=0, column=0, padx=(0, 4))
+            self.buttons[name] = ttk.Button(line, text=text, command=cmd, cursor="hand2", style="K.TButton")
+            self.buttons[name].grid(row=0, column=1, sticky="ew")
+            return box
+
+        self.acode_var, self.status_choice = tk.StringVar(value=ACODES[0]), tk.StringVar(value="0")
+        choice(self.acode_var, ACODES, "set_acode", "Set acode", self.on_set_acode).configure(state="normal")
+        choice(self.status_choice, ("0", "1", "2"), "set_status", "Set check", self.on_set_status)
+        button(codes, "reset_status", "Reset check", self.on_reset_status)
+        button(codes, "inspect_failed", "Inspect failed", self.on_inspect_failed)
+        button(codes, "mark_deletion", "Mark for deletion", self.on_mark_deletion)
+        for name, functions in DATA_FUNCTIONS.items():
+            if not any(map(self.session.site.save_function, functions)):
+                _Tooltip(self.buttons[name], f"This installation supplies no function {' or '.join(functions)}",
+                         palette=lambda: self.palette)
+
         opts = self._card(right, "Options")
-        opts.grid(row=4, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        opts.grid(row=3, column=1, sticky="new", padx=(8, 0), pady=(8, 0))
         self.present_var = tk.BooleanVar(value=self.session.missing == "skip")
         ttk.Checkbutton(opts, text="Process present stacks only", variable=self.present_var,
                         command=self.on_present_only, style="K.Card.TCheckbutton").grid(row=1, column=0, sticky="w")
@@ -471,7 +507,11 @@ class KalliopeWindow:
         self.top.title(f"{s.mouse}" if s.mouse else TITLE)
         self._show_info()
         self._update_buttons()
+        self._show_tabs()
+
+    def _show_tabs(self) -> None:
         self.mice_tab.show()
+        self.project_tab.show()
 
     def _show_info(self) -> None:
         self.info.configure(state="normal")
@@ -508,6 +548,7 @@ class KalliopeWindow:
     def _update_buttons(self) -> None:
         self._update_tabs()
         self.mice_tab.update_state()
+        self.project_tab.update_state()
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box):
             box.configure(state="readonly" if usable else "disabled")
@@ -520,13 +561,15 @@ class KalliopeWindow:
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
-        need_exp = {"load", "check_reg", "roi_data"}
+        need_exp = {"load", "check_reg", "roi_data", "set_acode", "set_status", "reset_status"}
         for name, b in self.buttons.items():
             if name == "fix_reg":
                 continue
             ok = has_exp if name in need_exp else has_project
             if name == "reload_adata":
                 ok = True
+            if name in DATA_FUNCTIONS:
+                ok = ok and any(map(self.session.site.save_function, DATA_FUNCTIONS[name]))
             b.configure(state="normal" if ok else "disabled")
         self._update_fix_button()
 
@@ -858,6 +901,149 @@ class KalliopeWindow:
         if ids is None:
             return
         self.run_job("check adata", lambda: self.session.check_adata(ids), self._batch_done)
+
+    # ------------------------------------------------------------------ what saves
+    def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None],
+                       failed: Callable[[], None] | None = None) -> None:
+        """Call the function ``name`` of ``Site.saves`` as a check, ask, and save on "Save".
+
+        ``done()`` runs after everything was saved, ``failed()`` (default: ``done``) when saving
+        stopped with an error, because a part may have been saved. Errors are shown; nothing is
+        called saved unless the function says so.
+        """
+        save = self.session.site.save_function(name)
+
+        def bullets(lines, most=20):
+            more = [f"... and {len(lines) - most} more, see the log"] if len(lines) > most else []
+            return "\n".join(f"- {line}" for line in [*lines[:most], *more])
+
+        def refused(head, lines):
+            if len(lines) > 20:
+                for line in lines:
+                    log.warning(line)
+            self.last_problem = report.Problem(title, RuntimeError("; ".join(lines)))
+            self.dialogs.errordlg(title, f"{head}\n{bullets(lines)}")
+
+        def checked(answer: SaveReport):
+            self.status_var.set("")
+            if answer.errors or not answer.changes:
+                refused("Nothing was saved.", [*answer.errors, *answer.warnings] or ["There is nothing to change."])
+                return
+            text = "This will be saved:\n" + bullets(answer.changes, len(answer.changes))
+            if answer.warnings:
+                text += "\n\nPlease note:\n" + bullets(answer.warnings, len(answer.warnings))
+            if self.dialogs.questdlg(title, text, [SAVE, CANCEL], CANCEL) == SAVE:
+                self.run_job(title, lambda: save(form, dry_run=False), saved, lost)
+
+        def saved(answer: SaveReport):
+            self.status_var.set("")
+            for line in (*answer.warnings, *(answer.changes if answer.saved else ())):
+                log.info(line)
+            if answer.errors or not answer.saved:
+                refused("Not everything was saved.", [*answer.errors] or ["No reason was given."])
+                (failed or done)()
+                return
+            done()
+
+        def lost(err: Exception):  # a part may have been saved: show what is there now
+            self.status_var.set("")
+            self._error(title, err)
+            (failed or done)()
+
+        self.run_job(f"{title}: check", lambda: save(form, dry_run=True), checked)
+
+    def reload_experiments(self) -> None:
+        """Read the experiments again after something was saved, and show them."""
+        self.session.site.forget()
+        self._guard(self.session.after_batch, "ExpLog")
+        self.refresh()
+
+    def on_set_acode(self) -> None:
+        """MATLAB ``SetacodeButtonPushed``."""
+        form = {"exp_ids": self.session.selected_exp_ids.tolist(), "code": self.acode_var.get().strip()}
+        self.check_and_save("Set acode", "set_analysis_code", form, self.reload_experiments)
+
+    def _set_status(self, title: str, status: int | None) -> None:
+        form = {"status": {e: status for e in self.session.selected_exp_ids.tolist()}}
+        self.check_and_save(title, "set_raw_data_status", form, self.reload_experiments)
+
+    def on_set_status(self) -> None:
+        """MATLAB ``setwidadatacheckButtonPushed``."""
+        self._set_status("Set check", int(self.status_choice.get()))
+
+    def on_reset_status(self) -> None:
+        """MATLAB ``resetwidcheckButtonPushed``."""
+        self._set_status("Reset check", None)
+
+    def on_mark_deletion(self) -> None:
+        """MATLAB ``markfordeletionButtonPushed``."""
+        title = "Mark for deletion"
+        ids = self._ask_batch(title, _MSG_DELETION, BATCH_CHOICES[0])
+        if ids is None:
+            return
+        form = self._guard(lambda: self.session.deletion_form(ids), title)
+        if form is None:
+            return
+        if not form["experiments"]:
+            self.dialogs.msgbox(title, "None of these experiments passed the check (1).", "warn")
+            return
+        self.check_and_save(title, "mark_for_deletion", form, self.reload_experiments)
+
+    def on_inspect_failed(self) -> None:
+        """MATLAB ``inspectfailedButtonPushed``: one experiment after the other."""
+        title = "Inspect failed"
+        answer = self.dialogs.questdlg(title, _MSG_INSPECT, list(INSPECT_CHOICES), INSPECT_CHOICES[0])
+        if answer is None:
+            return
+        ids = self._guard(lambda: self.session.failed_exp_ids(answer), title)
+        if ids is None:
+            return
+        if not ids:
+            self.dialogs.msgbox(title, "There is no experiment to inspect.", "warn")
+            return
+        self._inspect(ids)
+
+    def _inspect(self, exp_ids: list[int]) -> None:
+        """Ask about the first of ``exp_ids``, save "passed" on yes, and go on with the others."""
+        if not exp_ids:
+            self.status_var.set("")
+            self.reload_experiments()
+            return
+        exp_id, *others = exp_ids
+        save = self.session.site.save_function("set_raw_data_status")
+
+        def show(decision):
+            if self.ask_inspected(decision, len(others)):
+                self.run_job(f"Status of exp {exp_id}", lambda: save({"status": {exp_id: 1}}, dry_run=False), saved, failed)
+            else:
+                self._inspect(others)
+
+        def saved(answer: SaveReport):
+            if answer.errors or not answer.saved:
+                failed(RuntimeError("; ".join(answer.errors) or "no reason given"))
+                return
+            log.info("ExpID %d: raw data status 1", exp_id)
+            self._inspect(others)
+
+        def failed(err):
+            self._error(f"Exp {exp_id}", err)
+            self._inspect(others)
+
+        self.run_job(f"Figures of exp {exp_id}", lambda: inspect_adata(self.session.site, exp_id), show, failed)
+
+    def ask_inspected(self, decision, n_others: int) -> bool:
+        """Show the figures of an experiment and ask; True after "yes" (written into the adata file)."""
+        from ..viewers import AlignmentDecisionWindow
+
+        self.busy = True  # nothing else may start while the question is open
+        self._update_buttons()
+        self.status_var.set(f"Inspect exp {decision.exp_id}" + (f", {n_others} more" if n_others else ""))
+        try:
+            win = AlignmentDecisionWindow(decision, self.top)
+            win.wait()
+        finally:
+            self._finish()
+        return bool(win.result)
 
     def on_reload_adata(self) -> None:
         """MATLAB ``ReloadadataButtonPushed``."""

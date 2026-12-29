@@ -13,9 +13,12 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
+
+from ..projmeta._struct import as_cell_list
 from ._site import Site
 
-__all__ = ["ExpResult", "adata_check", "calc_act", "register_exp"]
+__all__ = ["ExpResult", "adata_check", "calc_act", "inspect_adata", "register_exp"]
 
 log = logging.getLogger(__name__)
 
@@ -27,13 +30,14 @@ class ExpResult(NamedTuple):
 
     ``steps``: names of the functions that ran; ``adata_path``: the adata file written
     (None when nothing ran); ``error``: the exception that stopped the experiment (None
-    when all steps ran).
+    when all steps ran); ``passed``: result of :func:`adata_check` (None: nothing was checked).
     """
 
     exp_id: int
     steps: tuple[str, ...]
     adata_path: Path | None
     error: Exception | None
+    passed: bool | None = None
 
 
 def _ids(exp_ids) -> list[int]:
@@ -168,28 +172,129 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True) -> list[ExpR
     Differences from MATLAB
     -----------------------
     MATLAB returns the ExpLog with the raw-data status the checks set; here the checks
-    write their result into the adata file and the ExpLog is left as it is.
+    write their result into the adata file and the ExpLog is left as it is (the kalliope
+    window saves :attr:`ExpResult.passed` if the installation can).
     """
-    from ._twophoton import tpi_adata_check_exp
-    from ._widefield import wid_adata_check_exp
+    from ._twophoton import _tpi_check
+    from ._widefield import _wid_check
 
     out = []
     for exp_id in _ids(exp_ids):
         steps: list[str] = []
+        checks: list[bool | None] = []
         path = None
         error = None
         try:
             ftypes = site.file_types(exp_id)
             if any(".wid" in f for f in ftypes):
-                path = wid_adata_check_exp(site, exp_id)
+                path, ok = _wid_check(site, exp_id)
+                checks.append(ok)
                 steps.append("wid_adata_check")
             if any("525.bin" in f for f in ftypes):
-                path = tpi_adata_check_exp(site, exp_id)
+                path, ok = _tpi_check(site, exp_id)
+                checks.append(ok)
                 steps.append("tpi_adata_check")
         except Exception as err:
             if stop_on_error:
                 raise
             log.error("exp %d failed: %s", exp_id, err)
             error = err
-        out.append(ExpResult(exp_id, tuple(steps), path, error))
+        passed = all(checks) if checks and error is None and None not in checks else None
+        out.append(ExpResult(exp_id, tuple(steps), path, error, passed))
     return out
+
+
+def inspect_adata(site: Site, exp_id: int):
+    """The figures of an experiment's adata check and the question whether it is good after all.
+
+    Port of calliope ``04_Calliope/kalliope_callback_adata_inspect.m``:
+    :func:`calliopy.viewers.wid_alignment_figures` for experiments with ``.wid`` files,
+    :func:`calliopy.viewers.tpi_alignment_figures` for experiments with ``525.bin`` files.
+
+    Returns
+    -------
+    calliopy.viewers.AlignmentDecision
+        "Yes" writes ``check_raw.passed = 1`` into the adata file.
+
+    Raises
+    ------
+    ValueError
+        The adata file has no ``check_raw``.
+    LookupError
+        The experiment has neither kind of file (MATLAB: "Something is horribly wrong").
+
+    Differences from MATLAB
+    -----------------------
+    - An experiment with both kinds of files is asked about once, with the figures of the
+      two-photon data (MATLAB asks twice and keeps the second answer).
+    - Two-photon raw data that cannot be loaded leave out the figure that needs them.
+    """
+    from ..io import Adata
+    from ..viewers import tpi_alignment_figures, wid_alignment_figures
+    from ._widefield import read_adata_tform
+
+    exp_id = int(exp_id)
+    ftypes, path = site.file_types(exp_id), site.adata_path(exp_id)
+    if any("525.bin" in f for f in ftypes):
+        return tpi_alignment_figures(path, data=_raw_layers(site, exp_id), site_figures=_site_roi_figures(site, exp_id))
+    if any(".wid" in f for f in ftypes):
+        origin = int(site.exp_info(exp_id)["site_id"])
+        tforms = {}
+        for name in ("tform", "tform_ch_map", "tform_ch525", "tform_ch610"):
+            if name in Adata(path).variables:
+                try:
+                    matrix = read_adata_tform(path, name)
+                except ValueError:
+                    continue  # the figures say what is wrong if they need it
+                tforms[name] = matrix if matrix.size else np.eye(3)  # an origin: not moved
+        return wid_alignment_figures(path, None if origin == exp_id else site.adata_path(origin),
+                                     exp_id=exp_id, site_id=origin, tforms=tforms)
+    raise LookupError(f"experiment {exp_id} has neither widefield nor two-photon files")
+
+
+def _check_raw_flags(path: Path) -> tuple[bool, bool]:
+    from ..io import Adata
+    from ..twophoton import tpi_inspection_flags
+
+    adata = Adata(path)
+    return tpi_inspection_flags(adata["check_raw"]) if "check_raw" in adata.variables else (False, False)
+
+
+def _raw_layers(site: Site, exp_id: int):
+    """Registered raw data per layer, if the figures need them and they are there."""
+    from ..data import load_exp
+
+    if not _check_raw_flags(site.adata_path(exp_id))[1]:
+        return None
+    pdef = site.defaults(site.project(exp_id))
+    try:
+        data = load_exp(exp_id, ["525.bin"], site.exp_log_of(exp_id), raw_data_dir=site.raw_data_dir,
+                        adata_dir=site.adata_dir, main_channel=pdef.main_channel,
+                        secondary_channels=pdef.secondary_channels)["data"]
+    except (OSError, LookupError, ValueError) as err:
+        log.warning("exp %d: the raw data cannot be loaded for the figure of the activity: %s", exp_id, err)
+        return None
+    return as_cell_list(data)
+
+
+def _site_roi_figures(site: Site, exp_id: int) -> list:
+    """The ROIs of each experiment of the site on its template, one figure per layer (``check_siteROIs.m``)."""
+    from ..io import Adata
+    from ..twophoton import plot_site_rois
+
+    if not _check_raw_flags(site.adata_path(exp_id))[0]:
+        return []
+    table = site.exp_log_of(exp_id)
+    expids = np.asarray(table["expid"])
+    site_id = np.asarray(table["siteid"])[expids == exp_id][0]
+    layers: dict[int, list[tuple]] = {}
+    for e in np.unique(expids[np.asarray(table["siteid"]) == site_id]).tolist():
+        try:
+            adata = Adata(site.adata_path(e))
+            templates, rois = as_cell_list(adata["template"]), as_cell_list(adata["ROIs"])
+        except (OSError, KeyError, ValueError):
+            continue  # not registered or without ROIs
+        for k, (template, found) in enumerate(zip(templates, rois)):
+            layers.setdefault(k, []).append((template, found, str(e)))
+    return [plot_site_rois([t for t, _, _ in found], [r for _, r, _ in found], labels=[n for _, _, n in found],
+                           title=f"site {site_id}, layer {k + 1}") for k, found in layers.items()]
