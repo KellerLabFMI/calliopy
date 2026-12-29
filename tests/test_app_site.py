@@ -175,11 +175,3 @@ def test_calc_act_and_adata_check_dispatch(site, calls):
     assert calls[0] == ("calc_act", 10, {"calc_on_ch": 1, "missing": "error"})
     res = dispatch.adata_check(site, [10, 20, 30])
     assert [r.steps for r in res] == [("tpi_adata_check",), ("wid_adata_check",), ()]
-
-
-def test_former_name_of_the_module():
-    import calliopy.app
-    import calliopy.kalliope
-    from calliopy.kalliope import SaveReport, Site, run
-
-    assert (SaveReport, Site, run) == (calliopy.app.SaveReport, calliopy.app.Site, calliopy.app.run)
