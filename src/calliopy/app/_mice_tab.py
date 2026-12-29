@@ -1,6 +1,6 @@
-"""The Mice tab of the kalliope window in tkinter: observations, new mouse, date of death.
+"""The Mice tab of the calliopy window in tkinter: observations, new mouse, date of death.
 
-The logic is in :mod:`calliopy.kalliope._mice`. What saves in the ExpLog are the functions of
+The logic is in :mod:`calliopy.app._mice`. What saves in the ExpLog are the functions of
 ``Site.saves``: each is called as a check first, its answer is shown in a question, and only
 "Save" calls it again to save. A form whose function is missing is grayed out.
 """
@@ -29,9 +29,9 @@ from ._session import SELECT_USER
 from ._site import SaveReport
 
 if TYPE_CHECKING:
-    from ._window import KalliopeWindow
+    from ._window import CalliopyWindow
 
-log = logging.getLogger("calliopy.kalliope")
+log = logging.getLogger("calliopy.app")
 
 DATE_FORMAT = "%d.%m.%Y"
 SAVE, CANCEL = "Save", "Cancel"
@@ -77,7 +77,7 @@ def parse_weight(text: str, what: str) -> float:
 class MiceTab:
     """List of the user's living mice and the forms beside it, in ``frame`` of ``win``."""
 
-    def __init__(self, win: KalliopeWindow, frame: ttk.Frame):
+    def __init__(self, win: CalliopyWindow, frame: ttk.Frame):
         self.win, self.frame = win, frame
         self.site = win.session.site
         self.mice: list[Mouse] = []

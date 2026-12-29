@@ -1,4 +1,4 @@
-"""Themes of the kalliope window (ttk styles on the ``clam`` theme).
+"""Themes of the calliopy window (ttk styles on the ``clam`` theme).
 
 Only the standard library: the styles are defined on ttk's ``clam`` theme, which honours
 colours and borders on every platform (the native Windows and macOS themes ignore most of
@@ -7,7 +7,7 @@ same colours through :func:`style_listbox` and :func:`style_text`.
 
 Four themes (:data:`THEMES`): ``normal`` (flat, light), ``dark`` (flat, dark), ``oldschool``
 (the look of MATLAB ``kalliope.mlapp``) and ``matrix`` (black and green terminal). The
-ExpIDs list keeps MATLAB's status colours (:data:`calliopy.kalliope._session.COLOURS`) in
+ExpIDs list keeps MATLAB's status colours (:data:`calliopy.app._session.COLOURS`) in
 the light themes; dark themes use brighter versions of the same hues (:attr:`Palette.status`).
 """
 
@@ -153,7 +153,7 @@ def apply(root: tk.Misc, pal: Palette) -> dict[str, tuple]:
     """Define the ``K.*`` ttk styles for ``pal`` on the ``clam`` theme; return :func:`fonts`.
 
     The ttk theme is per Tcl interpreter: other ttk widgets of the same application (RoiQuest
-    opened from kalliope) also switch to ``clam``.
+    opened from calliopy) also switch to ``clam``.
     """
     p = pal
     f = fonts(root, p)

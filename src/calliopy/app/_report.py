@@ -1,4 +1,4 @@
-"""The text of a report about a problem in kalliope, for a list of issues on GitHub.
+"""The text of a report about a problem in calliopy, for a list of issues on GitHub.
 
 The issues of calliopy are public. So a report has only what is chosen here: the error, where in
 the program it happened, which buttons were pressed before, and the versions. :func:`clean` takes
@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 ISSUES = "https://github.com/KellerLabFMI/calliopy/issues"
 ASKED = "(What did you do just before? Does it happen again?)"
-WISHED = "(What should kalliope do, and what do you need it for?)"
+WISHED = "(What should calliopy do, and what do you need it for?)"
 LONGEST = 7000
 """Characters of the link, which GitHub and its sign-in page still take."""
 FRAMES = 15
@@ -97,7 +97,7 @@ def of_the_lab(err: BaseException | None) -> bool:
 
 @dataclass(frozen=True)
 class Problem:
-    """An error that kalliope has shown: what was running, and the exception."""
+    """An error that calliopy has shown: what was running, and the exception."""
 
     label: str
     error: BaseException
@@ -127,7 +127,7 @@ def report(problem: Problem | None, steps: Iterable[str] = (), names: Iterable[s
         title = " ".join(clean(str(problem), names).split())
         title = title if len(title) <= 100 else title[:99].rstrip() + "…"
         said = clean(str(problem), names)
-        parts += ["**What kalliope says**", _block(said if len(said) <= 1500 else said[:1500] + "…")]
+        parts += ["**What calliopy says**", _block(said if len(said) <= 1500 else said[:1500] + "…")]
         if places := where(problem.error):
             parts += ["**Where**", _block("\n".join(places))]
     if steps := list(steps):

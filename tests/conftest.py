@@ -66,7 +66,7 @@ class PipelineData:
     """Locations of the pipeline test data; ``site(adata_dir)`` gives a Site writing there."""
 
     def __init__(self, raw_data_dir: Path, explog: Path, adata_ref_dir: Path, full: bool):
-        from calliopy.kalliope import Site
+        from calliopy.app import Site
 
         self.raw_data_dir = raw_data_dir
         self.explog = explog
@@ -77,7 +77,7 @@ class PipelineData:
 
     def site(self, adata_dir):
         """A Site with the same raw data and ExpLog that writes adata under ``adata_dir``."""
-        from calliopy.kalliope import Site
+        from calliopy.app import Site
 
         return Site(self.raw_data_dir, adata_dir, self.explog, _exp_log=self.ref.exp_log())
 

@@ -1,4 +1,4 @@
-"""calliopy.kalliope KalliopeSession (kalliope.mlapp Data tab): synthetic tests.
+"""calliopy.app CalliopySession (kalliope.mlapp Data tab): synthetic tests.
 
 The ExpID-level processing functions are replaced by recorders. A read-only check of the
 selection chain on the recorded test site runs through the ``pipeline`` fixture.
@@ -10,19 +10,19 @@ import numpy as np
 import pytest
 from explog_client import FakeClient
 
+import calliopy.app as kpkg
 import calliopy.data as cdata
-import calliopy.kalliope as kpkg
-from calliopy.explog import exp_log_to_sqlite
-from calliopy.io import MatStruct, save_mat
-from calliopy.kalliope import Site
-from calliopy.kalliope._session import (
+from calliopy.app import Site
+from calliopy.app._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
     FIX_REG_METHODS,
-    KalliopeSession,
+    CalliopySession,
     _tform_matrix,
     parse_exp_ids,
 )
+from calliopy.explog import exp_log_to_sqlite
+from calliopy.io import MatStruct, save_mat
 from calliopy.widefield import warp_image
 
 NAN = np.nan
@@ -107,7 +107,7 @@ def select(session, *exp_ids):
 @pytest.fixture
 def session(site):
     clock = lambda: datetime.datetime(2026, 12, 14, 9, 5)
-    s = KalliopeSession(site, clock=clock)
+    s = CalliopySession(site, clock=clock)
     s.startup()
     return s
 
@@ -159,7 +159,7 @@ def test_first_item_selected_when_old_selection_is_gone(session):
 
 
 def test_exact_match_option(site):
-    s = KalliopeSession(site, match="exact")
+    s = CalliopySession(site, match="exact")
     s.startup()
     s.user_changed("usera")
     s.project_changed("PRA")
@@ -230,7 +230,7 @@ def test_mat_explog_fallback(tmp_path, site):
             c[i, 0] = np.zeros((0, 0)) if isinstance(x, str) and x == "" else x
         cells[k] = c
     savemat(tmp_path / "ExpLog.mat", {"ExpLog": cells})
-    s = KalliopeSession(Site(site.raw_data_dir, site.adata_dir, tmp_path / "ExpLog.mat"))
+    s = CalliopySession(Site(site.raw_data_dir, site.adata_dir, tmp_path / "ExpLog.mat"))
     s.startup()
     assert s.users == ["--select--", "usera", "userb", "userc"]
     assert s.user_projects("usera") == ["PRA", "PRB"]
@@ -254,9 +254,9 @@ def test_update_info_newest_first(session):
 
 def test_bad_options(site):
     with pytest.raises(ValueError):
-        KalliopeSession(site, missing="maybe")
+        CalliopySession(site, missing="maybe")
     with pytest.raises(ValueError):
-        KalliopeSession(site, match="fuzzy")
+        CalliopySession(site, match="fuzzy")
 
 
 # ---------------------------------------------------------------- batch ExpIDs
@@ -433,12 +433,12 @@ def test_tform_matrix():
 
 
 def test_fix_reg(session, site):
-    assert KalliopeSession.fix_reg_available("Wid - Manual") == (True, "")
+    assert CalliopySession.fix_reg_available("Wid - Manual") == (True, "")
     for m in FIX_REG_METHODS[:-1]:
-        ok, why = KalliopeSession.fix_reg_available(m)
+        ok, why = CalliopySession.fix_reg_available(m)
         assert not ok and "ExpID-level" in why
     with pytest.raises(ValueError):
-        KalliopeSession.fix_reg_available("Magic")
+        CalliopySession.fix_reg_available("Magic")
     session.user_changed("usera")
     session.project_changed("PRA")
     session.mice_changed("AA_1")
@@ -466,7 +466,7 @@ def test_roi_data_target(session, site):
 
 # ---------------------------------------------------------------- command line
 def test_main_reports_missing_location(monkeypatch, capsys):
-    from calliopy.kalliope.__main__ import main
+    from calliopy.__main__ import main
 
     for n in ("CALLIOPY_RAW_DATA_DIR", "CALLIOPY_ADATA_DIR", "CALLIOPY_EXPLOG"):
         monkeypatch.delenv(n, raising=False)
@@ -478,7 +478,7 @@ def test_main_reports_missing_location(monkeypatch, capsys):
 
 
 def test_main_reports_absent_folder(monkeypatch, capsys, tmp_path):
-    from calliopy.kalliope.__main__ import main
+    from calliopy.__main__ import main
 
     monkeypatch.setenv("CALLIOPY_ADATA_DIR", str(tmp_path))
     monkeypatch.setenv("CALLIOPY_EXPLOG", str(tmp_path / "e.sqlite"))
@@ -491,7 +491,7 @@ def test_main_reports_absent_folder(monkeypatch, capsys, tmp_path):
 def test_selection_chain_on_test_site(pipeline):
     """Read-only: the chain on the recorded site agrees with a direct reading of the ExpLog."""
     site = pipeline.ref
-    s = KalliopeSession(site)
+    s = CalliopySession(site)
     s.startup()
     assert len(s.users) > 1 and s.adata_list.size > 0
     el = site.exp_log()

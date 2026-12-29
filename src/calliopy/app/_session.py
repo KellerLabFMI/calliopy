@@ -1,13 +1,13 @@
-"""State and logic of kalliope's Data tab, without a window toolkit.
+"""State and logic of calliopy's Data tab, without a window toolkit.
 
 Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn``,
 ``UserDropDownValueChanged``, ``updateProjectList``, ``updateMice``, ``updateExpIDs``,
 ``updateStackIDs``, ``updateInfo`` and the callbacks of the Data tab's buttons. A
-:class:`KalliopeSession` holds what the MATLAB app holds in its properties and list boxes,
+:class:`CalliopySession` holds what the MATLAB app holds in its properties and list boxes,
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
-are arguments here; :mod:`calliopy.kalliope._window` asks them in tkinter.
+are arguments here; :mod:`calliopy.app._window` asks them in tkinter.
 
-The Mice tab is in :mod:`calliopy.kalliope._mice`; the Project and Metafile tabs are still
+The Mice tab is in :mod:`calliopy.app._mice`; the Project and Metafile tabs are still
 empty (:data:`TAB_FUNCTIONS`). The management tab and
 the Data-tab buttons that write to the ExpLog database (Set acode, inspect failed, mark for
 deletion, reset wid check, set wid adata check) and the Spines tab are not ported here.
@@ -33,12 +33,12 @@ __all__ = [
     "FIX_REG_AVAILABLE",
     "FIX_REG_METHODS",
     "TAB_FUNCTIONS",
-    "KalliopeSession",
+    "CalliopySession",
     "WidCheckFrames",
     "parse_exp_ids",
 ]
 
-log = logging.getLogger("calliopy.kalliope")
+log = logging.getLogger("calliopy.app")
 
 SELECT_USER = "--select--"
 """First item of the user list (MATLAB ``startupFcn``)."""
@@ -206,8 +206,8 @@ def _load_vars(path: Path, names: Sequence[str]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------- session
-class KalliopeSession:
-    """What kalliope's Data tab shows and does, for one :class:`~calliopy.kalliope.Site`.
+class CalliopySession:
+    """What calliopy's Data tab shows and does, for one :class:`~calliopy.app.Site`.
 
     Port of the Data tab of calliope ``kalliope.mlapp``. Every MATLAB callback is a method;
     lists are kept as Python lists of display texts with a parallel list of colours.
@@ -361,7 +361,7 @@ class KalliopeSession:
             self.site.exp_log()
         self.adata_list = self.site.adata_exp_ids()
         self.user_was_selected = False
-        log.info("kalliope ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
+        log.info("calliopy ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
 
     def tab_available(self, name: str) -> tuple[bool, str]:
         """Whether tab ``name`` (a key of :data:`TAB_FUNCTIONS`) can be used, and if not, why.
@@ -652,10 +652,10 @@ class KalliopeSession:
     def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1) -> list:
         """MATLAB ``RegisterdataButtonPushed`` after the question: register, then re-list adata.
 
-        :func:`calliopy.kalliope.register_exp` with this session's ``missing`` and
+        :func:`calliopy.app.register_exp` with this session's ``missing`` and
         ``stop_on_error``; then the adata list is read again.
         """
-        from .. import kalliope as _k
+        from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
         log.info("Batch registering %d ExpIDs", len(ids))
@@ -667,8 +667,8 @@ class KalliopeSession:
         return self.last_results
 
     def calc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
-        """MATLAB ``CalcactButtonPushed`` after the questions (:func:`calliopy.kalliope.calc_act`)."""
-        from .. import kalliope as _k
+        """MATLAB ``CalcactButtonPushed`` after the questions (:func:`calliopy.app.calc_act`)."""
+        from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch,
@@ -676,7 +676,7 @@ class KalliopeSession:
         return self.last_results
 
     def check_adata(self, exp_ids: Sequence[int]) -> list:
-        """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.kalliope.adata_check`).
+        """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.app.adata_check`).
 
         Differences from MATLAB
         -----------------------
@@ -684,7 +684,7 @@ class KalliopeSession:
         checks write into the adata files and leave the ExpLog unchanged, so the colours
         are those of the ExpLog as read. The adata list is read again.
         """
-        from .. import kalliope as _k
+        from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
         try:

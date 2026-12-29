@@ -16,14 +16,14 @@ NOT_SENT = "Nothing is sent before you press Create on GitHub. You need a GitHub
 
 
 class ReportWindow:
-    """``win`` is the :class:`~calliopy.kalliope.KalliopeWindow` that the report is about."""
+    """``win`` is the :class:`~calliopy.app.CalliopyWindow` that the report is about."""
 
     def __init__(self, win):
         self.win = win
         self.names = win.private_names()
         self.lab = win.session.site.issues
         self.top = tk.Toplevel(win.top)
-        self.top.title("kalliope: report a problem")
+        self.top.title("calliopy: report a problem")
         self.top.transient(win.top)  # stays above it
         self.top.configure(bg=win.palette.bg)
         self.top.geometry("760x620")

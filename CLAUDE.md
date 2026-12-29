@@ -170,6 +170,7 @@ Language:
 
 ## Layout
 
+- The program and its window are called calliopy. "kalliope" is the MATLAB program and is written only where that is meant.
 - One subpackage per kind of work (`calliopy.io`, `calliopy.widefield`, ...). Implementation
   files are private (`_name.py`), grouped by topic, never named after one function. The
   subpackage `__init__.py` re-exports the public names and lists them in `__all__`.
@@ -264,7 +265,7 @@ In order of priority. Rules 1 to 7 above apply to every item.
 5. **Leave lab-infrastructure rows alone.** The `deferred` rows marked "lab infrastructure" do
    not belong in this public repository. Do not port them here and do not describe that
    infrastructure in any file.
-6. **Test the interactive tools by hand.** RoiQuest, kalliope and the viewers have only
+6. **Test the interactive tools by hand.** RoiQuest, the calliopy window and the viewers have only
    synthetic tests. A lab member should use each one on real data before release; turn every
    problem they find into a test.
 7. **Release.** When 1 to 4 are done: drop "Currently under porting" from the README, update

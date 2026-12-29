@@ -1,4 +1,4 @@
-"""calliopy.kalliope widefield shells (register_wid_exp, calc_widefield_act_exp,
+"""calliopy.app widefield shells (register_wid_exp, calc_widefield_act_exp,
 wid_adata_check_exp): synthetic tests on tiny raw files, and tests against adata written by
 MATLAB (``pipeline`` fixture, skipped without the pipeline test data).
 
@@ -23,10 +23,10 @@ import pytest
 from adata_compare import compare, load_any_mat
 from test_widefield_registration import blobs, stack, write_roi, write_wid, write_wii
 
+from calliopy.app import Site
+from calliopy.app import _widefield as kw
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import MatStruct, load_mat, load_wid_data, update_mat
-from calliopy.kalliope import Site
-from calliopy.kalliope import _widefield as kw
 from calliopy.widefield import (
     calc_widefield_act,
     registration_similarity,

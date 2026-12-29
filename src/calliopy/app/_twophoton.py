@@ -3,7 +3,7 @@
 Ports of the ExpID-level parts of calliope ``05_LoadData/register_bin.m`` (as called by
 ``04_Calliope/kalliope_callback_register_exp.m``), ``11_TwoPhoton/calc_act.m`` and
 ``11_TwoPhoton/tpi_adata_check.m``. Each function finds the files of an experiment through a
-:class:`~calliopy.kalliope.Site`, reads them with :mod:`calliopy.io`, calls the array core
+:class:`~calliopy.app.Site`, reads them with :mod:`calliopy.io`, calls the array core
 in :mod:`calliopy.twophoton` and writes the adata file with the matching ``save_*``
 function.
 

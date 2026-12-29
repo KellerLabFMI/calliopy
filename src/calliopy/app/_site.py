@@ -63,7 +63,7 @@ class Account:
     ``sign_in`` returns the name of the person who is signed in. If nobody is, it lets the
     person sign in first (this may take minutes), and raises an exception when that fails.
     ``sign_out`` forgets the person, so that the next ``sign_in`` asks again; without it the
-    kalliope window has no button for signing in as someone else. The window calls both in a
+    calliopy window has no button for signing in as someone else. The window calls both in a
     worker thread.
     """
 
@@ -129,10 +129,10 @@ class Site:
         ``{project: ProjectDefaults}`` (or a mapping with those field names) for projects
         that differ from the defaults.
     account : Account, optional
-        Sign-in of the ExpLog. The kalliope window then opens first, signs in and reads the
+        Sign-in of the ExpLog. The calliopy window then opens first, signs in and reads the
         ExpLog afterwards, and stays usable for a new attempt when that fails.
     saves : object, optional
-        The functions that save, as attributes (:data:`calliopy.kalliope.TAB_FUNCTIONS`
+        The functions that save, as attributes (:data:`calliopy.app.TAB_FUNCTIONS`
         names them). calliopy has none: how and where something is saved is known only to
         the installation. What needs a function that is missing is grayed out.
     menus : mapping, optional

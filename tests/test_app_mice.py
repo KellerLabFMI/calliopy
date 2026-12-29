@@ -1,4 +1,4 @@
-"""calliopy.kalliope Mice tab: list, observations, new mouse, date of death.
+"""calliopy.app Mice tab: list, observations, new mouse, date of death.
 
 Made-up mice in a temporary folder. The functions that save are recorders, as calliopy has none.
 The window tests are skipped without a display.
@@ -15,7 +15,7 @@ openpyxl = pytest.importorskip("openpyxl")
 
 from test_scoresheet_xlsx import OBS, daily_obs, make_sheet
 
-from calliopy.kalliope import (
+from calliopy.app import (
     Mouse,
     SaveReport,
     Site,
@@ -23,8 +23,8 @@ from calliopy.kalliope import (
     record_observations,
     suggest_mouse_name,
 )
-from calliopy.kalliope import _mice as mice_module
-from calliopy.kalliope._mice import NO_OBSERVATION
+from calliopy.app import _mice as mice_module
+from calliopy.app._mice import NO_OBSERVATION
 from calliopy.twophoton import (
     UnsupportedFormulaError,
     body_weight_score,
@@ -218,9 +218,9 @@ def root():
 
 @pytest.fixture
 def tab(root, site):
-    from test_kalliope_window import FakeDialogs
+    from test_app_window import FakeDialogs
 
-    from calliopy.kalliope._window import run
+    from calliopy.app._window import run
 
     wins = []
 
@@ -401,7 +401,7 @@ def test_date_of_death_of_several_mice(tab):
 def test_open_score_sheet(tab, monkeypatch):
     opened = []
     t = tab()
-    monkeypatch.setattr("calliopy.kalliope._mice_tab.open_file", opened.append)
+    monkeypatch.setattr("calliopy.app._mice_tab.open_file", opened.append)
     pick(t, GOOD)
     t.open_button.invoke()
     assert opened == [t.mice[0].sheet]

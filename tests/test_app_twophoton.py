@@ -1,4 +1,4 @@
-"""calliopy.kalliope two-photon shells (register_bin_exp, calc_act_exp, tpi_adata_check_exp).
+"""calliopy.app two-photon shells (register_bin_exp, calc_act_exp, tpi_adata_check_exp).
 
 Synthetic tests build tiny raw files (``.bin``, ``.ini``, ``.lvd``) and an ExpLog under
 ``tmp_path`` and always run. The data-backed tests at the end compare with the adata files
@@ -16,17 +16,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from calliopy.data import correct_line_shift
-from calliopy.explog import exp_log_to_sqlite
-from calliopy.io import MatStruct, load_bin, load_mat, read_ini, update_mat
-from calliopy.kalliope import Site
-from calliopy.kalliope._twophoton import (
+from calliopy.app import Site
+from calliopy.app._twophoton import (
     _checked_frame_count,
     _rotate_layers,
     calc_act_exp,
     register_bin_exp,
     tpi_adata_check_exp,
 )
+from calliopy.data import correct_line_shift
+from calliopy.explog import exp_log_to_sqlite
+from calliopy.io import MatStruct, load_bin, load_mat, read_ini, update_mat
 from calliopy.twophoton import calc_act, register_bin, register_bin_files
 from calliopy.twophoton._registration import _ini_layer_settings
 from calliopy.widefield._frames import shift_data
@@ -102,7 +102,7 @@ class _Logs(logging.Handler):
 @pytest.fixture
 def logs():
     """Messages of the shell module's logger (the logging plugin may be disabled)."""
-    logger = logging.getLogger("calliopy.kalliope._twophoton")
+    logger = logging.getLogger("calliopy.app._twophoton")
     handler, level = _Logs(), logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)

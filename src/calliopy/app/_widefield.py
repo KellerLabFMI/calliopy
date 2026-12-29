@@ -4,7 +4,7 @@ Ports of the parts of ``12_Widefield/register_wid.m``, ``12_Widefield/calc_widef
 and ``12_Widefield/wid_adata_check.m`` that look an experiment up in the ExpLog, find its raw
 files and its adata file, choose what to do, and save. The computations are the array/file
 functions of :mod:`calliopy.widefield`; these functions only connect them to a
-:class:`~calliopy.kalliope.Site`.
+:class:`~calliopy.app.Site`.
 
 Partial raw data
 ----------------

@@ -3,8 +3,9 @@
 import numpy as np
 import pytest
 from explog_client import FakeClient
-from test_kalliope_session import _exp_log
+from test_app_session import _exp_log
 
+from calliopy.app import Site
 from calliopy.explog import (
     clear_exp_log_cache,
     connect_exp_log_sqlite,
@@ -21,7 +22,6 @@ from calliopy.explog import (
     read_info_from_exp_log,
 )
 from calliopy.explog._client import client_table
-from calliopy.kalliope import Site
 from calliopy.roiquest import RoiQuestSession
 
 

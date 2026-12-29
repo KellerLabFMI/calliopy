@@ -1,9 +1,9 @@
-"""Logic of kalliope's Mice tab, without a window toolkit.
+"""Logic of calliopy's Mice tab, without a window toolkit.
 
 Port of the mouse part of calliope ``kalliope.mlapp`` (r2003): ``updateMouseList``,
 ``updateNewMouseDefaults``, ``MiceListBoxClicked`` and ``RecordobservationButtonPushed``. The
 score sheets are read and written with :mod:`calliopy.twophoton`; new mice and dates of death
-are saved by the functions of ``Site.saves`` (:class:`~calliopy.kalliope.SaveReport`).
+are saved by the functions of ``Site.saves`` (:class:`~calliopy.app.SaveReport`).
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from ..twophoton._scoresheet_xlsx import _date_format, _last_data_index, _parse_
 
 __all__ = ["Mouse", "RecordResult", "list_mice", "record_observations", "suggest_mouse_name"]
 
-log = logging.getLogger("calliopy.kalliope")
+log = logging.getLogger("calliopy.app")
 
 NO_OBSERVATION = {"Selfmutliation": 0, "Lackofgrooming": 0, "Hunchedposture": 1, "Orbitaltightening": 1,
                   "Notresponsivetotouch": 0, "Swelling": 0, "Minorbleeding": 0, "Infectionofmajorbleeding": 0}

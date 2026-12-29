@@ -1,4 +1,4 @@
-"""The report of a problem in kalliope: nothing private in it, and the window that shows it."""
+"""The report of a problem in calliopy: nothing private in it, and the window that shows it."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import urllib.parse
 
 import pytest
 
-from calliopy.kalliope import _report as report
+from calliopy.app import _report as report
 
 NAMES = {"doe", "Alpha", "123456", "zk-99-1"}
 
@@ -68,12 +68,12 @@ def test_long_errors_fit_into_a_link():
 
 # ------------------------------------------------------------------ the window
 tk = pytest.importorskip("tkinter")
-from test_kalliope_session import site  # noqa: F401  (fixture)
-from test_kalliope_window import FakeDialogs, root  # noqa: F401  (fixture)
+from test_app_session import site  # noqa: F401  (fixture)
+from test_app_window import FakeDialogs, root  # noqa: F401  (fixture)
 
-from calliopy.kalliope import _report_window
-from calliopy.kalliope._dispatch import ExpResult
-from calliopy.kalliope._window import run
+from calliopy.app import _report_window
+from calliopy.app._dispatch import ExpResult
+from calliopy.app._window import run
 
 
 @pytest.fixture
