@@ -1,4 +1,4 @@
-"""calliopy.kalliope window (kalliope.mlapp Data tab) in tkinter.
+"""calliopy.app window (kalliope.mlapp Data tab) in tkinter.
 
 Skipped when tkinter or a Tcl/Tk display is not available. Windows are created under a hidden
 root, never with a running main loop, and closed at teardown; dialogs are replaced by a fake
@@ -18,14 +18,15 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
-from test_kalliope_session import site  # noqa: F401  (fixture)
+from test_app_session import site  # noqa: F401  (fixture)
+from unprotected import raw_data_open
 
+import calliopy.app as kpkg
 import calliopy.data as cdata
-import calliopy.kalliope as kpkg
+from calliopy.app._dispatch import ExpResult
+from calliopy.app._session import COLOURS
+from calliopy.app._window import _LAMP, run
 from calliopy.io import MatStruct
-from calliopy.kalliope._dispatch import ExpResult
-from calliopy.kalliope._session import COLOURS
-from calliopy.kalliope._window import _LAMP, run
 
 
 @pytest.fixture(scope="module")
@@ -70,7 +71,7 @@ class Recorder:
     def __call__(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         if self.log_line:
-            logging.getLogger("calliopy.kalliope._dispatch").info(self.log_line)
+            logging.getLogger("calliopy.app._dispatch").info(self.log_line)
         if self.gate is not None:
             assert self.gate.wait(30)
         if self.error is not None:
@@ -218,7 +219,8 @@ def test_error_is_shown(open_window, monkeypatch):
 
 def test_channel_question(open_window, monkeypatch, site):  # noqa: F811
     site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
-    (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
+    with raw_data_open():
+        (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
     win = open_window(q={"Batch registration": "Manually select", "Channel": "2"},
@@ -346,14 +348,14 @@ def test_run_from_environment(root, site, monkeypatch):  # noqa: F811
 
 
 def test_module_help():
-    r = subprocess.run([sys.executable, "-m", "calliopy.kalliope", "--help"], capture_output=True,
+    r = subprocess.run([sys.executable, "-m", "calliopy", "--help"], capture_output=True,
                        text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert r.returncode == 0 and "--explog" in r.stdout and "CALLIOPY_EXPLOG" in r.stdout
 
 
 # ---------------------------------------------------------------- themes
 def test_theme_switch_recolours_lists(open_window):
-    from calliopy.kalliope import _theme
+    from calliopy.app import _theme
 
     win = open_window()
     choose(win)
@@ -375,7 +377,7 @@ def test_theme_switch_recolours_lists(open_window):
 
 
 def test_scrollbars_only_when_needed(root):
-    from calliopy.kalliope._theme import AutoScrollbar
+    from calliopy.app._theme import AutoScrollbar
 
     frame = tk.Frame(root)
     sb = AutoScrollbar(frame, orient="vertical")
@@ -464,7 +466,7 @@ def test_sign_in_as_someone_else(open_window, site):  # noqa: F811
 
 def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypatch):  # noqa: F811
     signed(site, "ann@lab")
-    monkeypatch.setattr("calliopy.kalliope._session.KalliopeSession.startup",
+    monkeypatch.setattr("calliopy.app._session.CalliopySession.startup",
                         Recorder(error=RuntimeError("HTTP 500")))
     win = open_window()
     assert win.explog_problem == "ExpLog cannot be used: HTTP 500" and win.signed_in_as == ""
@@ -502,3 +504,19 @@ def test_notify_from_another_thread(open_window):
     win.notify("new", "")
     win.drain()
     assert notices(win) == []
+
+
+def test_testing_version(open_window, site):  # noqa: F811
+    site.testing = True
+    site.__post_init__()
+    path = site.adata_path(30)
+    before = path.read_bytes()
+    win = open_window(q={"Batch registration": "Manually select"}, s={"Batch registration": "30"})
+    win.drain()
+    assert "Testing version" in win._notices["testing"].winfo_children()[0].cget("text")
+    choose(win, exp=30)
+    win.on_register()
+    win.on_calc_act()
+    errors = win.dialogs.kinds("errordlg")
+    assert len(errors) == 2 and all("does not change those" in e[2] for e in errors)
+    assert path.read_bytes() == before

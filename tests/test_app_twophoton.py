@@ -1,4 +1,4 @@
-"""calliopy.kalliope two-photon shells (register_bin_exp, calc_act_exp, tpi_adata_check_exp).
+"""calliopy.app two-photon shells (register_bin_exp, calc_act_exp, tpi_adata_check_exp).
 
 Synthetic tests build tiny raw files (``.bin``, ``.ini``, ``.lvd``) and an ExpLog under
 ``tmp_path`` and always run. The data-backed tests at the end compare with the adata files
@@ -15,18 +15,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from unprotected import raw_data_open
 
-from calliopy.data import correct_line_shift
-from calliopy.explog import exp_log_to_sqlite
-from calliopy.io import MatStruct, load_bin, load_mat, read_ini, update_mat
-from calliopy.kalliope import Site
-from calliopy.kalliope._twophoton import (
+from calliopy.app import Site
+from calliopy.app._twophoton import (
     _checked_frame_count,
     _rotate_layers,
     calc_act_exp,
     register_bin_exp,
     tpi_adata_check_exp,
 )
+from calliopy.data import correct_line_shift
+from calliopy.explog import exp_log_to_sqlite
+from calliopy.io import MatStruct, load_bin, load_mat, read_ini, update_mat
 from calliopy.twophoton import calc_act, register_bin, register_bin_files
 from calliopy.twophoton._registration import _ini_layer_settings
 from calliopy.widefield._frames import shift_data
@@ -102,7 +103,7 @@ class _Logs(logging.Handler):
 @pytest.fixture
 def logs():
     """Messages of the shell module's logger (the logging plugin may be disabled)."""
-    logger = logging.getLogger("calliopy.kalliope._twophoton")
+    logger = logging.getLogger("calliopy.app._twophoton")
     handler, level = _Logs(), logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
@@ -256,7 +257,8 @@ def test_register_bin_exp_existing_file_is_skipped(site, logs):
 
 
 def test_register_bin_exp_missing_stack(site):
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError, match="S1-T11"):
         register_bin_exp(site, 10)
     assert not site.adata_path(10).exists()
@@ -333,7 +335,8 @@ def test_calc_act_exp_override_drops_stale_fissa_and_np_only_path(site, logs):
 def test_calc_act_exp_missing_stack(site):
     path = register_bin_exp(site, 10)
     update_mat(path, {"ROIs": _rois()})
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError, match="S1-T11"):
         calc_act_exp(site, 10)
     calc_act_exp(site, 10, missing="skip")
@@ -378,7 +381,8 @@ def test_tpi_adata_check_exp_partial_and_status(site, logs):
     path = register_bin_exp(site, 10)
     update_mat(path, {"ROIs": _rois()})
     calc_act_exp(site, 10)  # activity over both stacks
-    Path(_raw(site, 11)[0]).unlink()
+    with raw_data_open():
+        Path(_raw(site, 11)[0]).unlink()
     with pytest.raises(FileNotFoundError):
         tpi_adata_check_exp(site, 10)
     tpi_adata_check_exp(site, 10, missing="skip")  # stored activity compared on stack 10's frames

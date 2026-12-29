@@ -2,7 +2,7 @@
 
 Stand-in for the part of MATLAB ``VideoReader`` that calliope ``10_Behavior/preprocess_owl.m``
 uses. Private: the public entry points are :func:`calliopy.behavior.preprocess_owl` (which
-takes any frame source) and :func:`calliopy.kalliope.preprocess_owl_exp`.
+takes any frame source) and :func:`calliopy.app.preprocess_owl_exp`.
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
-"""The kalliope window in tkinter: the Data and Mice tabs, and the empty tabs of the next steps.
+"""The calliopy window in tkinter: the Data and Mice tabs, and the empty tabs of the next steps.
 
 Port of the window of calliope ``kalliope.mlapp`` (the Mice tab is in ``_mice_tab.py``), for its Data tab: user drop-down with the
 Alumni check box and the Ready lamp, project and mouse drop-downs, ExpIDs, StackIDs and
 Files lists, the data buttons and the info area. All state and logic live in
-:class:`~calliopy.kalliope._session.KalliopeSession`; this module turns widget events into
+:class:`~calliopy.app._session.CalliopySession`; this module turns widget events into
 session calls, asks MATLAB's questions with dialogs and redraws the lists.
 
 Long steps (Load, Register data, Calc act, check adata, Reload adata, List failed, the data
@@ -11,37 +11,43 @@ part of Check reg) run in a worker thread: the Ready lamp is red while it runs, 
 buttons are disabled, log lines appear in the info area, and an error is shown in a dialog
 and in the info area.
 
-When the site has an :class:`~calliopy.kalliope.Account`, the window opens first and signs in
+When the site has an :class:`~calliopy.app.Account`, the window opens first and signs in
 and reads the ExpLog in a worker thread. If that fails, everything that needs the ExpLog is
 grayed out and a line under the header says why, with a button to try again.
 """
 
 from __future__ import annotations
 
+import datetime
 import logging
 import queue
+import re
 import threading
 import tkinter as tk
+from collections import deque
 from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
+from ..protect import ProtectedError, check_write, save_records
+from . import _report as report
 from . import _theme as theme
 from ._mice_tab import MiceTab
+from ._report_window import ReportWindow
 from ._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
     FIX_REG_METHODS,
     TAB_FUNCTIONS,
-    KalliopeSession,
+    CalliopySession,
 )
 from ._site import Site
 
-__all__ = ["KalliopeWindow", "run"]
+__all__ = ["CalliopyWindow", "run"]
 
-log = logging.getLogger("calliopy.kalliope")
+log = logging.getLogger("calliopy.app")
 
-TITLE = "Kalliope v1.00 (calliopy)"
+TITLE = "calliopy"
 _LAMP = {"ready": "#22c55e", "busy": "#ef4444"}
 
 _MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
@@ -117,13 +123,13 @@ class _TabTooltip(_Tooltip):
         self.top.wm_geometry(f"+{self.widget.winfo_pointerx() + 12}+{self.widget.winfo_pointery() + 16}")
 
 
-class KalliopeWindow:
-    """The Data tab of kalliope around a :class:`KalliopeSession`.
+class CalliopyWindow:
+    """The Data tab of calliopy around a :class:`CalliopySession`.
 
     Parameters
     ----------
-    session : KalliopeSession
-        Started session (:meth:`KalliopeSession.startup` already called), or one that
+    session : CalliopySession
+        Started session (:meth:`CalliopySession.startup` already called), or one that
         :meth:`sign_in` starts when its site has an account.
     master : tk.Misc
         Parent widget; the window is a ``Toplevel`` of it.
@@ -142,9 +148,11 @@ class KalliopeWindow:
     busy : bool
         A long step is running.
     signed_in_as : str
-        Person who is signed in (empty without :class:`~calliopy.kalliope.Account`).
+        Person who is signed in (empty without :class:`~calliopy.app.Account`).
     explog_problem : str
         Why the ExpLog cannot be used (empty: it can).
+    last_problem : Problem or None
+        The last error that was shown, for "Report a problem".
     figures : list
         Figures and viewers opened by Check reg (kept so they are not garbage collected).
     """
@@ -152,7 +160,7 @@ class KalliopeWindow:
     ACTION_BUTTONS = ("load", "register", "check_reg", "fix_reg", "calc_act", "roi_data",
                       "check_adata", "reload_adata", "list_failed")
 
-    def __init__(self, session: KalliopeSession, *, master: tk.Misc, dialogs=None,
+    def __init__(self, session: CalliopySession, *, master: tk.Misc, dialogs=None,
                  threaded: bool = True, theme_name: str = theme.DEFAULT):
         if dialogs is None:
             from ..roiquest._tk_dialogs import TkDialogs
@@ -165,6 +173,9 @@ class KalliopeWindow:
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, ttk.Frame] = {}
+        self.last_problem: report.Problem | None = None
+        self.steps: deque[str] = deque(maxlen=15)
+        self.report_window: ReportWindow | None = None
         self.figures: list = []
         self.roiquest = None
         self._own_root = False
@@ -190,6 +201,9 @@ class KalliopeWindow:
         self.top.geometry(f"1080x{min(860, max(720, self.top.winfo_screenheight() - 120))}")
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
+        if session.site.testing:
+            self.notify("testing", "Testing version: raw data cannot be changed, and existing files in the adata folder "
+                        "neither. Only files that calliopy has made itself can be changed.")
         self.refresh()
         self._poll()
 
@@ -238,7 +252,7 @@ class KalliopeWindow:
 
     # ------------------------------------------------------------------ themes
     def set_theme(self, name: str) -> None:
-        """Switch to theme ``name`` (a key of :data:`calliopy.kalliope._theme.THEMES`).
+        """Switch to theme ``name`` (a key of :data:`calliopy.app._theme.THEMES`).
 
         Raises
         ------
@@ -305,9 +319,9 @@ class KalliopeWindow:
         self.theme_box = self._combo(bar, self.theme_var, 18, values=[p.label for p in theme.THEMES.values()])
         self.theme_box.grid(row=0, column=5, padx=(8, 12))
         self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.on_theme())
-        ttk.Label(bar, text="Kalliope", style="K.Header.TLabel").grid(row=0, column=6, sticky="e")
-        ttk.Label(bar, text="v1.00", style="K.HeaderMuted.TLabel").grid(
-            row=0, column=7, sticky="sw", padx=(6, 0), pady=(0, 2))
+        self.report_button = ttk.Button(bar, text="Report a problem", command=self.on_report, style="K.TButton")
+        self.report_button.grid(row=0, column=6, padx=(0, 12))
+        ttk.Label(bar, text="calliopy", style="K.Header.TLabel").grid(row=0, column=7, sticky="e")
 
         # messages that stay until they are dealt with (see notify)
         self.notices = ttk.Frame(top, style="K.TFrame")
@@ -568,7 +582,7 @@ class KalliopeWindow:
         self.sign_in_button.configure(state="normal" if can else "disabled")
 
     def sign_in(self, *, as_someone_else: bool = False) -> None:
-        """Sign in with the site's :class:`~calliopy.kalliope.Account` and read the ExpLog lists."""
+        """Sign in with the site's :class:`~calliopy.app.Account` and read the ExpLog lists."""
         account = self.session.site.account
 
         def work():
@@ -586,6 +600,7 @@ class KalliopeWindow:
 
         def failed(err):
             self.explog_problem = f"ExpLog cannot be used: {err}"
+            self.last_problem = report.Problem("Signing in", err)
             self.status_var.set("")
             log.error(self.explog_problem)
             self.notify("explog", self.explog_problem, "Try again", self.sign_in)
@@ -597,6 +612,22 @@ class KalliopeWindow:
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
         self.sign_in(as_someone_else=bool(self.signed_in_as))
+
+    # ------------------------------------------------------------------ report a problem
+    def private_names(self) -> set[str]:
+        """People, projects, mice and servers that a public report must not contain."""
+        s = self.session
+        found = {self.signed_in_as, self.signed_in_as.partition("@")[0], *report.names_here()}
+        found.update((*s.users, *s.projects, *s.mice, *(str(e) for e in s.exp_ids), *s.site.menus.get("licence", ())))
+        for folder in (s.site.raw_data_dir, s.site.adata_dir):
+            found.update(re.split(r"[\\/]+", folder.drive))  # server and share; paths go as a whole
+        return {n for n in found if n}
+
+    def on_report(self) -> None:
+        """Button "Report a problem"; the text is about the last error, if there was one."""
+        if self.report_window is None:
+            self.report_window = ReportWindow(self)
+        self.report_window.top.lift()
 
     # ------------------------------------------------------------------ jobs
     def _poll(self) -> None:
@@ -637,17 +668,19 @@ class KalliopeWindow:
 
     def _finish(self) -> None:
         self.busy = False
+        save_records()
         self.set_ready(True)
         self._update_buttons()
 
     def _error(self, label: str, err: BaseException) -> None:
-        msg = f"{label} failed: {type(err).__name__}: {err}"
+        self.last_problem = report.Problem(label, err)
+        msg = str(self.last_problem)
         log.error(msg)
         self.session.update_info(msg)
         self._show_info()
-        self.dialogs.errordlg("kalliope", msg)
+        self.dialogs.errordlg("calliopy", msg)
 
-    def _guard(self, fn: Callable[[], Any], label: str = "kalliope") -> Any:
+    def _guard(self, fn: Callable[[], Any], label: str = "calliopy") -> Any:
         """Run a quick step in the Tk thread, showing an error instead of raising."""
         try:
             return fn()
@@ -667,8 +700,9 @@ class KalliopeWindow:
             Another step is still running.
         """
         if self.busy:
-            raise RuntimeError("kalliope is busy")
+            raise RuntimeError("calliopy is busy")
         self.busy = True
+        self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {label}")
         self.set_ready(False)
         self._update_buttons()
         self.status_var.set(f"{label} ...")
@@ -682,7 +716,7 @@ class KalliopeWindow:
                 self._queue.put(("done", (on_done, result)))
 
         if self.threaded:
-            threading.Thread(target=work, name=f"kalliope-{label}", daemon=True).start()
+            threading.Thread(target=work, name=f"calliopy-{label}", daemon=True).start()
         else:
             work()
             self.drain()
@@ -791,6 +825,7 @@ class KalliopeWindow:
         failed = [r for r in results or [] if getattr(r, "error", None) is not None]
         for r in failed:
             self.session.update_info(f"exp {r.exp_id} failed: {r.error}")
+            self.last_problem = report.Problem(self.steps[-1].partition("  ")[2] if self.steps else "Batch", r.error)
         self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
         self.refresh()
         self.status_var.set("")
@@ -899,6 +934,8 @@ class KalliopeWindow:
         if res is None:
             return
         _exp_id, path, origin = res
+        if self._guard(lambda: check_write(path) or True, "Fix reg") is None:
+            return
         log.info("Now re-registering failed expIDs manually")
         from ..viewers import run_register_widefield_exp_manual
 
@@ -915,6 +952,10 @@ class KalliopeWindow:
         if res is None:
             return
         _exp_id, path, orig = res
+        try:
+            check_write(path)
+        except ProtectedError as err:
+            self.dialogs.msgbox("ROI data", f"You can look at the ROIs, but not save them: {err}", "warn")
         self.set_ready(False)
         try:
             if self.roiquest is not None and self.roiquest.exists():
@@ -967,8 +1008,8 @@ class KalliopeWindow:
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
         missing: str = "error", block: bool = True, master: tk.Misc | None = None,
-        dialogs=None, threaded: bool = True, theme_name: str = "normal") -> KalliopeWindow:
-    """Open the kalliope window (Data tab), MATLAB ``kalliope``.
+        dialogs=None, threaded: bool = True, theme_name: str = "normal") -> CalliopyWindow:
+    """Open the calliopy window (Data tab), MATLAB ``kalliope``.
 
     Parameters
     ----------
@@ -992,7 +1033,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
 
     Returns
     -------
-    KalliopeWindow
+    CalliopyWindow
 
     Raises
     ------
@@ -1006,7 +1047,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     """
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
-    session = KalliopeSession(site, missing=missing)
+    session = CalliopySession(site, missing=missing)
     if site.account is None:
         session.startup()
     own_root = master is None
@@ -1015,7 +1056,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     root = tk.Tk() if own_root else master
     if own_root:
         root.withdraw()
-    win = KalliopeWindow(session, master=root, dialogs=dialogs, threaded=threaded, theme_name=theme_name)
+    win = CalliopyWindow(session, master=root, dialogs=dialogs, threaded=threaded, theme_name=theme_name)
     win._own_root = own_root
     if site.account is not None:
         win.sign_in()

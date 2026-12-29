@@ -1,4 +1,4 @@
-"""calliopy.kalliope Mice tab: list, observations, new mouse, date of death.
+"""calliopy.app Mice tab: list, observations, new mouse, date of death.
 
 Made-up mice in a temporary folder. The functions that save are recorders, as calliopy has none.
 The window tests are skipped without a display.
@@ -15,7 +15,7 @@ openpyxl = pytest.importorskip("openpyxl")
 
 from test_scoresheet_xlsx import OBS, daily_obs, make_sheet
 
-from calliopy.kalliope import (
+from calliopy.app import (
     Mouse,
     SaveReport,
     Site,
@@ -23,8 +23,8 @@ from calliopy.kalliope import (
     record_observations,
     suggest_mouse_name,
 )
-from calliopy.kalliope import _mice as mice_module
-from calliopy.kalliope._mice import NO_OBSERVATION
+from calliopy.app import _mice as mice_module
+from calliopy.app._mice import NO_OBSERVATION
 from calliopy.twophoton import (
     UnsupportedFormulaError,
     body_weight_score,
@@ -101,6 +101,8 @@ def cells(mouse, column):
     ({"Lackofgrooming": 1}, 20, 0.5, "Give painkillers"),
     ({"Hunchedposture": 3, "Minorbleeding": 1}, 18.5, 3, "Give painkillers and Give wet food and Care for wound"),
     ({"Selfmutliation": 1}, 20, 3, "Termination criteria reached - euthanize mouse"),
+    ({}, 18.01, 1, "Give wet food"),
+    ({}, 18, 2, "Give wet food"),  # exactly 10 % lost
     ({}, 16.01, 2, "Give wet food"),
     ({}, 16, 3, "Termination criteria reached - euthanize mouse"),  # exactly 20 % lost
     ({}, 15.9, 3, "Termination criteria reached - euthanize mouse"),
@@ -218,9 +220,9 @@ def root():
 
 @pytest.fixture
 def tab(root, site):
-    from test_kalliope_window import FakeDialogs
+    from test_app_window import FakeDialogs
 
-    from calliopy.kalliope._window import run
+    from calliopy.app._window import run
 
     wins = []
 
@@ -401,7 +403,7 @@ def test_date_of_death_of_several_mice(tab):
 def test_open_score_sheet(tab, monkeypatch):
     opened = []
     t = tab()
-    monkeypatch.setattr("calliopy.kalliope._mice_tab.open_file", opened.append)
+    monkeypatch.setattr("calliopy.app._mice_tab.open_file", opened.append)
     pick(t, GOOD)
     t.open_button.invoke()
     assert opened == [t.mice[0].sheet]
@@ -421,8 +423,32 @@ def test_explog_that_fails_is_not_asked_again_by_itself(tab, site, monkeypatch):
     assert len(t.win.dialogs.kinds("errordlg")) == 1
 
 
-def test_exactly_20_percent_lost_scores_3_for_every_weight():
+def test_losses_of_exactly_10_and_20_percent_for_every_weight():
     for tenths in range(100, 401):  # 10.0 to 40.0 g
         initial = tenths / 10
         assert body_weight_score(round(0.8 * initial, 2), initial, math.nan) == 3
         assert body_weight_score(round(0.8 * initial, 2) + 0.01, initial, math.nan) == 2
+        assert body_weight_score(round(0.9 * initial, 2), initial, math.nan) == 2
+        assert body_weight_score(round(0.9 * initial, 2) + 0.01, initial, math.nan) == 1
+
+
+def test_testing_version_keeps_existing_score_sheets(tab, site, monkeypatch):
+    from calliopy.protect import protect_existing
+
+    protect_existing(site.adata_dir)
+    t = tab()
+    pick(t, GOOD)
+    before = t.mice[0].sheet.read_bytes()
+    t.weight_vars[GOOD].set("19.6")
+    t.on_record()
+    assert "testing version" in t.win.dialogs.kinds("errordlg")[0][2] and t.mice[0].sheet.read_bytes() == before
+    opened = []  # the other program gets a copy: it could save its changes
+    monkeypatch.setattr(mice_module.subprocess, "Popen", lambda args, **_: opened.append(args[-1]))
+    monkeypatch.setattr(mice_module.os, "startfile", opened.append, raising=False)
+    mice_module.open_file(t.mice[0].sheet)
+    assert opened and mice_module.Path(opened[0]).read_bytes() == before and str(opened[0]) != str(t.mice[0].sheet)
+
+    new = score_sheet_path(site.adata_dir / "annasmit", name(3, 7))  # a mouse that was made with calliopy
+    new.parent.mkdir()
+    make_sheet(new, start=f"{TODAY - datetime.timedelta(days=3):%d.%m.%Y}", obs=[], mouse=name(3, 7))
+    write_score_sheet_cells(new, {"B1": "x"})

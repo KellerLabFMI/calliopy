@@ -1,12 +1,12 @@
-"""calliopy.kalliope.Site and the batch dispatchers: synthetic tests."""
+"""calliopy.app.Site and the batch dispatchers: synthetic tests."""
 
 import numpy as np
 import pytest
 
-import calliopy.kalliope._dispatch as dispatch
+import calliopy.app._dispatch as dispatch
+from calliopy.app import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, ProjectDefaults, Site
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import save_mat
-from calliopy.kalliope import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, ProjectDefaults, Site
 
 
 def _obj(values):
@@ -150,10 +150,10 @@ def calls(monkeypatch, site):
         ("_widefield", ["register_wid", "calc_widefield_act", "wid_adata_check"]),
         ("_behavior", ["preprocess_owl"]),
     ):
-        fake = types.ModuleType(f"calliopy.kalliope.{module}")
+        fake = types.ModuleType(f"calliopy.app.{module}")
         for n in names:
             setattr(fake, f"{n}_exp", recorder(n))
-        monkeypatch.setitem(sys.modules, f"calliopy.kalliope.{module}", fake)
+        monkeypatch.setitem(sys.modules, f"calliopy.app.{module}", fake)
     return seen
 
 
@@ -175,3 +175,11 @@ def test_calc_act_and_adata_check_dispatch(site, calls):
     assert calls[0] == ("calc_act", 10, {"calc_on_ch": 1, "missing": "error"})
     res = dispatch.adata_check(site, [10, 20, 30])
     assert [r.steps for r in res] == [("tpi_adata_check",), ("wid_adata_check",), ()]
+
+
+def test_former_name_of_the_module():
+    import calliopy.app
+    import calliopy.kalliope
+    from calliopy.kalliope import SaveReport, Site, run
+
+    assert (SaveReport, Site, run) == (calliopy.app.SaveReport, calliopy.app.Site, calliopy.app.run)

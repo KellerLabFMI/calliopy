@@ -1,4 +1,4 @@
-"""Tests of calliopy.kalliope.preprocess_owl_exp and the private AVI reader.
+"""Tests of calliopy.app.preprocess_owl_exp and the private AVI reader.
 
 Synthetic tests always run. Data-backed tests compare with the adata files MATLAB wrote
 (``pipeline`` fixture); by default they use the first frames of each recording, with
@@ -15,10 +15,10 @@ import numpy as np
 import pytest
 import scipy.io
 
+from calliopy.app._behavior import owl_video_path, preprocess_owl_exp
 from calliopy.behavior import preprocess_owl, rgb2gray_uint8
 from calliopy.behavior._avi import AviFrames
 from calliopy.behavior._owl import _largest_blob_centroid
-from calliopy.kalliope._behavior import owl_video_path, preprocess_owl_exp
 
 OWL_EXPS = (268936, 269055, 269168, 270884, 270963)
 N_QUICK = 300  # frames tracked by the quick data-backed tests

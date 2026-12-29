@@ -30,6 +30,7 @@ from ..explog import (
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
+from ..protect import protect_existing, protect_raw_data
 
 __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
 
@@ -63,7 +64,7 @@ class Account:
     ``sign_in`` returns the name of the person who is signed in. If nobody is, it lets the
     person sign in first (this may take minutes), and raises an exception when that fails.
     ``sign_out`` forgets the person, so that the next ``sign_in`` asks again; without it the
-    kalliope window has no button for signing in as someone else. The window calls both in a
+    calliopy window has no button for signing in as someone else. The window calls both in a
     worker thread.
     """
 
@@ -129,18 +130,28 @@ class Site:
         ``{project: ProjectDefaults}`` (or a mapping with those field names) for projects
         that differ from the defaults.
     account : Account, optional
-        Sign-in of the ExpLog. The kalliope window then opens first, signs in and reads the
+        Sign-in of the ExpLog. The calliopy window then opens first, signs in and reads the
         ExpLog afterwards, and stays usable for a new attempt when that fails.
     saves : object, optional
-        The functions that save, as attributes (:data:`calliopy.kalliope.TAB_FUNCTIONS`
+        The functions that save, as attributes (:data:`calliopy.app.TAB_FUNCTIONS`
         names them). calliopy has none: how and where something is saved is known only to
         the installation. What needs a function that is missing is grayed out.
     menus : mapping, optional
         ``{name: values}`` offered by the drop-down lists of the forms: ``genotype``,
         ``origin`` and ``licence`` for a new mouse.
+    issues : str, optional
+        Address of the list of issues of the installation's own part, for "Report a problem"
+        (``https://github.com/<owner>/<repository>/issues``). Without it all reports go to calliopy.
+    testing : bool, optional
+        For trying calliopy out on real data: files in ``adata_dir`` that calliopy has not made
+        itself cannot be changed or deleted (:func:`calliopy.protect.protect_existing`), whatever
+        is started from this Python process.
 
     Notes
     -----
+    Nothing in ``raw_data_dir`` can be written from the moment a Site exists
+    (:func:`calliopy.protect.protect_raw_data`).
+
     The ExpLog table is read once, on first use, and kept (MATLAB keeps it in the base
     workspace); :meth:`exp_log` with ``refresh=True`` reads it again. With an ExpLogClient,
     only the rows of the sites and projects that are looked at are fetched (and kept).
@@ -154,6 +165,8 @@ class Site:
     account: Account | None = None
     saves: Any = None
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    issues: str = ""
+    testing: bool = False
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
@@ -162,6 +175,9 @@ class Site:
         self.adata_dir = Path(self.adata_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
+        protect_raw_data(self.raw_data_dir)
+        if self.testing:
+            protect_existing(self.adata_dir)
 
     # ------------------------------------------------------------------ construction
     @classmethod

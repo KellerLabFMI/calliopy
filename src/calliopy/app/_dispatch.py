@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+from ..protect import check_write, save_records
 from ._site import Site
 
 __all__ = ["ExpResult", "adata_check", "calc_act", "register_exp"]
@@ -84,6 +85,7 @@ def register_exp(
         path = None
         error = None
         try:
+            check_write(site.adata_path(exp_id))  # before the long calculation
             ftypes = site.file_types(exp_id)
             if "525.bin" in ftypes or "610.bin" in ftypes:
                 path = register_bin_exp(site, exp_id, reg_on_ch=reg_on_ch, missing=missing)
@@ -99,6 +101,7 @@ def register_exp(
                 raise
             log.error("exp %d failed: %s", exp_id, err)
             error = err
+        save_records()
         out.append(ExpResult(exp_id, tuple(steps), path, error))
     return out
 
@@ -138,6 +141,7 @@ def calc_act(
         path = None
         error = None
         try:
+            check_write(site.adata_path(exp_id))  # before the long calculation
             info = site.exp_info(exp_id)
             if any(k in info for k in _WID_FIELDS):
                 path = calc_widefield_act_exp(site, exp_id, missing=missing)
@@ -150,6 +154,7 @@ def calc_act(
                 raise
             log.error("exp %d failed: %s", exp_id, err)
             error = err
+        save_records()
         out.append(ExpResult(exp_id, tuple(steps), path, error))
     return out
 
@@ -179,6 +184,7 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True) -> list[ExpR
         path = None
         error = None
         try:
+            check_write(site.adata_path(exp_id))  # before the long calculation
             ftypes = site.file_types(exp_id)
             if any(".wid" in f for f in ftypes):
                 path = wid_adata_check_exp(site, exp_id)
@@ -191,5 +197,6 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True) -> list[ExpR
                 raise
             log.error("exp %d failed: %s", exp_id, err)
             error = err
+        save_records()
         out.append(ExpResult(exp_id, tuple(steps), path, error))
     return out

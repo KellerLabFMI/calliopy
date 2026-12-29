@@ -1,0 +1,15 @@
+name: test-windows
+on:
+  pull_request:
+    paths: ["src/**", "tests/**", "pyproject.toml", "uv.lock", ".github/workflows/test-windows.yml"]
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 } # the version comes from the tags
+      - run: pip install uv
+      - run: uv sync --locked --all-extras
+      - run: uv run --locked --all-extras pytest -q

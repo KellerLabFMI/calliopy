@@ -115,7 +115,7 @@ class RoiQuestSession:
     exp_log
         ExpLog table (any form :func:`calliopy.explog.as_exp_log` accepts), or a function
         that takes an ExpID and returns a table with every row of its site
-        (:meth:`calliopy.kalliope.Site.exp_log_of`). Needed for chronic series (ExpIDs
+        (:meth:`calliopy.app.Site.exp_log_of`). Needed for chronic series (ExpIDs
         recorded at the same site) and for :meth:`from_expid`.
     adata_dir
         Root of the adata folders (``<adata_dir>/<pi>/<animal>/<file>``), MATLAB

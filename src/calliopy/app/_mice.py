@@ -1,9 +1,9 @@
-"""Logic of kalliope's Mice tab, without a window toolkit.
+"""Logic of calliopy's Mice tab, without a window toolkit.
 
 Port of the mouse part of calliope ``kalliope.mlapp`` (r2003): ``updateMouseList``,
 ``updateNewMouseDefaults``, ``MiceListBoxClicked`` and ``RecordobservationButtonPushed``. The
 score sheets are read and written with :mod:`calliopy.twophoton`; new mice and dates of death
-are saved by the functions of ``Site.saves`` (:class:`~calliopy.kalliope.SaveReport`).
+are saved by the functions of ``Site.saves`` (:class:`~calliopy.app.SaveReport`).
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ import datetime
 import logging
 import math
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +23,7 @@ from typing import Any
 
 import numpy as np
 
+from ..protect import ProtectedError, check_write
 from ..twophoton import (
     ObservationScore,
     check_score_sheet_mouse,
@@ -34,7 +37,7 @@ from ..twophoton._scoresheet_xlsx import _date_format, _last_data_index, _parse_
 
 __all__ = ["Mouse", "RecordResult", "list_mice", "record_observations", "suggest_mouse_name"]
 
-log = logging.getLogger("calliopy.kalliope")
+log = logging.getLogger("calliopy.app")
 
 NO_OBSERVATION = {"Selfmutliation": 0, "Lackofgrooming": 0, "Hunchedposture": 1, "Orbitaltightening": 1,
                   "Notresponsivetotouch": 0, "Swelling": 0, "Minorbleeding": 0, "Infectionofmajorbleeding": 0}
@@ -212,6 +215,7 @@ def record_observations(mice: Sequence[Mouse], observations: Mapping[str, Any], 
     for mouse in mice:
         asked: list[str] = []
         try:
+            check_write(mouse.sheet)
             done = update_score_sheet(mouse.sheet, {**observations, "BodyWeight": weights[mouse.name], "Date": date},
                                       allow_late=lambda text, a=asked: a.append(text) or allow_late)
         except Exception as err:  # noqa: BLE001 - the other mice go on; the reason is returned
@@ -231,6 +235,14 @@ def open_file(path: str | os.PathLike) -> None:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"there is no file {path.name}")
+    try:
+        check_write(path)
+    except ProtectedError:  # the other program could change it: show a copy
+        copy = Path(tempfile.mkdtemp(prefix="calliopy-")) / path.name
+        shutil.copyfile(path, copy)
+        copy.chmod(0o444)
+        log.info("%s is protected: a copy is opened, what you change in it is not kept", path.name)
+        path = copy
     if sys.platform == "win32":
         os.startfile(path)
     else:
