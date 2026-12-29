@@ -268,8 +268,6 @@ class CalliopySession:
         Site of the first selected ExpID and the ExpIDs of the mouse at that site.
     stack_items, file_types, file_selection
         StackIDs list texts, Files list and the 0-based selected file types.
-    adata_list
-        ExpIDs that have an adata file (int64).
     info_lines
         Lines of the info area, newest first (MATLAB ``updateInfo``).
     loaded, loaded_exp_id
@@ -307,7 +305,6 @@ class CalliopySession:
         self.stack_items: list[str] = []
         self.file_types: list[str] = []
         self.file_selection: list[int] = []
-        self.adata_list = np.empty(0, dtype=np.int64)
         self.info_lines: list[str] = []
         self.loaded: Any = None
         self.loaded_exp_id: int | None = None
@@ -375,19 +372,18 @@ class CalliopySession:
         return sorted({t for t in self._text_col("pi") if t})
 
     def startup(self) -> None:
-        """MATLAB ``startupFcn``: user list, ExpLog and the list of adata files.
+        """MATLAB ``startupFcn``: user list and ExpLog.
 
         Differences from MATLAB
         -----------------------
-        The adata list is read from the adata folder (:meth:`Site.adata_exp_ids`); MATLAB
-        loads a cached ``adata_list.mat`` and the user error log from the adata folder.
+        Which experiments have an adata file is looked up in the folder of the mouse when its list
+        is made; MATLAB loads a cached ``adata_list.mat`` with those of all mice, and the user error log.
         """
         self.users = [SELECT_USER, *self.pis()]
         if not self.site.reads_parts:
             self.site.exp_log()
-        self.adata_list = self.site.adata_exp_ids()
         self.user_was_selected = False
-        log.info("calliopy ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
+        log.info("calliopy ready: %d users", len(self.users) - 1)
 
     def tab_available(self, name: str) -> tuple[bool, str]:
         """Whether tab ``name`` (a key of :data:`TAB_FUNCTIONS`) can be used, and if not, why.
@@ -531,7 +527,9 @@ class CalliopySession:
         first_row: dict[int, int] = {}
         for i, e in enumerate(expid.tolist()):
             first_row.setdefault(int(e), i)
-        has_adata = np.isin(exp_ids, self.adata_list)
+        pi, animal = self._text_col("pi"), self._text_col("animalid")
+        rows = [first_row[e] for e in exp_ids.tolist()]
+        has_adata = np.isin(exp_ids, self.site.adata_exp_ids((pi[i], animal[i]) for i in rows))
         out = []
         for k, e in enumerate(exp_ids.tolist()):
             flag = status[first_row[int(e)]] + 1
@@ -676,20 +674,17 @@ class CalliopySession:
         return self.loaded
 
     def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1) -> list:
-        """MATLAB ``RegisterdataButtonPushed`` after the question: register, then re-list adata.
+        """MATLAB ``RegisterdataButtonPushed`` after the question: register.
 
         :func:`calliopy.app.register_exp` with this session's ``missing`` and
-        ``stop_on_error``; then the adata list is read again.
+        ``stop_on_error``.
         """
         from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
         log.info("Batch registering %d ExpIDs", len(ids))
-        try:
-            self.last_results = _k.register_exp(self.site, ids, reg_on_ch=reg_on_ch,
-                                                missing=self.missing, stop_on_error=self.stop_on_error)
-        finally:
-            self.adata_list = self.site.adata_exp_ids()
+        self.last_results = _k.register_exp(self.site, ids, reg_on_ch=reg_on_ch,
+                                            missing=self.missing, stop_on_error=self.stop_on_error)
         return self.last_results
 
     def calc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
@@ -707,7 +702,7 @@ class CalliopySession:
         If the installation can save the raw-data status (``set_raw_data_status``), each
         result is saved as such, and experiments that have a status are left out (MATLAB:
         "already checked"); reset the status to check them again. Without it the result is
-        only in the adata file. The adata list is read again.
+        only in the adata file.
 
         Differences from MATLAB
         -----------------------
@@ -741,7 +736,6 @@ class CalliopySession:
                         result = result._replace(error=problem)
                 self.last_results.append(result)
         finally:
-            self.adata_list = self.site.adata_exp_ids()
             if saved:
                 self.site.forget()
         return self.last_results
@@ -779,7 +773,6 @@ class CalliopySession:
 
     def reload_adata(self) -> None:
         """MATLAB ``ReloadadataButtonPushed``: list the adata files again and recolour."""
-        self.adata_list = self.site.adata_exp_ids()
         if self.mouse:
             self.update_exp_ids()
 

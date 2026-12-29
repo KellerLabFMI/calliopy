@@ -23,6 +23,7 @@ import logging
 import queue
 import re
 import threading
+import time
 import tkinter as tk
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -636,8 +637,12 @@ class CalliopyWindow:
         def work():
             if as_someone_else:
                 account.sign_out()
+            began = time.monotonic()
             who = account.sign_in()
+            signed_in = time.monotonic()
+            self._queue.put(("step", (f"Signed in: {who}", "Reading ExpLog ...")))
             self.session.startup()
+            log.info("signing in took %.1f s, reading ExpLog %.1f s", signed_in - began, time.monotonic() - signed_in)
             return who
 
         def done(who):
@@ -704,6 +709,10 @@ class CalliopyWindow:
                     changed = True
                 elif kind == "notice":
                     self._show_notice(*payload)
+                elif kind == "step":
+                    who, step = payload
+                    self.who_text.configure(text=who)
+                    self.status_var.set(step)
         except queue.Empty:
             pass
         if changed:
@@ -784,8 +793,6 @@ class CalliopyWindow:
 
     def wait(self, timeout: float = 60.0) -> None:
         """Wait until the running job has finished and was processed (tests)."""
-        import time
-
         end = time.monotonic() + timeout
         while self.busy and time.monotonic() < end:
             self.top.update()

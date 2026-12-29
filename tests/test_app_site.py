@@ -81,6 +81,8 @@ def test_site_adata_exp_ids(site):
     path.parent.mkdir(parents=True)
     save_mat(path, {"x": np.zeros(1)})
     assert site.adata_exp_ids().tolist() == [20]
+    here = (path.parent.parent.name, path.parent.name)
+    assert site.adata_exp_ids([here, ("nobody", "nothing")]).tolist() == [20] and site.adata_exp_ids([]).size == 0
 
 
 def test_site_project_defaults(site):

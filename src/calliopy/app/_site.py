@@ -9,8 +9,10 @@ variables. No location is stored in the package.
 
 from __future__ import annotations
 
+import contextlib
 import os
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -353,9 +355,21 @@ class Site:
         mouse = str(np.asarray(el["animalid"])[rows][0])
         return adata_file_path(self.adata_dir, user, mouse, int(exp_id))
 
-    def adata_exp_ids(self) -> np.ndarray:
-        """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted)."""
+    def adata_exp_ids(self, folders: Iterable[tuple[str, str]] | None = None) -> np.ndarray:
+        """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted).
+
+        ``folders``: only in the folders of these ``(user, animal)``. All of them take long on a
+        file server.
+        """
         if not self.adata_dir.is_dir():
             return np.empty(0, dtype=np.int64)
-        ids = [int(s) for s in list_all_adata_files(self.adata_dir) if str(s).isdigit()]
+        if folders is None:
+            found = list_all_adata_files(self.adata_dir)
+        else:
+            found = []
+            for user, animal in set(folders):
+                with contextlib.suppress(OSError):  # an animal without a folder
+                    found += [m[1] for name in os.listdir(self.adata_dir / user / animal)
+                              if "adata" in name.lower() and (m := re.search(r"(\d+)\.mat$", name))]
+        ids = [int(s) for s in found if str(s).isdigit()]
         return np.unique(np.asarray(ids, dtype=np.int64))
