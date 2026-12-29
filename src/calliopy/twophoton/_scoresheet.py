@@ -103,6 +103,11 @@ def body_weight_score(body_weight: float, initial_weight: float, last_weight: fl
     ------
     ValueError
         NaN weight (MATLAB failed with an undefined score).
+
+    Differences from MATLAB
+    -----------------------
+    A loss of exactly 20 % scores 3. In MATLAB it could score 2, because ``(16 / 20 - 1) * 100``
+    is slightly above -20 in floating point (decided 2026-12-29).
     """
     if np.isnan(last_weight):
         last_weight = initial_weight
@@ -113,7 +118,7 @@ def body_weight_score(body_weight: float, initial_weight: float, last_weight: fl
         return 0
     if ch > -10:
         return 1
-    if ch > -20:
+    if ch > -20 + 1e-9:  # exactly 20 % counts, whatever the rounding
         return 2
     return 3
 

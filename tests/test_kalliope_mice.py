@@ -27,6 +27,7 @@ from calliopy.kalliope import _mice as mice_module
 from calliopy.kalliope._mice import NO_OBSERVATION
 from calliopy.twophoton import (
     UnsupportedFormulaError,
+    body_weight_score,
     observation_score,
     score_sheet_path,
     write_score_sheet_cells,
@@ -100,6 +101,8 @@ def cells(mouse, column):
     ({"Lackofgrooming": 1}, 20, 0.5, "Give painkillers"),
     ({"Hunchedposture": 3, "Minorbleeding": 1}, 18.5, 3, "Give painkillers and Give wet food and Care for wound"),
     ({"Selfmutliation": 1}, 20, 3, "Termination criteria reached - euthanize mouse"),
+    ({}, 16.01, 2, "Give wet food"),
+    ({}, 16, 3, "Termination criteria reached - euthanize mouse"),  # exactly 20 % lost
     ({}, 15.9, 3, "Termination criteria reached - euthanize mouse"),
     ({"Lackofgrooming": 1, "Hunchedposture": 3, "Orbitaltightening": 3, "Swelling": 1, "Minorbleeding": 1}, 17.5, 6,
      "Termination criteria reached - euthanize mouse"),
@@ -416,3 +419,10 @@ def test_explog_that_fails_is_not_asked_again_by_itself(tab, site, monkeypatch):
     assert len(t.win.dialogs.kinds("errordlg")) == 1 and t.mice == [] and on(t.reload_button)
     t.win.refresh()
     assert len(t.win.dialogs.kinds("errordlg")) == 1
+
+
+def test_exactly_20_percent_lost_scores_3_for_every_weight():
+    for tenths in range(100, 401):  # 10.0 to 40.0 g
+        initial = tenths / 10
+        assert body_weight_score(round(0.8 * initial, 2), initial, math.nan) == 3
+        assert body_weight_score(round(0.8 * initial, 2) + 0.01, initial, math.nan) == 2
