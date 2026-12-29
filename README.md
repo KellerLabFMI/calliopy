@@ -23,7 +23,7 @@ Some packages are needed only by some functions, and are installed as extras:
 |---|---|---|
 | `xlsx` | openpyxl | reading and writing score sheets (`calliopy.twophoton`, the Mice tab of `calliopy.app`) |
 | `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`), for example from the calliopy window |
-| `gui` | PySide6-Essentials, pyqtgraph | the data viewer (`calliopy.dataviewer`), which Load on the Data tab opens |
+| `gui` | PySide6-Essentials, pyqtgraph | all windows: calliopy, RoiQuest, the viewers and the data viewer |
 
 `uv sync --all-extras` installs all of them in a clone. In another environment:
 

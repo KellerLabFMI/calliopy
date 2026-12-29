@@ -1,4 +1,4 @@
-"""The cell browser window (tkinter): calliope ``20_MetaData/cell_browser.m``.
+"""The cell browser window: calliope ``20_MetaData/cell_browser.m``.
 
 All state lives in :class:`~calliopy.viewers.CellBrowserSession`; this module turns key
 presses, clicks, list selections and text entries into session calls and redraws.
@@ -7,23 +7,28 @@ presses, clicks, list selections and text entries into session calls and redraws
 from __future__ import annotations
 
 import logging
-import tkinter as tk
 from os import PathLike
 from pathlib import Path
 
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QVBoxLayout,
+)
+
+from .. import _qt as qt
+from ..labstyle import SIZE, set_kind
 from ._cell_browser import N_CHANNEL_ROWS, CellBrowserSession, CellBrowserView
-from ._tk_common import ViewerWindow, split_key
+from ._qt_common import ViewerWindow, split_key
 
 __all__ = ["CellBrowserWindow", "run_cell_browser"]
 
 log = logging.getLogger("calliopy.viewers")
 
-_BG = "black"
-_PANEL = "#1a1a1a"
-_FG = "white"
-_GREEN = "#00ff00"
-_HELP = ("Navigation:\n< >   btw cells\nSHIFT + < >   btw layers\nALT + < >   btw sites\n"
-         "^ v   btw timepoints\nSPACE   selection\ns v m a t   plugins")
+_HELP = (("< >  cells", "Shift < >  layers", "Alt < >  sites"),
+         ("^ v  time points", "Space  zoom", "S V M A T  plugins"))
 
 
 class CellBrowserWindow(ViewerWindow):
@@ -42,68 +47,69 @@ class CellBrowserWindow(ViewerWindow):
     MATLAB's screen position, is kept in ``win_pos``.
     """
 
-    def __init__(self, session: CellBrowserSession, master: tk.Misc | None = None, *, dialogs=None) -> None:
-        super().__init__(session.title or "cell browser", master, dialogs=dialogs, figsize=(10, 5))
+    def __init__(self, session: CellBrowserSession, parent=None, *, dialogs=None) -> None:
+        super().__init__(session.title or "Cell browser", parent, dialogs=dialogs, figsize=(10, 5))
         self.session = session
-        top = self.top
-        top.configure(bg=_BG)
-        w, h = int(session.win_pos[2]), int(session.win_pos[3])
-        if w > 50 and h > 50:
-            top.geometry(f"{w}x{h}")
+        gap = SIZE["gap"]
+        header = QFrame()
+        set_kind(header, "bar")
+        line = QHBoxLayout(header)
+        line.setSpacing(3 * gap)
+        self.texts = {k: qt.label("", "") for k in ("animal", "site", "cell", "tp", "comment")}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(2 * gap)
+        for i, (text, key) in enumerate((("Animal", "animal"), ("Site", "site"), ("Time point", "tp"), ("Cell", "cell"))):
+            grid.addLayout(qt.field(text, self.texts[key]), i // 2, i % 2)
+        line.addLayout(grid)
+        self.site_entry, self.cell_entry = qt.Line(), qt.Line()
+        self.site_entry.editingFinished.connect(self.commit_site_annotation)
+        self.cell_entry.editingFinished.connect(self.commit_cell_annotation)
+        notes = QGridLayout()
+        notes.setHorizontalSpacing(gap)
+        notes.addLayout(qt.field("Note on the site", self.site_entry), 0, 0)
+        notes.addLayout(qt.field("Note on the cell", self.cell_entry), 0, 1)
+        notes.addWidget(self.texts["comment"], 1, 0, 1, 2)
+        line.addLayout(notes, 1)
+        for part in _HELP:
+            line.addWidget(qt.label("\n".join(part)))
+        buttons = QVBoxLayout()
+        buttons.setSpacing(gap)
+        buttons.addWidget(qt.button("Save notes", self.save, "primary"))
+        buttons.addWidget(qt.button("Update", self.redraw))
+        line.addLayout(buttons)
 
-        header = tk.Frame(top, bg=_BG)
-        header.pack(side="top", fill="x")
-        buttons = tk.Frame(header, bg=_BG)
-        buttons.pack(side="left", padx=4)
-        for text, cmd in (("save", self.save), ("update", self.redraw)):
-            tk.Button(buttons, text=text, command=cmd, bg=_PANEL, fg=_GREEN, width=8).pack(pady=2)
-        grid = tk.Frame(header, bg=_BG)
-        grid.pack(side="left", padx=8)
-        self.vars = {k: tk.StringVar() for k in ("animal", "site", "cell", "tp", "comment")}
-        for r, (label, key) in enumerate((("Animal ID:", "animal"), ("Site:", "site"), ("Cell nbr:", "cell"),
-                                          ("Time point:", "tp"))):
-            tk.Label(grid, text=label, bg=_BG, fg=_FG, font=("TkDefaultFont", 11), anchor="e"
-                     ).grid(row=r, column=0, sticky="e")
-            tk.Label(grid, textvariable=self.vars[key], bg=_BG, fg=_FG, font=("TkDefaultFont", 11, "bold"),
-                     anchor="w").grid(row=r, column=1, sticky="w", padx=(4, 12))
-        self.site_entry = tk.Entry(grid, width=50, bg=_BG, fg=_FG, insertbackground=_FG)
-        self.cell_entry = tk.Entry(grid, width=50, bg=_BG, fg=_FG, insertbackground=_FG)
-        self.site_entry.grid(row=0, column=2, sticky="w")
-        self.cell_entry.grid(row=1, column=2, sticky="w")
-        for entry, fn in ((self.site_entry, self.commit_site_annotation),
-                          (self.cell_entry, self.commit_cell_annotation)):
-            entry.bind("<Return>", lambda e, fn=fn: fn())
-            entry.bind("<FocusOut>", lambda e, fn=fn: fn())
-        tk.Label(grid, text="Comment:", bg=_BG, fg=_FG, font=("TkDefaultFont", 11)).grid(row=2, column=2, sticky="w")
-        tk.Label(grid, textvariable=self.vars["comment"], bg=_BG, fg=_FG).grid(row=3, column=2, sticky="w")
-        tk.Label(header, text=_HELP, bg=_BG, fg=_GREEN, justify="left", font=("TkDefaultFont", 8)
-                 ).pack(side="left", padx=12)
-
-        body = tk.Frame(top, bg=_BG)
-        body.pack(side="top", fill="both", expand=True)
-        lists = tk.Frame(body, bg=_BG)
-        lists.pack(side="left", fill="y")
-        self.listboxes: list[tk.Listbox] = []
+        lists = QVBoxLayout()
+        lists.setSpacing(gap)
+        self.lists: list[qt.TextList] = []
         for row in range(N_CHANNEL_ROWS):
-            lb = tk.Listbox(lists, selectmode="multiple", exportselection=False, bg=_PANEL, fg=_GREEN,
-                            width=18, height=6)
-            for name in session.rdfields:
-                lb.insert("end", name)
-            for i in session.channels[row]:
-                lb.selection_set(i)
-            lb.bind("<<ListboxSelect>>", lambda e, r=row: self.on_select(r))
-            self.listboxes.append(lb)
-        for lb in reversed(self.listboxes):  # row 0 at the bottom, as MATLAB
-            lb.pack(side="top", fill="both", expand=True, pady=1)
+            box = qt.TextList(several=True)
+            box.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # each click adds or takes away
+            box.setFixedWidth(180)
+            box.fill([str(name) for name in session.rdfields])
+            box.choose(session.channels[row])
+            box.changed.connect(lambda r=row: self.on_select(r))
+            self.lists.append(box)
+        for box in reversed(self.lists):  # row 0 at the bottom, as MATLAB
+            lists.addWidget(box)
+        body = QHBoxLayout()
+        body.setContentsMargins(gap, gap, gap, gap)
+        body.setSpacing(gap)
+        body.addLayout(lists)
+        body.addWidget(self.canvas, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addLayout(body, 1)
 
-        self.make_canvas(body)
-        self.canvas.get_tk_widget().pack(side="left", fill="both", expand=True)
         self.view = CellBrowserView(self.figure, session)
         self.canvas.mpl_connect("key_press_event", self._on_key)
         self.canvas.mpl_connect("button_press_event", self._on_click)
-        top.bind("<Configure>", self._on_configure, add="+")
+        w, h = int(session.win_pos[2]), int(session.win_pos[3])
+        self.resize(*((w, h) if w > 50 and h > 50 else (1200, 760)))
         self.redraw()
-        self.canvas.get_tk_widget().focus_set()
+        self.show()
+        self.canvas.setFocus()
 
     # --------------------------------------------------------------------------------
     def redraw(self) -> None:
@@ -111,28 +117,27 @@ class CellBrowserWindow(ViewerWindow):
         if not self.exists():
             return
         labels = self.session.labels()
-        for k, var in self.vars.items():
-            var.set(labels[k])
-        for entry, key in ((self.site_entry, "site_annotation"), (self.cell_entry, "cell_annotation")):
-            entry.delete(0, "end")
-            entry.insert(0, labels[key])
+        for k, text in self.texts.items():
+            text.setText(labels[k])
+        self.site_entry.set_text(labels["site_annotation"])
+        self.cell_entry.set_text(labels["cell_annotation"])
         self.view.refresh()
         self.draw()
 
     def on_select(self, row: int) -> None:
-        self.session.set_channels(row, self.listboxes[row].curselection())
+        self.session.set_channels(row, self.lists[row].chosen())
         self.redraw()
 
     def commit_site_annotation(self) -> None:
-        self.session.set_site_annotation(self.site_entry.get())
+        self.session.set_site_annotation(self.site_entry.text())
 
     def commit_cell_annotation(self) -> None:
-        self.session.set_cell_annotation(self.cell_entry.get())
+        self.session.set_cell_annotation(self.cell_entry.text())
 
-    def _on_configure(self, event) -> None:
-        if event.widget is self.top:
-            s = self.session
-            s.win_pos = (float(s.win_pos[0]), float(s.win_pos[1]), float(event.width), float(event.height))
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        s = self.session
+        s.win_pos = (float(s.win_pos[0]), float(s.win_pos[1]), float(self.width()), float(self.height()))
 
     def _on_key(self, event) -> None:
         key, mods = split_key(event.key)
@@ -170,7 +175,6 @@ class CellBrowserWindow(ViewerWindow):
         for fig in figs:
             label = fig.get_label() or name
             self.show_figure(fig, label, key=label)
-        self.canvas.get_tk_widget().focus_set()
 
     def save(self) -> Path | None:
         """MATLAB ``cba_save``: write the annotations file."""
@@ -189,7 +193,7 @@ class CellBrowserWindow(ViewerWindow):
 
 def run_cell_browser(proj_meta, *, cdisp: int = 1, good_cells: bool = False,
                      annotations_file: str | PathLike | None = None, comments=None, block: bool = True,
-                     master: tk.Misc | None = None, dialogs=None) -> CellBrowserWindow:
+                     parent=None, dialogs=None) -> CellBrowserWindow:
     """Open the cell browser (MATLAB ``cell_browser(proj_meta, cdisp, good_cells)``).
 
     Parameters
@@ -199,9 +203,9 @@ def run_cell_browser(proj_meta, *, cdisp: int = 1, good_cells: bool = False,
     cdisp, good_cells, annotations_file, comments
         See :class:`CellBrowserSession`.
     block : bool, default True
-        Wait until the window is closed. ``False`` inside a running Tk application or in tests.
-    master
-        Parent Tk widget (default: a new hidden root).
+        Wait until the window is closed. ``False`` inside a running application or in tests.
+    parent
+        Window that this one stays in front of (optional).
     dialogs
         Replacement dialog object (tests).
 
@@ -220,7 +224,7 @@ def run_cell_browser(proj_meta, *, cdisp: int = 1, good_cells: bool = False,
         proj_meta = load_metafile(proj_meta)
     session = CellBrowserSession(proj_meta, cdisp=cdisp, good_cells=good_cells,
                                  annotations_file=annotations_file, comments=comments)
-    win = CellBrowserWindow(session, master, dialogs=dialogs)
+    win = CellBrowserWindow(session, parent, dialogs=dialogs)
     if block:
         win.wait()
     return win

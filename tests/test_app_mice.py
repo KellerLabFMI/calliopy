@@ -1,7 +1,7 @@
 """calliopy.app Mice tab: list, observations, new mouse, date of death.
 
 Made-up mice in a temporary folder. The functions that save are recorders, as calliopy has none.
-The window tests are skipped without a display.
+The window tests are skipped without PySide6.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pytest
 
 openpyxl = pytest.importorskip("openpyxl")
 
+from qt_helpers import FakeDialogs, errors, info_text, process
 from test_scoresheet_xlsx import OBS, daily_obs, make_sheet
 
 from calliopy.app import (
@@ -208,22 +209,9 @@ class Saves:
         return "SA_261229_h0002"
 
 
-@pytest.fixture(scope="module")
-def root():
-    tk = pytest.importorskip("tkinter")
-    try:
-        r = tk.Tk()
-    except tk.TclError as err:
-        pytest.skip(f"Tk cannot start here: {err}")
-    r.withdraw()
-    yield r
-    r.destroy()
-
-
 @pytest.fixture
-def tab(root, site):
-    from test_app_window import FakeDialogs
-
+def tab(site):
+    pytest.importorskip("PySide6")
     from calliopy.app._window import run
 
     wins = []
@@ -231,11 +219,11 @@ def tab(root, site):
     def make(saves=None, answers=None, threaded=False):
         site.saves = saves
         site.menus = {"genotype": ("wt", "Cre"), "origin": ("here", "there"), "licence": ("L1", "L2")}
-        win = run(site, block=False, master=root, dialogs=FakeDialogs(answers), threaded=threaded)
+        win = run(site, block=False, dialogs=FakeDialogs(answers), threaded=threaded)
         wins.append(win)
-        win.tabs.select(1)
-        win.top.update()
-        win.user_var.set("annasmit")
+        win.tabs.setCurrentIndex(1)
+        process()
+        win.user_box.set_text("annasmit")
         win.on_user()
         win.wait()
         return win.mice_tab
@@ -246,39 +234,33 @@ def tab(root, site):
 
 
 def pick(tab, *names):
-    tab.list.selection_clear(0, "end")
-    for i, m in enumerate(tab.mice):
-        if m.name in names:
-            tab.list.selection_set(i)
+    tab.list.choose([i for i, m in enumerate(tab.mice) if m.name in names])
     tab.on_select()
 
 
 def on(widget):
-    return str(widget.cget("state")) != "disabled"
+    return widget.isEnabled()
 
 
 def form_states(tab):
-    return [str(tab.forms.tab(t, "state")) for t in tab.forms.tabs()]
+    return [tab.forms.isTabEnabled(i) for i in range(3)]
 
 
 def test_list_is_read_when_the_tab_is_opened(tab, site):
     t = tab(threaded=True)
-    assert [t.list.get(i) for i in range(4)] == [m.text for m in t.mice] and len(t.mice) == 4
-    colours = [str(t.list.itemcget(i, "foreground")) for i in range(4)]
-    assert colours[0] == colours[3] != colours[1] == colours[2]
-    assert "Please check on your mice!" in t.win.info.get("1.0", "end")
+    assert t.list.texts() == [m.text for m in t.mice] and len(t.mice) == 4
+    assert t.list.words() == ["", "problem", "problem", ""]
+    assert "Please check on your mice!" in info_text(t.win)
     asked = len(site.connection.asked)
-    t.win.tabs.select(0)
-    t.win.tabs.select(1)
-    t.win.top.update()
+    t.win.tabs.setCurrentIndex(0)
+    t.win.tabs.setCurrentIndex(1)
+    process()
     assert len(site.connection.asked) == asked  # not read again
-    t.win.set_theme("dark")
-    assert str(t.list.itemcget(1, "foreground")) != colours[1]
 
 
 def test_without_functions_only_observations(tab):
     t = tab()
-    assert form_states(t) == ["normal", "disabled", "disabled"]
+    assert form_states(t) == [True, False, False]
     pick(t, GOOD)
     assert on(t.record_button) and on(t.open_button) and not on(t.death_button) and not on(t.create_button)
     pick(t, NO_SHEET)
@@ -288,16 +270,15 @@ def test_without_functions_only_observations(tab):
 def test_score_follows_the_form(tab):
     t = tab()
     pick(t, GOOD)
-    assert "Enter the weight" in t.measures.cget("text")
-    t.weight_vars[GOOD].set("18,5")
-    assert t._score_labels[GOOD].cget("text") == "1" and t.measures.cget("text") == "Give wet food"
-    t.obs_vars["Hunchedposture"].set("1 (persistent)")
-    t.obs_vars["Selfmutliation"].set(True)
-    t.update_score()
-    assert t._score_labels[GOOD].cget("text") == "5" and "Termination" in t.measures.cget("text")
+    assert "Enter the weight" in t.measures.text()
+    t.weights[GOOD].set_text("18,5")
+    assert t.scores[GOOD].text() == "1" and t.measures.text() == "Give wet food"
+    t.obs["Hunchedposture"].set_text("1 (persistent)")
+    t.obs["Selfmutliation"].setChecked(True)
+    assert t.scores[GOOD].text() == "5" and "Termination" in t.measures.text()
     assert set(t.observations()) == set(OBS) - {"BodyWeight"} and t.observations()["Hunchedposture"] == 3
     pick(t, GOOD, LATE)  # the next observation begins empty
-    assert t.observations() == NO_OBSERVATION and list(t.weight_vars) == [GOOD, LATE]
+    assert t.observations() == NO_OBSERVATION and list(t.weights) == [GOOD, LATE]
 
 
 def test_record_and_late_question(tab):
@@ -305,13 +286,13 @@ def test_record_and_late_question(tab):
     pick(t, GOOD, LATE)
     t.on_record()  # without weights
     assert "missing" in t.win.dialogs.calls[-1][2] and not t.win.dialogs.kinds("questdlg")
-    t.weight_vars[GOOD].set("19.6")
-    t.weight_vars[LATE].set("17")
+    t.weights[GOOD].set_text("19.6")
+    t.weights[LATE].set_text("17")
     t.on_record()
     assert "one mouse at a time" in t.win.dialogs.calls[-1][2]
-    t.weight_vars[LATE].set("19.9")
+    t.weights[LATE].set_text("19.9")
     t.on_record()
-    assert len(t.win.dialogs.kinds("questdlg")) == 1 and not t.win.dialogs.kinds("errordlg")
+    assert len(t.win.dialogs.kinds("questdlg")) == 1 and not errors(t.win)
     assert {m.name for m in t.mice if m.problem} == {BROKEN}
     assert cells(t.mice[0], "G")[20] == 19.6 and cells(t.mice[1], "I")[20] == 19.9
 
@@ -319,7 +300,7 @@ def test_record_and_late_question(tab):
 def test_late_observation_not_confirmed(tab):
     t = tab()
     pick(t, LATE)
-    t.weight_vars[LATE].set("19.9")
+    t.weights[LATE].set_text("19.9")
     t.on_record()
     assert cells(t.mice[1], "I")[20] is None and t.mice[1].problem
 
@@ -331,23 +312,23 @@ def test_sheet_that_is_open_in_excel(tab, monkeypatch):
     monkeypatch.setattr("calliopy.twophoton._scoresheet_xlsx._write_cells", locked)
     t = tab()
     pick(t, GOOD)
-    t.weight_vars[GOOD].set("19.9")
+    t.weights[GOOD].set_text("19.9")
     t.on_record()
-    assert "might be open" in t.win.dialogs.kinds("errordlg")[0][2]
+    assert "might be open" in errors(t.win)[0]
 
 
 def fill(t):
-    t.new_name.set(name(0, 7))
-    t.new_vars["date_of_birth"].set("02.10.2026")
-    t.new_vars["pyrat_id"].set("X-7")
-    t.new_vars["weight"].set("21,4")
+    t.new_name.set_text(name(0, 7))
+    t.new["date_of_birth"].set_text("02.10.2026")
+    t.new["pyrat_id"].set_text("X-7")
+    t.new["weight"].set_text("21,4")
 
 
 def test_new_mouse_is_checked_confirmed_and_saved(tab):
     saves = Saves()
     t = tab(saves, {"New mouse": "Save"})
-    assert form_states(t) == ["normal"] * 3
-    assert t.new_name.get() == f"SA_{TODAY:%y%m%d}_" and t.new_vars["start_of_experiment"].get() == f"{TODAY:%d.%m.%Y}"
+    assert form_states(t) == [True] * 3
+    assert t.new_name.text() == f"SA_{TODAY:%y%m%d}_" and t.new["start_of_experiment"].text() == f"{TODAY:%d.%m.%Y}"
     t.on_create()  # no date of birth
     assert saves.calls == [] and "Date of birth" in t.win.dialogs.calls[-1][2]
     fill(t)
@@ -357,7 +338,7 @@ def test_new_mouse_is_checked_confirmed_and_saved(tab):
         "user": "annasmit", "name": name(0, 7), "gender": "F", "genotype": "wt",
         "date_of_birth": datetime.date(2026, 10, 2), "origin": "here", "pyrat_id": "X-7", "licence": "L1",
         "weight": 21.4, "start_of_experiment": TODAY, "registration_code": ""}
-    assert t.new_vars["pyrat_id"].get() == "" and "mouse it" in t.win.info.get("1.0", "end")
+    assert t.new["pyrat_id"].text() == "" and "mouse it" in info_text(t.win)
 
 
 @pytest.mark.parametrize("answers, asked, saved", [
@@ -373,22 +354,21 @@ def test_new_mouse_that_is_not_saved(tab, answers, asked, saved):
     t.on_create()
     d = t.win.dialogs
     assert len(d.kinds("questdlg")) == asked and [c[2] for c in saves.calls] == ([True, False] if saved else [True])
-    assert [c[2].splitlines()[-1] for c in d.kinds("errordlg")] == [f"- {e}" for r in answers.values() for e in r.errors]
-    assert t.new_vars["pyrat_id"].get() == "X-7"  # what was entered stays
-    assert "mouse it" not in t.win.info.get("1.0", "end")
+    assert [e.splitlines()[-1] for e in errors(t.win)] == [f"- {e}" for r in answers.values() for e in r.errors]
+    assert t.new["pyrat_id"].text() == "X-7"  # what was entered stays
+    assert "mouse it" not in info_text(t.win)
 
 
 def test_human_subject(tab):
     saves = Saves()
     t = tab(saves, {"New human subject": "Save"})
-    t.human_var.set(True)
-    t.on_human()
-    assert t.new_name.get() == "SA_261229_h0002"
-    assert all(not w.winfo_manager() for w in t._inputs["mouse"]) and all(w.winfo_manager() for w in t._inputs["human"])
-    t.comment.set("left-handed")
+    t.human_box.click()
+    assert t.new_name.text() == "SA_261229_h0002"
+    assert all(w.isHidden() for w in t._inputs["mouse"]) and not any(w.isHidden() for w in t._inputs["human"])
+    t.comment.set_text("left-handed")
     t.on_create()
     assert saves.calls[-1] == ("human", {"user": "annasmit", "name": "SA_261229_h0002", "comment": "left-handed"}, False)
-    assert not t.human_var.get() and t.new_name.get() == f"SA_{TODAY:%y%m%d}_"
+    assert not t.human_box.isChecked() and t.new_name.text() == f"SA_{TODAY:%y%m%d}_"
 
 
 def test_date_of_death_of_several_mice(tab):
@@ -396,7 +376,7 @@ def test_date_of_death_of_several_mice(tab):
     t = tab(saves, {"Date of death": "Save"})
     assert not on(t.death_button)
     pick(t, GOOD, LATE)
-    assert GOOD in t.death_mice.cget("text") and LATE in t.death_mice.cget("text")
+    assert GOOD in t.death_mice.text() and LATE in t.death_mice.text()
     t.on_death()
     assert saves.calls[-1] == ("death", {"user": "annasmit", "mice": [GOOD, LATE], "date": TODAY}, False)
     assert len(t.win.dialogs.kinds("questdlg")) == 1
@@ -407,7 +387,7 @@ def test_open_score_sheet(tab, monkeypatch):
     t = tab()
     monkeypatch.setattr("calliopy.app._mice_tab.open_file", opened.append)
     pick(t, GOOD)
-    t.open_button.invoke()
+    t.open_button.click()
     assert opened == [t.mice[0].sheet]
     with pytest.raises(FileNotFoundError):
         mice_module.open_file("no such file.xlsx")
@@ -420,9 +400,9 @@ def test_explog_that_fails_is_not_asked_again_by_itself(tab, site, monkeypatch):
 
     monkeypatch.setattr(site.connection, "animals", broken)
     t = tab()
-    assert len(t.win.dialogs.kinds("errordlg")) == 1 and t.mice == [] and on(t.reload_button)
+    assert len(errors(t.win)) == 1 and t.mice == [] and on(t.reload_button)
     t.win.refresh()
-    assert len(t.win.dialogs.kinds("errordlg")) == 1
+    assert len(errors(t.win)) == 1
 
 
 def test_losses_of_exactly_10_and_20_percent_for_every_weight():
@@ -441,9 +421,9 @@ def test_testing_version_keeps_existing_score_sheets(tab, site, monkeypatch):
     t = tab()
     pick(t, GOOD)
     before = t.mice[0].sheet.read_bytes()
-    t.weight_vars[GOOD].set("19.6")
+    t.weights[GOOD].set_text("19.6")
     t.on_record()
-    assert "testing version" in t.win.dialogs.kinds("errordlg")[0][2] and t.mice[0].sheet.read_bytes() == before
+    assert "testing version" in errors(t.win)[0] and t.mice[0].sheet.read_bytes() == before
     opened = []  # the other program gets a copy: it could save its changes
     monkeypatch.setattr(mice_module.subprocess, "Popen", lambda args, **_: opened.append(args[-1]))
     monkeypatch.setattr(mice_module.os, "startfile", opened.append, raising=False)

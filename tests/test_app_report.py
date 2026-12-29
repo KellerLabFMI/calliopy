@@ -67,9 +67,8 @@ def test_long_errors_fit_into_a_link():
 
 
 # ------------------------------------------------------------------ the window
-tk = pytest.importorskip("tkinter")
+from qt_helpers import FakeDialogs, qt
 from test_app_session import site  # noqa: F401  (fixture)
-from test_app_window import FakeDialogs, root  # noqa: F401  (fixture)
 
 from calliopy.app import _report_window
 from calliopy.app._dispatch import ExpResult
@@ -84,8 +83,8 @@ def opened(monkeypatch):
 
 
 @pytest.fixture
-def win(root, site):  # noqa: F811
-    window = run(site, master=root, block=False, dialogs=FakeDialogs(), threaded=False)
+def win(site):  # noqa: F811
+    window = run(site, block=False, dialogs=FakeDialogs(), threaded=False)
     yield window
     window.close()
 
@@ -101,7 +100,7 @@ def test_the_last_error_is_filled_in(win, opened):
         raise FileNotFoundError(f"{win.session.site.adata_dir}/{mouse}/x.mat of {win.session.users[1]}")
 
     win.run_job("Load", fails)
-    win.report_button.invoke()
+    win.report_button.click()
     w = win.report_window
     title, text = w.content()
     assert title.startswith("Load failed: FileNotFoundError") and "  Load" in text
@@ -109,8 +108,8 @@ def test_the_last_error_is_filled_in(win, opened):
         assert private not in title + text
     w.on_open()
     assert opened[0].startswith(report.ISSUES + "/new?") and body(opened[0])["title"] == [title]
-    assert "Create" in w.status.get()
-    win.report_button.invoke()
+    assert "Create" in w.status.text()
+    win.report_button.click()
     assert win.report_window is w  # not a second one
 
 
@@ -118,18 +117,18 @@ def test_a_failed_experiment_of_a_batch_is_reported(win):
     failed = ExpResult(290700, (), None, ValueError("no frames in exp 290700"))
     win.run_job("Calc act", lambda: [failed], win._batch_done)
     win.on_report()
-    assert win.report_window.title.get() == "Calc act failed: ValueError: no frames in exp <number>"
+    assert win.report_window.title.text() == "Calc act failed: ValueError: no frames in exp <number>"
 
 
 def test_what_the_person_writes_is_looked_through(win, opened):
     win.on_report()
     w = win.report_window
     w.on_open()
-    assert opened == [] and "title" in w.status.get()  # there was no error, so no title
-    w.title.set("Wrong list")
-    w.text.insert("1.0", "It was AB_250101_001. ")
+    assert opened == [] and "title" in w.status.text()  # there was no error, so no title
+    w.title.set_text("Wrong list")
+    w.text.insertPlainText("It was AB_250101_001. ")
     w.on_open()
-    assert opened == [] and "taken out" in w.status.get() and "<mouse>" in w.content()[1]
+    assert opened == [] and "taken out" in w.status.text() and "<mouse>" in w.content()[1]
     w.on_open()
     assert len(opened) == 1
 
@@ -137,25 +136,25 @@ def test_what_the_person_writes_is_looked_through(win, opened):
 def test_request_and_copy(win, opened):
     win.on_report()
     w = win.report_window
-    w.kind_box.current(1)
+    w.kind_box.setCurrentIndex(1)
     w.on_kind()
     assert report.WISHED in w.content()[1]
-    w.title.set("Sort the mice by age")
+    w.title.set_text("Sort the mice by age")
     w.on_copy()
-    assert w.top.clipboard_get().startswith("Sort the mice by age\n\n**What is missing**") and opened == []
+    assert qt.application().clipboard().text().startswith("Sort the mice by age\n\n**What is missing**") and opened == []
 
 
 def test_the_lab_has_a_list_of_its_own(win, opened):
     win.on_report()
-    assert not hasattr(win.report_window, "lab_box")
+    assert win.report_window.lab_box.isHidden()
     win.report_window.close()
     win.session.site.issues = "https://github.com/lab/own/issues"
     win.last_problem = report.Problem("Save", error("1/0", "/lab/saves.py"))
     win.on_report()
     w = win.report_window
-    assert w.for_lab.get() and "only the lab" in w.hint.cget("text")
+    assert w.lab_box.isChecked() and "only the lab" in w.hint.text()
     w.on_open()
     assert opened[0].startswith("https://github.com/lab/own/issues/new?")
-    w.lab_box.invoke()
+    w.lab_box.click()
     w.on_open()
     assert opened[1].startswith(report.ISSUES)

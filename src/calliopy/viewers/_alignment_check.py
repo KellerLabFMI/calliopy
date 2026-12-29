@@ -5,7 +5,7 @@
 - :class:`AlignmentDecision` holds those figures and applies the answer;
 - :func:`set_check_raw_passed` is the adata write MATLAB does on "y".
 
-The tkinter window is in ``_tk_alignment.py``.
+The window is in ``_qt_alignment.py``.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""The RoiQuest window (tkinter + matplotlib's TkAgg canvas).
+"""The RoiQuest window (PySide6 with a matplotlib canvas).
 
 Port of the window parts of calliope ``08_RoiQuest`` (Leonardo Lupori, 2024):
 ``+gfx/createMainfigure.m`` (figure and menus), ``+clbk/assignAllCallbacks.m`` (callback
@@ -8,28 +8,29 @@ wiring), the dialogs of the ``+clbk`` callbacks, ``+clbk/wfAddRefPoints.m`` /
 window) and ``+clbk/viewActivity.m`` (ActiQuest window).
 
 All state and logic live in :class:`~calliopy.roiquest.RoiQuestSession`; this module converts
-mouse, wheel and key events into session calls, asks MATLAB's questions with tkinter dialogs
+mouse, wheel and key events into session calls, asks MATLAB's questions with dialogs
 and redraws what the session's :class:`~calliopy.roiquest.Redraw` flags name.
 """
 
 from __future__ import annotations
 
 import logging
-import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QMenu, QMenuBar, QVBoxLayout
 
 from calliopy.rois import Roi, RoiSaveError, make_cross, plot_rois_to_add
 
+from .. import _qt as qt
+from ..labstyle import SIZE, SliderWithBox
 from ._prefs import load_prefs, save_prefs
+from ._qt_actiquest import ActiQuestWindow
 from ._render import HistogramView, RoiQuestView
 from ._session import RoiQuestSession, cellpose_available
-from ._tk_actiquest import ActiQuestWindow
-from ._tk_dialogs import ContrastDialog, TkDialogs
 from ._types import Redraw, RoiQuestRefused
 from ._why import why_keller
 
@@ -38,22 +39,23 @@ __all__ = ["RoiQuestWindow", "run"]
 log = logging.getLogger("calliopy.roiquest")
 
 TITLE = "RoiQuest (beta) - The ROIing adventure begins now!"
-_BG = "#1a1a1a"
 
 _WINDOW: RoiQuestWindow | None = None
 """The open RoiQuest window (MATLAB allows one ``fig_img`` at a time)."""
 
 
 class _StatusHandler(logging.Handler):
-    def __init__(self, var: tk.StringVar):
+    """Shows the first line of each message in the window, also of messages from other threads."""
+
+    def __init__(self, message):
         super().__init__(logging.INFO)
-        self.var = var
+        self.message = message
 
     def emit(self, record):  # pragma: no cover - trivial
         try:
             lines = [x for x in self.format(record).splitlines() if x.strip()]
-            self.var.set(lines[0] if lines else "")
-        except (tk.TclError, RuntimeError, ValueError):
+            self.message.emit(lines[0] if lines else "")
+        except (RuntimeError, ValueError):
             self.handleError(record)
 
 
@@ -81,18 +83,70 @@ def selection_type(button, modifiers, dblclick: bool = False) -> str:
     return "normal"
 
 
-class RoiQuestWindow:
+class ContrastDialog(qt.Window):
+    """Custom contrast window with a black and a white slider.
+
+    MATLAB ``gfx.createContrastSelectionMenu`` + ``clbk.editCustomContrast``: sliders from 0 to 1.
+    ``on_change(black, white, moved)`` is called when a value changes, ``moved`` being
+    ``'black'`` or ``'white'``.
+    """
+
+    def __init__(self, parent, black: float, white: float, on_change: Callable[[float, float, str], None]):
+        super().__init__("Custom contrast", parent)
+        self.on_change = on_change
+        self._quiet = False
+        layout = QVBoxLayout(self)
+        layout.setSpacing(SIZE["gap"])
+        self.sliders = {}
+        for name, value in (("black", black), ("white", white)):
+            self.sliders[name] = SliderWithBox(0.0, 1.0, value, 0.01)
+            self.sliders[name].value_changed.connect(lambda _, moved=name: self.apply(moved))
+            layout.addLayout(qt.field(name.capitalize(), self.sliders[name]))
+        self.resize(420, 130)
+        self.show()
+
+    def values(self) -> tuple[float, float]:
+        return self.sliders["black"].value(), self.sliders["white"].value()
+
+    def apply(self, moved: str) -> None:
+        """Send the slider values (MATLAB ``contrastSliderChanged``)."""
+        if not self._quiet:
+            self.on_change(*self.values(), moved)
+
+    def set_values(self, black: float, white: float) -> None:
+        """Show other limits (after the session corrected them or the image changed)."""
+        self._quiet = True
+        for name, value in (("black", black), ("white", white)):
+            self.sliders[name].findChild(QDoubleSpinBox).setValue(value)
+        self._quiet = False
+
+
+def _without_commands(entries: list) -> list:
+    """What a menu looks like, to see whether it has to be built again."""
+    out = []
+    for e in entries:
+        if e[0] == "command":
+            out.append((e[1], e[3], bool(e[4])))
+        elif e[0] == "cascade":
+            out.append((e[1], _without_commands(e[2])))
+        elif e[0] == "separator":
+            out.append(e)
+        else:  # a menu: (label, entries)
+            out.append((e[0], _without_commands(e[1])))
+    return out
+
+
+class RoiQuestWindow(qt.Window):
     """RoiQuest's main window on a :class:`RoiQuestSession`.
 
     Parameters
     ----------
     session
         A loaded session.
-    master
-        Parent Tk widget; a hidden ``tk.Tk()`` root is created when omitted (and destroyed
-        when the window closes).
+    parent
+        Window that this one stays in front of (optional).
     dialogs
-        Object with the dialog methods of :class:`TkDialogs` (tests pass a fake).
+        Object with the methods of ``calliopy._qt.Dialogs`` (tests pass a fake).
 
     Notes
     -----
@@ -109,102 +163,85 @@ class RoiQuestWindow:
     (MATLAB hard-codes lab members' first names, which this public package does not ship).
     """
 
-    def __init__(self, session: RoiQuestSession, master: tk.Misc | None = None, *, dialogs=None):
-        self._own_root = master is None
-        if master is None:
-            master = tk.Tk()
-            master.withdraw()
-        self.root = master
-        self.session = session
-        self.top = tk.Toplevel(master)
-        self.top.title(TITLE)
-        self.top.configure(bg=_BG)
-        sw, sh = self.top.winfo_screenwidth(), self.top.winfo_screenheight()
-        w, h = sw // 2, sh // 2
-        self.top.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
-        self.dialogs = dialogs if dialogs is not None else TkDialogs(self.top)
+    message = Signal(str)
 
-        self.status = tk.StringVar(value="")
-        tk.Label(self.top, textvariable=self.status, anchor="w", bg=_BG, fg="#00cccc",
-                 font=("TkDefaultFont", 9)).pack(side="bottom", fill="x")
+    def __init__(self, session: RoiQuestSession, parent=None, *, dialogs=None):
+        super().__init__(TITLE, parent)
+        self.session = session
+        self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
+        screen = self.screen().availableGeometry()
+        w, h = max(screen.width() // 2, 700), max(screen.height() // 2, 500)
+
+        self.status = qt.label()
+        self.message.connect(self.status.setText)
         self.figure = Figure(figsize=(w / 100, h / 100), dpi=100, facecolor=(0.1, 0.1, 0.1))
-        self.canvas = FigureCanvasTkAgg(self.figure, master=self.top)
-        widget = self.canvas.get_tk_widget()
-        widget.configure(cursor="crosshair", bg=_BG, highlightthickness=0)
-        widget.pack(side="top", fill="both", expand=True)
-        # keys go to the canvas: give it the focus when the pointer enters or clicks
-        widget.bind("<Enter>", lambda e: widget.focus_set(), add="+")
-        widget.bind("<ButtonPress>", lambda e: widget.focus_set(), add="+")
+        self.canvas = qt.canvas_of(self.figure)  # it gets the keys
+        self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        self._waiting = False
         self.ax = self.figure.add_axes((0, 0, 1, 1))
         self.view = RoiQuestView(self.ax, session)
         for side in ("top", "bottom", "left", "right"):
             self.ax.spines[side].set_visible(False)
 
-        self.histogram_window: tk.Toplevel | None = None
-        self.histogram_canvas = None
+        self.histogram_window: qt.Window | None = None
         self.actiquest: ActiQuestWindow | None = None
         self.contrast_dialog: ContrastDialog | None = None
         self._ref_clicks: list | None = None
         self._swallow_release = False
         self._press_kind = "normal"
 
-        self.menubar = tk.Menu(self.top)
-        self.top.configure(menu=self.menubar)
-        self.menus: dict[str, tk.Menu] = {}
+        self.menubar = QMenuBar()
+        self.menus: dict[str, QMenu] = {}
         self.build_menus()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.setMenuBar(self.menubar)
+        layout.addWidget(self.canvas, 1)
+        self.status.setContentsMargins(SIZE["gap"], 2, SIZE["gap"], 2)
+        layout.addWidget(self.status)
+        self.resize(w, h)
 
         self.canvas.mpl_connect("button_press_event", self._on_press)
         self.canvas.mpl_connect("button_release_event", self._on_release)
         self.canvas.mpl_connect("scroll_event", self._on_scroll)
         self.canvas.mpl_connect("key_press_event", self._on_key)
-        self.top.protocol("WM_DELETE_WINDOW", self.close)
 
-        self._log_handler = _StatusHandler(self.status)
+        self._log_handler = _StatusHandler(self.message)
         log.addHandler(self._log_handler)
         if log.level == logging.NOTSET:
             log.setLevel(logging.INFO)
         self.redraw(Redraw.ALL)
-        widget.focus_set()
+        self.show()
+        self.canvas.setFocus()
 
     # ---------------------------------------------------------------------------------
     # window management
     # ---------------------------------------------------------------------------------
-    def exists(self) -> bool:
-        """True while the window is open."""
-        try:
-            return bool(self.top.winfo_exists())
-        except tk.TclError:
-            return False
-
     def raise_window(self) -> None:
         """Bring the window to the front (MATLAB ``figure(figs_img(1))``)."""
-        self.top.deiconify()
-        self.top.lift()
-        self.canvas.get_tk_widget().focus_set()
+        super().raise_window()
+        self.canvas.setFocus()
 
-    def close(self) -> None:
-        """Close the window and its helper windows."""
+    def closeEvent(self, event) -> None:
+        """Close the helper windows too."""
         global _WINDOW
-        for w in (self.actiquest, self.contrast_dialog):
+        super().closeEvent(event)
+        for w in (self.actiquest, self.contrast_dialog, self.histogram_window):
             if w is not None:
-                w.destroy()
-        if self.histogram_window is not None and self.histogram_window.winfo_exists():
-            self.histogram_window.destroy()
+                w.close()
         log.removeHandler(self._log_handler)
-        if self.exists():
-            self.top.destroy()
         if _WINDOW is self:
             _WINDOW = None
-        if self._own_root:
-            try:
-                self.root.quit()
-                self.root.destroy()
-            except tk.TclError:
-                pass
 
     def _busy(self, on: bool) -> None:
-        self.canvas.get_tk_widget().configure(cursor="watch" if on else "crosshair")
-        self.top.update_idletasks()
+        if on != self._waiting:
+            self._waiting = on
+            if on:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            else:
+                QApplication.restoreOverrideCursor()
+            self.repaint()
 
     def redraw(self, redraw: Redraw) -> None:
         """Update menus, artists and helper windows named by ``redraw``."""
@@ -217,9 +254,8 @@ class RoiQuestWindow:
             k = self.session.img_idx
             self.contrast_dialog.set_values(self.session.img_lo[k], self.session.img_hi[k])
         self.canvas.draw_idle()
-        if self.histogram_canvas is not None and self.histogram_window is not None \
-                and self.histogram_window.winfo_exists():
-            self.histogram_canvas.draw_idle()
+        if self.histogram_window is not None and self.histogram_window.exists():
+            self.histogram_window.canvas.draw_idle()
 
     def _do(self, fn: Callable[[], Redraw | None]) -> None:
         """Run a session action, show refusals and errors, redraw."""
@@ -339,44 +375,44 @@ class RoiQuestWindow:
             ]),
         ]
 
-    def _fill(self, menu: tk.Menu, entries: list) -> None:
+    def _fill(self, menu: QMenu, entries: list) -> None:
         for e in entries:
             if e[0] == "separator":
-                menu.add_separator()
+                menu.addSeparator()
             elif e[0] == "cascade":
-                sub = tk.Menu(menu, tearoff=0)
-                self._fill(sub, e[2])
-                menu.add_cascade(label=e[1], menu=sub)
+                self._fill(menu.addMenu(e[1]), e[2])
             else:
                 _, label, command, accel, enabled = e
-                menu.add_command(label=label, command=command, accelerator=accel or "",
-                                 state="normal" if enabled else "disabled")
+                # the key is only shown here: the canvas gets it, as all others (see key_press)
+                action = menu.addAction(f"{label}\t{accel}" if accel else label)
+                action.triggered.connect(lambda _=False, c=command: c())
+                action.setEnabled(bool(enabled))
 
     def build_menus(self) -> None:
         """(Re)build the menubar from the session state (enabled and visible items)."""
-        self.menubar.delete(0, "end")
+        spec = self._menu_spec()
+        shape = _without_commands(spec)
+        if shape == getattr(self, "_menus_shown", None):
+            return
+        self._menus_shown = shape
+        self.menubar.clear()
         self.menus = {}
-        for label, entries in self._menu_spec():
-            m = tk.Menu(self.menubar, tearoff=0)
-            self._fill(m, entries)
-            self.menubar.add_cascade(label=label, menu=m)
-            self.menus[label] = m
+        for label, entries in spec:
+            self.menus[label] = self.menubar.addMenu(label)
+            self._fill(self.menus[label], entries)
 
     def menu_structure(self) -> list:
         """The menubar as nested lists of ``(kind, label, accelerator, state)`` (for tests)."""
-        def walk(menu: tk.Menu) -> list:
+        def walk(menu: QMenu) -> list:
             out = []
-            last = menu.index("end")
-            for i in range(0 if last is None else last + 1):
-                kind = menu.type(i)
-                if kind == "separator":
+            for action in menu.actions():
+                label, _, accel = action.text().partition("\t")
+                if action.isSeparator():
                     out.append(("separator",))
-                elif kind == "cascade":
-                    sub = self.top.nametowidget(menu.entrycget(i, "menu"))
-                    out.append(("cascade", menu.entrycget(i, "label"), walk(sub)))
-                elif kind == "command":
-                    out.append(("command", menu.entrycget(i, "label"),
-                                menu.entrycget(i, "accelerator"), menu.entrycget(i, "state")))
+                elif action.menu() is not None:
+                    out.append(("cascade", label, walk(action.menu())))
+                else:
+                    out.append(("command", label, accel, "normal" if action.isEnabled() else "disabled"))
             return out
 
         return [(label, walk(m)) for label, m in self.menus.items()]
@@ -384,9 +420,12 @@ class RoiQuestWindow:
     def invoke_menu(self, *path: str) -> None:
         """Invoke a menu item by its labels, e.g. ``invoke_menu('ROIs', 'Select all')``."""
         menu = self.menus[path[0]]
-        for label in path[1:-1]:
-            menu = self.top.nametowidget(menu.entrycget(label, "menu"))
-        menu.invoke(path[-1])
+        for i, label in enumerate(path[1:], start=1):
+            action = next(a for a in menu.actions() if a.text().partition("\t")[0] == label)
+            if i == len(path) - 1:
+                action.trigger()
+            else:
+                menu = action.menu()
 
     # ---------------------------------------------------------------------------------
     # mouse, wheel, keys
@@ -487,13 +526,8 @@ class RoiQuestWindow:
 
     def show_figure_and_wait(self, fig: Figure, title: str) -> None:
         """Show a matplotlib figure in a window and wait until it is closed (MATLAB ``waitfor``)."""
-        top = tk.Toplevel(self.top)
-        top.title(title)
-        c = FigureCanvasTkAgg(fig, master=top)
-        c.get_tk_widget().pack(fill="both", expand=True)
-        c.draw()
-        top.grab_set()
-        top.wait_window()
+        window = qt.figure_window(fig, title, self)
+        window.wait()
 
     def save(self) -> None:
         """File > Save to AData (``clbk.saveToAdata`` with its dialogs)."""
@@ -598,16 +632,18 @@ class RoiQuestWindow:
     def edit_custom_contrast(self) -> None:
         """View > Contrast > Change custom contrast (slider window)."""
         if self.contrast_dialog is not None and self.contrast_dialog.exists():
-            self.contrast_dialog.top.lift()
+            self.contrast_dialog.raise_window()
             return
-        self.top.update_idletasks()
-        x, y = self.top.winfo_rootx(), self.top.winfo_rooty() + self.top.winfo_height() + 30
-        if y + 120 > self.top.winfo_screenheight():
-            x, y = 200, 200
         k = self.session.img_idx
-        self.contrast_dialog = ContrastDialog(self.top, self.session.img_lo[k],
-                                              self.session.img_hi[k], self._contrast_changed,
-                                              position=(x, y))
+        self.contrast_dialog = ContrastDialog(self, self.session.img_lo[k], self.session.img_hi[k],
+                                              self._contrast_changed)
+        self.contrast_dialog.move(self.x(), self._below(self.contrast_dialog.height()))
+
+    def _below(self, height: int) -> int:
+        """Where a window of this height fits under this one, or else over its lower end."""
+        under = self.frameGeometry().bottom() + SIZE["gap"]
+        end = self.screen().availableGeometry().bottom()
+        return under if under + height + 40 < end else end - height - 40
 
     def _contrast_changed(self, black: float, white: float, moved: str) -> None:
         self._do(lambda: self.session.set_custom_contrast(black, white, moved=moved))
@@ -657,32 +693,26 @@ class RoiQuestWindow:
 
     def open_histogram(self) -> None:
         """Key ``h``: histogram window below the main window (``clbk.createHistogram``)."""
-        if self.histogram_window is not None and self.histogram_window.winfo_exists():
+        if self.histogram_window is not None and self.histogram_window.exists():
             log.info("Histogram open already. Now updating it")
-            self.histogram_window.lift()
+            self.histogram_window.raise_window()
             self.view.histogram.update()
-            self.histogram_canvas.draw_idle()
+            self.histogram_window.canvas.draw_idle()
             return
-        self.top.update_idletasks()
-        w = max(self.top.winfo_width(), 200)
-        x = self.top.winfo_rootx()
-        y = self.top.winfo_rooty() + self.top.winfo_height() + 30
-        top = tk.Toplevel(self.top)
-        top.title("RoiQuest - Histogram")
-        top.geometry(f"{w}x100+{x}+{y}")
+        w = max(self.width(), 200)
         fig = Figure(figsize=(w / 100, 1.0), dpi=100, facecolor=(0.1, 0.1, 0.1))
-        canvas = FigureCanvasTkAgg(fig, master=top)
-        canvas.get_tk_widget().pack(fill="both", expand=True)
-        ax = fig.add_axes((0, 0, 1, 1))
-        self.view.histogram = HistogramView(ax, self.session)
-        self.histogram_window, self.histogram_canvas = top, canvas
+        window = qt.figure_window(fig, "RoiQuest - Histogram", self, toolbar=False)
+        window.resize(w, 100)
+        window.move(self.x(), self._below(100))
+        self.view.histogram = HistogramView(fig.add_axes((0, 0, 1, 1)), self.session)
 
         def closed():
             self.view.histogram = None
-            top.destroy()
 
-        top.protocol("WM_DELETE_WINDOW", closed)
-        canvas.draw_idle()
+        window.closed.connect(closed)
+        self.histogram_window = window
+        window.canvas.draw_idle()
+        self.canvas.setFocus()
         log.info("Opened image histogram.")
 
     # ---------------------------------------------------------------------------------
@@ -752,10 +782,8 @@ class RoiQuestWindow:
         nums = ",".join(str(i + 1) for i in idx)
         if self.actiquest is None or not self.actiquest.exists():
             log.info("Opening ActiQuest for ROIs: #[%s]", nums)
-            self.top.update_idletasks()
-            pos = (self.top.winfo_rootx() + 50, self.top.winfo_rooty(),
-                   max(self.top.winfo_width(), 400), max(self.top.winfo_height(), 300))
-            self.actiquest = ActiQuestWindow(self.top, rois, idx, pos)
+            self.actiquest = ActiQuestWindow(rois, idx, size=(max(self.width(), 400), max(self.height(), 300)))
+            self.actiquest.move(self.x() + 50, self.y())
         else:
             log.info("Updating ActiQuest with ROIs: #[%s]", nums)
             self.actiquest.load_new_rois(rois, idx)
@@ -894,7 +922,7 @@ def ask_load_original(dialogs, path, original) -> bool:
 
 
 def run(adata_path=None, *, expid: int | None = None, exp_log=None, adata_dir=None,
-        original_adata_path=None, roi_template_dir=None, block: bool = True, master=None,
+        original_adata_path=None, roi_template_dir=None, block: bool = True, parent=None,
         dialogs=None) -> RoiQuestWindow | None:
     """Open RoiQuest on an adata file or an ExpID (MATLAB ``RoiQuest(expId)``).
 
@@ -912,10 +940,9 @@ def run(adata_path=None, *, expid: int | None = None, exp_log=None, adata_dir=No
     roi_template_dir
         Folder of widefield ROI templates (``ROItemplate_library``).
     block
-        Run the Tk main loop until the window is closed. Use ``False`` inside an existing Tk
-        application or in tests.
-    master
-        Parent Tk widget (default: a new hidden root).
+        Return when the window is closed. Use ``False`` inside an application or in tests.
+    parent
+        Window that RoiQuest stays in front of (optional).
     dialogs
         Replacement dialog object (tests).
 
@@ -929,11 +956,8 @@ def run(adata_path=None, *, expid: int | None = None, exp_log=None, adata_dir=No
     if _WINDOW is not None and _WINDOW.exists():
         _WINDOW.raise_window()
         return _WINDOW
-    own_root = master is None
-    root = tk.Tk() if own_root else master
-    if own_root:
-        root.withdraw()
-    dlg = dialogs if dialogs is not None else TkDialogs(root)
+    qt.application()
+    dlg = dialogs if dialogs is not None else qt.Dialogs(parent)
     s = RoiQuestSession(exp_log=exp_log, adata_dir=adata_dir, roi_template_dir=roi_template_dir)
     if expid is not None:
         if s.exp_log is None or s.adata_dir is None:
@@ -945,15 +969,12 @@ def run(adata_path=None, *, expid: int | None = None, exp_log=None, adata_dir=No
         if adata_path is None:
             adata_path = dlg.askopenfilename("Select an AData file")
             if not adata_path:
-                if own_root:
-                    root.destroy()
                 return None
         path, orig = Path(adata_path), original_adata_path
     log.info("Loading AData file:\n\t- %s", path)
     s.load_new_adata(path, orig, load_original_rois=ask_load_original(dlg, path, orig))
-    win = RoiQuestWindow(s, master=root, dialogs=dialogs)
-    win._own_root = own_root
+    win = RoiQuestWindow(s, parent, dialogs=dialogs)
     _WINDOW = win
     if block:
-        root.mainloop()
+        win.wait()
     return win

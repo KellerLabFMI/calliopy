@@ -14,10 +14,10 @@ computational cores of :mod:`calliopy.rois`:
 - :func:`save_prefs`, :func:`load_prefs`: user preferences as JSON;
 - :func:`overlay_image`, :func:`overlay_text`, :func:`histogram_data`, :func:`colormap`:
   what is drawn, as arrays and strings;
-- :func:`run`, :class:`RoiQuestWindow`, :class:`ActiQuestWindow`: the tkinter windows
+- :func:`run`, :class:`RoiQuestWindow`, :class:`ActiQuestWindow`: the PySide6 windows
   (``python -m calliopy.roiquest <adata file>``).
 
-tkinter is imported only when a window is opened, so the session works without Tk. Stored ROI ``indices`` stay MATLAB's 1-based values;
+PySide6 is imported only when a window is opened, so the session works without it. Stored ROI ``indices`` stay MATLAB's 1-based values;
 every coordinate or index passed to a method is 0-based. Cellpose is optional
 (:func:`cellpose_available`).
 """
@@ -91,28 +91,28 @@ __all__ = [
 
 
 def run(adata_path=None, *, expid=None, exp_log=None, adata_dir=None, original_adata_path=None,
-        roi_template_dir=None, block=True, master=None, dialogs=None):
+        roi_template_dir=None, block=True, parent=None, dialogs=None):
     """Open the RoiQuest window, MATLAB ``RoiQuest(expId)``.
 
-    See :func:`calliopy.roiquest._tk.run` for the parameters: an adata file (or, with
+    See :func:`calliopy.roiquest._qt.run` for the parameters: an adata file (or, with
     ``exp_log`` and ``adata_dir``, an ExpID), the original file of a chronic series, the
-    widefield ROI template folder, and ``block=False`` to return without running the Tk
-    main loop. Returns the :class:`RoiQuestWindow` (the open one if RoiQuest is already open).
+    widefield ROI template folder, and ``block=False`` to return before the window
+    is closed. Returns the :class:`RoiQuestWindow` (the open one if RoiQuest is already open).
     """
-    from ._tk import run as _run
+    from ._qt import run as _run
 
     return _run(adata_path, expid=expid, exp_log=exp_log, adata_dir=adata_dir,
                 original_adata_path=original_adata_path, roi_template_dir=roi_template_dir,
-                block=block, master=master, dialogs=dialogs)
+                block=block, parent=parent, dialogs=dialogs)
 
 
 def __getattr__(name):
     if name == "RoiQuestWindow":
-        from ._tk import RoiQuestWindow
+        from ._qt import RoiQuestWindow
 
         return RoiQuestWindow
     if name == "ActiQuestWindow":
-        from ._tk_actiquest import ActiQuestWindow
+        from ._qt_actiquest import ActiQuestWindow
 
         return ActiQuestWindow
     raise AttributeError(f"module 'calliopy.roiquest' has no attribute {name!r}")

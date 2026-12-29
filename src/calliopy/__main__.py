@@ -22,8 +22,6 @@ def main(argv=None) -> int:
                    help=f"ExpLog SQLite file or ExpLog MAT-file (default: ${ENV_EXPLOG})")
     p.add_argument("--present-stacks-only", action="store_true",
                    help="start with 'process present stacks only' checked (missing='skip')")
-    p.add_argument("--theme", choices=("normal", "dark", "oldschool", "matrix"), default="normal",
-                   help="look of the window (can be changed in the window)")
     p.add_argument("--quiet", action="store_true", help="log warnings only")
     args = p.parse_args(argv)
     from .app._site import Site
@@ -42,17 +40,14 @@ def main(argv=None) -> int:
     if site.explog is not None and not site.explog.is_file():
         p.error(f"the ExpLog file does not exist: {site.explog}")
 
-    import matplotlib
+    try:
+        from .app._window import run
+    except ModuleNotFoundError as err:
+        if (err.name or "").partition(".")[0] not in ("PySide6", "shiboken6", "pyqtgraph"):
+            raise
+        p.error(f"the window needs the extra 'gui' (README.md): {err}")
 
-    if matplotlib.get_backend().lower() not in ("tkagg", "tkcairo"):
-        try:
-            matplotlib.use("TkAgg")
-        except (ImportError, ValueError):  # pragma: no cover - a non-Tk backend only loses the stack viewer
-            logging.getLogger("calliopy.app").warning("matplotlib cannot use TkAgg: Check reg viewers stay hidden")
-
-    from .app._window import run
-
-    run(site, missing="skip" if args.present_stacks_only else "error", block=True, theme_name=args.theme)
+    run(site, missing="skip" if args.present_stacks_only else "error", block=True)
     return 0
 
 

@@ -1,15 +1,15 @@
-"""The calliopy window in tkinter: the Data and Mice tabs, and the empty tabs of the next steps.
+"""The calliopy window (PySide6): the Data tab, and the frame around the other tabs.
 
-Port of the window of calliope ``kalliope.mlapp`` (the Mice and Project tabs are in files of their own), for its Data tab: user drop-down with the
-Alumni check box and the Ready lamp, project and mouse drop-downs, ExpIDs, StackIDs and
-Files lists, the data buttons and the info area. All state and logic live in
-:class:`~calliopy.app._session.CalliopySession`; this module turns widget events into
-session calls, asks MATLAB's questions with dialogs and redraws the lists.
+Port of the window of calliope ``kalliope.mlapp`` (the other tabs are in files of their own), for its
+Data tab: user drop-down with the Alumni check box and the Ready lamp, project and mouse drop-downs,
+ExpIDs, StackIDs and Files lists, the data buttons and the info area. All state and logic live in
+:class:`~calliopy.app._session.CalliopySession`; this module turns widget events into session calls,
+asks MATLAB's questions with dialogs and redraws the lists. The look comes from :mod:`calliopy.labstyle`.
 
 Long steps (Load, Register data, Calc act, check adata, Reload adata, List failed, the data
-part of Check reg) run in a worker thread: the Ready lamp is red while it runs, the action
-buttons are disabled, log lines appear in the info area, and an error is shown in a dialog
-and in the info area.
+part of Check reg) run in a worker thread: the window says "Working" while it runs, the action
+buttons are disabled, log lines appear in the info area, and an error is shown in the red strip
+until it is acknowledged, and in the info area.
 
 When the site has an :class:`~calliopy.app.Account`, the window opens first and signs in
 and reads the ExpLog in a worker thread. If that fails, everything that needs the ExpLog is
@@ -25,16 +25,29 @@ import re
 import subprocess
 import threading
 import time
-import tkinter as tk
 from collections import deque
 from collections.abc import Callable, Mapping
-from tkinter import ttk
 from typing import Any
 
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import _qt as qt
 from ..dataviewer import launch_viewer
+from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
-from . import _theme as theme
 from ._dispatch import inspect_adata
 from ._mice_tab import MiceTab
 from ._project_tab import ProjectTab
@@ -58,7 +71,9 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
-_LAMP = {"ready": "#22c55e", "busy": "#ef4444"}
+STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": ("to be deleted", "idle"),
+          "blue": ("has adata", "text_secondary"), "black": ("", "")}
+"""Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
 
 _MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
 _MSG_CALC = "Do you want to calculate activity for all data?"
@@ -66,7 +81,6 @@ _MSG_CHECK = "What do you want to check wid adata for?"
 _MSG_INSPECT = "What do you want to visualize?"
 _MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
 _MSG_CHECK_REG = "This looks like wid data - do you want to check the entire site or just selected expIDs?"
-
 
 class _QueueHandler(logging.Handler):
     """Puts formatted log records into a queue (any thread); the window shows them."""
@@ -81,78 +95,20 @@ class _QueueHandler(logging.Handler):
         except Exception:  # noqa: BLE001  # pragma: no cover - logging must not raise
             self.handleError(record)
 
-
-class _Tooltip:
-    """Text shown under a widget while the mouse is over it (``text`` may change)."""
-
-    def __init__(self, widget: tk.Widget, text: str = "", palette=None):
-        self.widget, self.text, self.top = widget, text, None
-        self.palette = palette or (lambda: theme.palette(theme.DEFAULT))
-        widget.bind("<Enter>", self.show, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-
-    def show(self, _event=None):
-        if not self.text or self.top is not None:
-            return
-        x = self.widget.winfo_rootx() + 10
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
-        self.top = tk.Toplevel(self.widget)
-        self.top.wm_overrideredirect(True)
-        self.top.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.top, text=self.text, background=self.palette().text, foreground=self.palette().surface,
-                 relief="flat", borderwidth=0, padx=8, pady=5, wraplength=320, justify="left").pack()
-
-    def hide(self, _event=None):
-        if self.top is not None:
-            self.top.destroy()
-            self.top = None
-
-
-class _TabTooltip(_Tooltip):
-    """Tooltip of the tabs of a notebook: ``text_of(name)`` for the tab under the mouse."""
-
-    def __init__(self, tabs: ttk.Notebook, text_of: Callable[[str], str], palette=None):
-        super().__init__(tabs, palette=palette)
-        self.text_of = text_of
-        tabs.bind("<Motion>", self.move, add="+")
-
-    def move(self, event) -> None:
-        try:
-            name = self.widget.tab(f"@{event.x},{event.y}", "text")
-        except tk.TclError:  # not on a tab
-            name = ""
-        text = self.text_of(name) if name else ""
-        if text != self.text:
-            self.hide()
-            self.text = text
-        self.show()
-
-    def show(self, _event=None):
-        if not self.text or self.top is not None:
-            return
-        super().show()
-        self.top.wm_geometry(f"+{self.widget.winfo_pointerx() + 12}+{self.widget.winfo_pointery() + 16}")
-
-
-class CalliopyWindow:
-    """The Data tab of calliopy around a :class:`CalliopySession`.
+class CalliopyWindow(qt.Window):
+    """The window of calliopy around a :class:`CalliopySession`.
 
     Parameters
     ----------
     session : CalliopySession
         Started session (:meth:`CalliopySession.startup` already called), or one that
         :meth:`sign_in` starts when its site has an account.
-    master : tk.Misc
-        Parent widget; the window is a ``Toplevel`` of it.
     dialogs : object, optional
-        Dialogs (``questdlg``, ``askstring``, ``errordlg``, ``msgbox``) as
-        :class:`calliopy.roiquest._tk_dialogs.TkDialogs`; tests pass a fake.
+        Dialogs (``questdlg``, ``askstring``, ``msgbox``, ``listdlg``) as
+        ``calliopy._qt.Dialogs``; tests pass a fake.
     threaded : bool, default True
         Run long steps in a worker thread. ``False`` runs them in the calling thread
         (tests).
-    theme_name : str, default 'normal'
-        Look of the window: 'normal', 'dark', 'oldschool' (MATLAB kalliope.mlapp) or
-        'matrix' (black and green); it can be changed in the window.
 
     Attributes
     ----------
@@ -171,25 +127,20 @@ class CalliopyWindow:
     ACTION_BUTTONS = ("load", "register", "check_reg", "fix_reg", "calc_act", "roi_data",
                       "check_adata", "reload_adata", "list_failed", *DATA_FUNCTIONS)
 
-    def __init__(self, session: CalliopySession, *, master: tk.Misc, dialogs=None,
-                 threaded: bool = True, theme_name: str = theme.DEFAULT):
-        if dialogs is None:
-            from ..roiquest._tk_dialogs import TkDialogs
-
-            dialogs = TkDialogs(master)
+    def __init__(self, session: CalliopySession, *, dialogs=None, threaded: bool = True):
+        super().__init__(TITLE)
         self.session = session
-        self.dialogs = dialogs
+        self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
         self.busy = False
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
-        self._notices: dict[str, ttk.Frame] = {}
+        self._notices: dict[str, QFrame] = {}
         self.last_problem: report.Problem | None = None
         self.steps: deque[str] = deque(maxlen=15)
         self.report_window: ReportWindow | None = None
         self.figures: list = []
         self.roiquest = None
-        self._own_root = False
         self._queue: queue.Queue = queue.Queue()
         self._handler = _QueueHandler(self._queue)
         self._handler.setFormatter(logging.Formatter("%(message)s"))
@@ -198,344 +149,237 @@ class CalliopyWindow:
         if self._logger.getEffectiveLevel() > logging.INFO:
             self._logger.setLevel(logging.INFO)
         self._logger.addHandler(self._handler)
-        self._after_id = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(100)
+        self._timer.timeout.connect(self._poll)
 
-        self.top = tk.Toplevel(master)
-        self.top.title(TITLE)
-        self.theme_name, self.palette = theme_name, theme.palette(theme_name)
-        self._listboxes: list[tk.Listbox] = []
-        self._combos: list[ttk.Combobox] = []
-        self._legend_dots: list = []
-        self.top.configure(bg=self.palette.bg)
-        self.fonts = theme.apply(self.top, self.palette)
-        self.top.minsize(760, 520)
-        self.top.geometry(f"1080x{min(860, max(720, self.top.winfo_screenheight() - 120))}")
-        self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
+        self.resize(1200, 860)
         if session.site.testing:
             self.notify("testing", "Testing version: raw data cannot be changed, and existing files in the adata folder "
                         "neither. Only files that calliopy has made itself can be changed.")
         self.refresh()
         self._poll()
+        self._timer.start()
 
     # ------------------------------------------------------------------ layout
-    def _card(self, parent, title: str, *, legend=None) -> ttk.Frame:
-        """White panel with a small caps title; returns the inner frame (grid column 0 grows)."""
-        card = ttk.Frame(parent, style="K.Card.TFrame", padding=(theme.PAD, 8, theme.PAD, theme.PAD))
-        card.columnconfigure(0, weight=1)
-        head = ttk.Frame(card, style="K.CardInner.TFrame", padding=0)
-        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        ttk.Label(head, text=title.upper(), style="K.Section.TLabel").pack(side="left")
-        if legend:
-            for text, colour in reversed(legend):
-                ttk.Label(head, text=text, style="K.Section.TLabel").pack(side="right", padx=(0, 8))
-                dot = ttk.Label(head, text="●", style="K.Section.TLabel",
-                                foreground=theme.status_colour(self.palette, colour))
-                dot.pack(side="right", padx=(0, 2))
-                self._legend_dots.append((dot, colour))
-        return card
-
-    def _scrolled(self, card: ttk.Frame, widget, row: int) -> None:
-        """Put ``widget`` in ``card`` at ``row`` (the row grows) with scroll bars shown only when needed."""
-        ys = theme.AutoScrollbar(card, orient="vertical", command=widget.yview, style="K.Vertical.TScrollbar")
-        xs = theme.AutoScrollbar(card, orient="horizontal", command=widget.xview,
-                                 style="K.Horizontal.TScrollbar")
-        widget.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
-        widget.grid(row=row, column=0, sticky="nsew")
-        ys.grid(row=row, column=1, sticky="ns", padx=(4, 0))
-        xs.grid(row=row + 1, column=0, sticky="ew", pady=(4, 0))
-        ys.grid_remove()
-        xs.grid_remove()
-        card.rowconfigure(row, weight=1)
-
-    def _list(self, card: ttk.Frame, row: int, **kw) -> tk.Listbox:
-        """Listbox in ``card`` at ``row``, see :meth:`_scrolled`."""
-        lb = tk.Listbox(card, exportselection=False, **kw)
-        theme.style_listbox(lb, self.fonts, self.palette)
-        self._scrolled(card, lb, row)
-        self._listboxes.append(lb)
-        return lb
-
-    def _combo(self, parent, var: tk.StringVar, width: int, **kw) -> ttk.Combobox:
-        cb = ttk.Combobox(parent, textvariable=var, state="readonly", width=width, **kw)
-        self._combos.append(cb)
-        return cb
-
-    # ------------------------------------------------------------------ themes
-    def set_theme(self, name: str) -> None:
-        """Switch to theme ``name`` (a key of :data:`calliopy.app._theme.THEMES`).
-
-        Raises
-        ------
-        ValueError
-            Unknown theme.
-        """
-        pal = theme.palette(name)
-        self.theme_name, self.palette = name, pal
-        self.fonts = theme.apply(self.top, pal)
-        self.top.configure(bg=pal.bg)
-        self.theme_var.set(pal.label)
-        for lb in self._listboxes:
-            theme.style_listbox(lb, self.fonts, pal)
-        theme.style_text(self.info, self.fonts, pal)
-        for cb in self._combos:
-            theme.restyle_combobox(cb, self.fonts, pal)
-        self.lamp.configure(bg=pal.header_bg)
-        for dot, colour in self._legend_dots:
-            dot.configure(foreground=theme.status_colour(pal, colour))
-        self._colour_exp_list()
-        self.mice_tab.colour_list()
-        self.project_tab.style()
-
-    def on_theme(self) -> None:
-        """Theme drop-down changed."""
-        label = self.theme_var.get()
-        name = next((k for k, p in theme.THEMES.items() if p.label == label), theme.DEFAULT)
-        self.set_theme(name)
-
-    def _colour_exp_list(self) -> None:
-        s = self.session
-        for i, colour in enumerate((s.exp_colours + ["black"] * len(s.exp_items))[:len(s.exp_items)]):
-            self.exp_list.itemconfig(i, foreground=theme.status_colour(self.palette, colour))
-
     def _build(self) -> None:
-        top = self.top
-        top.columnconfigure(0, weight=1)
-        top.rowconfigure(2, weight=1)
+        gap, session = SIZE["gap"], self.session
+        # top bar: who and what on the left, what the program is doing on the right
+        self.user_box = qt.Choice()
+        self.user_box.setMinimumWidth(180)
+        self.user_box.picked.connect(lambda _: self.on_user())
+        self.alumni_box = QCheckBox("Alumni")
+        self.alumni_box.setChecked(session.alumni)
+        self.alumni_box.clicked.connect(lambda: self.on_alumni())
+        bar = QFrame()
+        set_kind(bar, "bar")
+        line = QHBoxLayout(bar)
+        line.setSpacing(gap)
+        for part in (qt.label("User"), self.user_box, self.alumni_box):
+            line.addWidget(part)
+        line.addStretch(1)
+        self.who_text = qt.label("Not signed in")
+        self.sign_in_button = qt.button("Sign in", self.on_sign_in)
+        if session.site.account is not None:
+            line.addWidget(self.who_text)
+            line.addWidget(self.sign_in_button)
+        self.lamp = StatusDot("ok", "Ready")
+        self.lamp.setMinimumWidth(90)
+        line.addWidget(self.lamp)
+        self.report_button = qt.button("Report a problem", self.on_report)
+        line.addWidget(self.report_button)
 
-        # header: user and alumni on the left; ready lamp, theme and title on the right
-        bar = ttk.Frame(top, style="K.Header.TFrame", padding=(theme.PAD, 8))
-        bar.grid(row=0, column=0, sticky="ew")
-        bar.columnconfigure(2, weight=1)
-        self.user_var = tk.StringVar(value=self.session.user)
-        self.user_box = self._combo(bar, self.user_var, 22)
-        self.user_box.grid(row=0, column=0, sticky="w")
-        self.user_box.bind("<<ComboboxSelected>>", lambda e: self.on_user())
-        self.alumni_var = tk.BooleanVar(value=self.session.alumni)
-        self.alumni_box = ttk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni,
-                                          style="K.Header.TCheckbutton")
-        self.alumni_box.grid(row=0, column=1, padx=(10, 0))
-        if self.session.site.account is not None:
-            who = ttk.Frame(bar, style="K.Header.TFrame")
-            who.grid(row=0, column=2, sticky="e", padx=(0, 14))
-            self.who_text = ttk.Label(who, text="Not signed in", style="K.HeaderMuted.TLabel")
-            self.who_text.pack(side="left")
-            self.sign_in_button = ttk.Button(who, text="Sign in", command=self.on_sign_in, style="K.TButton")
-            self.sign_in_button.pack(side="left", padx=(8, 0))
-        self.lamp = tk.Canvas(bar, width=10, height=10, bg=self.palette.header_bg, highlightthickness=0)
-        self.lamp_item = self.lamp.create_oval(1, 1, 9, 9, fill=_LAMP["ready"], outline="")
-        self.lamp.grid(row=0, column=3, padx=(0, 6))
-        self.lamp_text = ttk.Label(bar, text="Ready", style="K.HeaderMuted.TLabel", width=8)
-        self.lamp_text.grid(row=0, column=4, sticky="w")
-        self.theme_var = tk.StringVar(value=self.palette.label)
-        self.theme_box = self._combo(bar, self.theme_var, 18, values=[p.label for p in theme.THEMES.values()])
-        self.theme_box.grid(row=0, column=5, padx=(8, 12))
-        self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.on_theme())
-        self.report_button = ttk.Button(bar, text="Report a problem", command=self.on_report, style="K.TButton")
-        self.report_button.grid(row=0, column=6, padx=(0, 12))
-        ttk.Label(bar, text="calliopy", style="K.Header.TLabel").grid(row=0, column=7, sticky="e")
+        self.problems = ProblemStrip()  # errors, until they are acknowledged
+        self.problems.findChild(QLabel).setTextFormat(Qt.TextFormat.PlainText)
+        self.notices = QVBoxLayout()  # lines that stay until they are dealt with (see notify)
+        self.notices.setSpacing(gap)
 
-        # messages that stay until they are dealt with (see notify)
-        self.notices = ttk.Frame(top, style="K.TFrame")
-        self.notices.grid(row=1, column=0, sticky="ew", padx=theme.PAD)
-        self.notices.columnconfigure(0, weight=1)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_data(), "Data")
+        self.mice_tab = MiceTab(self)
+        self.project_tab = ProjectTab(self)
+        self.tab_frames: dict[str, QWidget] = {}
+        for name in TAB_FUNCTIONS:
+            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": QWidget()}[name]
+            self.tabs.addTab(self.tab_frames[name], name)
+        self.tabs.currentChanged.connect(lambda _: self._show_tabs())
 
-        # body: tabs above, log below; Data is [left | actions]; both splitters can be dragged
-        vsplit = ttk.Panedwindow(top, orient="vertical", style="K.TPanedwindow")
-        vsplit.grid(row=2, column=0, sticky="nsew", padx=theme.PAD, pady=(theme.PAD, 0))
-        self.tabs = ttk.Notebook(vsplit, style="K.TNotebook")
-        vsplit.add(self.tabs, weight=4)
-        hsplit = ttk.Panedwindow(self.tabs, orient="horizontal", style="K.TPanedwindow")
-        self.tabs.add(hsplit, text="Data")
-        self.tab_frames = {name: ttk.Frame(self.tabs, style="K.TFrame") for name in TAB_FUNCTIONS}
-        for name, frame in self.tab_frames.items():
-            self.tabs.add(frame, text=name)
-        self.tab_tip = _TabTooltip(self.tabs, self._tab_problem, palette=lambda: self.palette)
-        self.mice_tab = MiceTab(self, self.tab_frames["Mice"])
-        self.project_tab = ProjectTab(self, self.tab_frames["Project"])
-        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self._show_tabs())
+        log_panel = Panel("Log")
+        self.info = QPlainTextEdit()
+        self.info.setReadOnly(True)
+        self.info.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        set_kind(self.info, "log")
+        log_panel.body.addWidget(self.info)
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(gap)
+        split.addWidget(self.tabs)
+        split.addWidget(log_panel)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        split.setSizes([680, 150])
 
-        left = ttk.Frame(hsplit, style="K.TFrame")
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(1, weight=1)
-        hsplit.add(left, weight=1)
+        self.status = qt.label()
+        content = QVBoxLayout()
+        content.setContentsMargins(gap, gap, gap, gap)
+        content.setSpacing(gap)
+        content.addWidget(self.problems)
+        content.addLayout(self.notices)
+        content.addWidget(split, 1)
+        content.addWidget(self.status)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(bar)
+        layout.addLayout(content, 1)
 
-        filters = ttk.Frame(left, style="K.TFrame")
-        filters.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        filters.columnconfigure(0, weight=2, uniform="filter")
-        filters.columnconfigure(1, weight=3, uniform="filter")
-        ttk.Label(filters, text="PROJECT", style="K.Field.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(filters, text="MOUSE", style="K.Field.TLabel").grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.project_var = tk.StringVar()
-        self.project_box = self._combo(filters, self.project_var, 12)
-        self.project_box.grid(row=1, column=0, sticky="ew")
-        self.project_box.bind("<<ComboboxSelected>>", lambda e: self.on_project())
-        self.mouse_var = tk.StringVar()
-        self.mouse_box = self._combo(filters, self.mouse_var, 18)
-        self.mouse_box.grid(row=1, column=1, sticky="ew", padx=(8, 0))
-        self.mouse_box.bind("<<ComboboxSelected>>", lambda e: self.on_mouse())
+    def _build_data(self) -> QWidget:
+        gap, session = SIZE["gap"], self.session
+        self.project_box, self.mouse_box = qt.Choice(), qt.Choice()
+        self.project_box.picked.connect(lambda _: self.on_project())
+        self.mouse_box.picked.connect(lambda _: self.on_mouse())
+        filters = QHBoxLayout()
+        filters.setSpacing(gap)
+        filters.addLayout(qt.field("Project", self.project_box), 2)
+        filters.addLayout(qt.field("Mouse", self.mouse_box), 3)
 
-        lists = ttk.Panedwindow(left, orient="vertical", style="K.TPanedwindow")
-        lists.grid(row=1, column=0, sticky="nsew")
-        legend = (("has adata file", "blue"), ("0", "red"), ("1", "magenta"), ("2", "green"))
-        exp_card = self._card(lists, "Experiments  ·  ExpID - SiteID - ACode - Comment", legend=legend)
-        self.exp_list = self._list(exp_card, 1, selectmode="extended", height=12, width=40)
-        self.exp_list.bind("<<ListboxSelect>>", lambda e: self.on_exp_ids())
-        lists.add(exp_card, weight=3)
-        lower = ttk.Frame(lists, style="K.TFrame")
-        lower.columnconfigure(0, weight=1)
-        lower.rowconfigure(0, weight=1)
-        lists.add(lower, weight=1)
-        stack_card = self._card(lower, "Stacks  ·  StackID comments")
-        stack_card.grid(row=0, column=0, sticky="nsew")
-        self.stack_list = self._list(stack_card, 1, height=5, width=30)
-        files_card = self._card(lower, "Files")
-        files_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        self.files_list = self._list(files_card, 1, selectmode="extended", height=5, width=18)
-        self.files_list.bind("<<ListboxSelect>>", lambda e: self.on_files())
+        self.exp_list = qt.TextList(several=True)
+        self.exp_list.changed.connect(self.on_exp_ids)
+        exp_panel = Panel("Experiments")
+        exp_panel.body.addWidget(qt.label("ExpID - SiteID - analysis code - comment"))
+        exp_panel.body.addWidget(self.exp_list, 1)
+        self.stack_list = qt.TextList()
+        stack_panel = Panel("Stacks")
+        stack_panel.body.addWidget(self.stack_list)
+        self.files_list = qt.TextList(several=True)
+        self.files_list.changed.connect(self.on_files)
+        files_panel = Panel("Files")
+        files_panel.body.addWidget(self.files_list)
+        lower = QWidget()
+        both = QHBoxLayout(lower)
+        both.setContentsMargins(0, 0, 0, 0)
+        both.setSpacing(gap)
+        both.addWidget(stack_panel, 3)
+        both.addWidget(files_panel, 2)
+        lists = QSplitter(Qt.Orientation.Vertical)
+        lists.setChildrenCollapsible(False)
+        lists.setHandleWidth(gap)
+        lists.addWidget(exp_panel)
+        lists.addWidget(lower)
+        lists.setStretchFactor(0, 3)
+        lists.setStretchFactor(1, 1)
+        lists.setSizes([360, 170])
 
-        right = ttk.Frame(hsplit, style="K.TFrame")
-        first, second = (ttk.Frame(right, style="K.TFrame") for _ in range(2))  # two columns of cards
-        for column, frame in enumerate((first, second)):
-            frame.columnconfigure(0, weight=1)
-            frame.grid(row=0, column=column, sticky="new", padx=(8, 0))
-        hsplit.add(right, weight=0)
+        self.buttons: dict[str, QPushButton] = {}
 
-        self.buttons: dict[str, ttk.Button] = {}
+        def button(panel, name, text, command, kind=""):
+            self.buttons[name] = qt.button(text, command, kind)
+            panel.body.addWidget(self.buttons[name])
 
-        def button(card, name, text, cmd, primary=False):
-            b = ttk.Button(card, text=text, command=cmd, cursor="hand2",
-                           style="K.Primary.TButton" if primary else "K.TButton")
-            b.grid(row=len(card.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=2)
-            self.buttons[name] = b
-            return b
-
-        reg = self._card(first, "Registration")
-        reg.grid(row=0, column=0, sticky="ew")
-        button(reg, "load", "Load", self.on_load, primary=True)
+        reg = Panel("Registration")
+        button(reg, "load", "Load", self.on_load, "primary")
         button(reg, "register", "Register data", self.on_register)
-        button(reg, "check_reg", "Check reg", self.on_check_reg)
-        self.fix_method_var = tk.StringVar(value=FIX_REG_METHODS[0])
-        self.fix_method_box = self._combo(reg, self.fix_method_var, 18, values=FIX_REG_METHODS)
-        self.fix_method_box.grid(row=len(reg.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=(6, 2))
-        self.fix_method_box.bind("<<ComboboxSelected>>", lambda e: self._update_fix_button())
-        button(reg, "fix_reg", "Fix reg", self.on_fix_reg)
-        self.fix_tip = _Tooltip(self.buttons["fix_reg"], palette=lambda: self.palette)
+        button(reg, "check_reg", "Check registration", self.on_check_reg)
+        self.fix_method_box = qt.Choice(FIX_REG_METHODS)
+        self.fix_method_box.currentTextChanged.connect(lambda _: self._update_fix_button())
+        reg.body.addWidget(self.fix_method_box)
+        button(reg, "fix_reg", "Fix registration", self.on_fix_reg)
 
-        act = self._card(first, "Activity")
-        act.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        act = Panel("Activity")
         button(act, "roi_data", "ROI data", self.on_roi_data)
-        button(act, "calc_act", "Calc act", self.on_calc_act)
+        button(act, "calc_act", "Calculate activity", self.on_calc_act)
 
-        adata = self._card(second, "Adata")
-        adata.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        adata = Panel("Adata")
         button(adata, "check_adata", "Check adata", self.on_check_adata)
         button(adata, "reload_adata", "Reload adata", self.on_reload_adata)
         button(adata, "list_failed", "List failed", self.on_list_failed)
 
-        codes = self._card(second, "ExpLog")
-        codes.grid(row=0, column=0, sticky="ew")
+        codes = Panel("ExpLog")
 
-        def choice(var, values, name, text, cmd):
-            line = ttk.Frame(codes, style="K.CardInner.TFrame")
-            line.grid(row=len(codes.grid_slaves()), column=0, columnspan=2, sticky="ew", pady=2)
-            line.columnconfigure(1, weight=1)
-            box = self._combo(line, var, 4, values=values)
-            box.grid(row=0, column=0, padx=(0, 4))
-            self.buttons[name] = ttk.Button(line, text=text, command=cmd, cursor="hand2", style="K.TButton")
-            self.buttons[name].grid(row=0, column=1, sticky="ew")
-            return box
+        def choice(box, name, text, command):
+            box.setFixedWidth(72)
+            self.buttons[name] = qt.button(text, command)
+            line = qt.row(box, stretch=False)
+            line.addWidget(self.buttons[name], 1)
+            codes.body.addLayout(line)
 
-        self.acode_var, self.status_choice = tk.StringVar(value=ACODES[0]), tk.StringVar(value="0")
-        choice(self.acode_var, ACODES, "set_acode", "Set acode", self.on_set_acode).configure(state="normal")
-        choice(self.status_choice, ("0", "1"), "set_status", "Set check", self.on_set_status)
+        self.acode_box, self.status_box = qt.Choice(ACODES, free=True), qt.Choice(("0", "1"))
+        choice(self.acode_box, "set_acode", "Set analysis code", self.on_set_acode)
+        choice(self.status_box, "set_status", "Set check", self.on_set_status)
         button(codes, "reset_status", "Reset check", self.on_reset_status)
         button(codes, "inspect_failed", "Inspect failed", self.on_inspect_failed)
-        button(codes, "mark_deletion", "Mark for deletion", self.on_mark_deletion)
-        if self.session.site.testing:
-            _Tooltip(self.buttons["mark_deletion"], "Off in the testing version", palette=lambda: self.palette)
+        button(codes, "mark_deletion", "Mark for deletion", self.on_mark_deletion, "danger")
+        if session.site.testing:
+            self.buttons["mark_deletion"].setToolTip("Off in the testing version")
         for name, functions in DATA_FUNCTIONS.items():
-            if not any(map(self.session.site.save_function, functions)):
-                _Tooltip(self.buttons[name], f"This installation supplies no function {' or '.join(functions)}",
-                         palette=lambda: self.palette)
+            if not any(map(session.site.save_function, functions)):
+                self.buttons[name].setToolTip(f"This installation supplies no function {' or '.join(functions)}")
 
-        opts = self._card(first, "Options")
-        opts.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self.present_var = tk.BooleanVar(value=self.session.missing == "skip")
-        ttk.Checkbutton(opts, text="Process present stacks only", variable=self.present_var,
-                        command=self.on_present_only, style="K.Card.TCheckbutton").grid(row=1, column=0, sticky="w")
-        self.continue_var = tk.BooleanVar(value=not self.session.stop_on_error)
-        ttk.Checkbutton(opts, text="Continue after errors", variable=self.continue_var,
-                        command=self.on_continue, style="K.Card.TCheckbutton").grid(row=2, column=0, sticky="w")
+        self.present_box, self.continue_box = QCheckBox("Process present stacks only"), QCheckBox("Continue after errors")
+        self.present_box.setChecked(session.missing == "skip")
+        self.continue_box.setChecked(not session.stop_on_error)
+        self.present_box.toggled.connect(lambda _: self.on_present_only())
+        self.continue_box.toggled.connect(lambda _: self.on_continue())
+        options = Panel("Options")
+        options.body.addWidget(self.present_box)
+        options.body.addWidget(self.continue_box)
 
-        log_card = self._card(vsplit, "Log")
-        self.info = tk.Text(log_card, height=6, state="disabled", wrap="none")
-        theme.style_text(self.info, self.fonts, self.palette)
-        self._scrolled(log_card, self.info, 1)
-        vsplit.add(log_card, weight=1)
-
-        # status bar: last message and a busy indicator
-        status = ttk.Frame(top, style="K.Status.TFrame", padding=(14, 6))
-        status.grid(row=3, column=0, sticky="ew", pady=(theme.PAD, 0))
-        status.columnconfigure(0, weight=1)
-        self.status_var = tk.StringVar(value="")
-        ttk.Label(status, textvariable=self.status_var, style="K.Status.TLabel", anchor="w").grid(
-            row=0, column=0, sticky="ew")
-        self.progress = ttk.Progressbar(status, mode="indeterminate", length=140,
-                                        style="K.Horizontal.TProgressbar")
-        self.progress.grid(row=0, column=1, sticky="e")
-        self.progress.grid_remove()
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, gap, 0, 0)
+        layout.setSpacing(gap)
+        left = QVBoxLayout()
+        left.setSpacing(gap)
+        left.addLayout(filters)
+        left.addWidget(lists, 1)
+        layout.addLayout(left, 1)
+        for panels in ((reg, act, options), (codes, adata)):
+            column = QVBoxLayout()
+            column.setSpacing(gap)
+            for panel in panels:
+                panel.setFixedWidth(232)
+                column.addWidget(panel)
+            column.addStretch(1)
+            layout.addLayout(column)
+        return page
 
     # ------------------------------------------------------------------ redraw
     def refresh(self) -> None:
         """Copy the session's lists into the widgets."""
         s = self.session
-        self.user_box.configure(values=s.users)
-        self.user_var.set(s.user)
-        self.project_box.configure(values=s.projects)
-        self.project_var.set(s.project)
-        self.mouse_box.configure(values=s.mice)
-        self.mouse_var.set(s.mouse)
-        self.exp_list.delete(0, "end")
-        for text in s.exp_items:
-            self.exp_list.insert("end", text)
-        self._colour_exp_list()
-        for i in s.exp_selection:
-            self.exp_list.selection_set(i)
-        if s.exp_selection:
-            self.exp_list.see(s.exp_selection[0])
-        self.stack_list.delete(0, "end")
-        for text in s.stack_items:
-            self.stack_list.insert("end", text)
-        self.files_list.delete(0, "end")
-        for text in s.file_types:
-            self.files_list.insert("end", text)
-        for i in s.file_selection:
-            self.files_list.selection_set(i)
-        self.top.title(f"{s.mouse}" if s.mouse else TITLE)
+        self.user_box.set_items(s.users)
+        self.user_box.set_text(s.user)
+        self.project_box.set_items(s.projects)
+        self.project_box.set_text(s.project)
+        self.mouse_box.set_items(s.mice)
+        self.mouse_box.set_text(s.mouse)
+        self.exp_list.fill(s.exp_items, [STATES[c] for c in s.exp_colours])
+        self.exp_list.choose(s.exp_selection)
+        self.stack_list.fill(s.stack_items)
+        self.files_list.fill(s.file_types)
+        self.files_list.choose(s.file_selection)
+        self.setWindowTitle(f"{s.mouse} - {TITLE}" if s.mouse else TITLE)
         self._show_info()
         self._update_buttons()
         self._show_tabs()
 
     def _show_tabs(self) -> None:
-        self.mice_tab.show()
-        self.project_tab.show()
+        for tab in (self.mice_tab, self.project_tab):
+            tab.show_user()
 
     def _show_info(self) -> None:
-        self.info.configure(state="normal")
-        self.info.delete("1.0", "end")
-        self.info.insert("1.0", "\n".join(self.session.info_lines))
-        self.info.configure(state="disabled")
+        text = "\n".join(self.session.info_lines)
+        if text != self.info.toPlainText():
+            self.info.setPlainText(text)
 
     def _update_fix_button(self) -> None:
-        ok, why = self.session.fix_reg_available(self.fix_method_var.get())
-        self.fix_tip.text = "" if ok else f"Not available in calliopy: {why}"
+        method = self.fix_method_box.text()
+        ok, why = self.session.fix_reg_available(method)
+        self.buttons["fix_reg"].setToolTip("" if ok else f"Not available in calliopy: {why}")
         if not self.busy:
-            self.buttons["fix_reg"].configure(state="normal" if ok and self._has_exp() else "disabled")
-        if not ok:
-            self.status_var.set(f"Fix reg '{self.fix_method_var.get()}' is not available: {why}")
-        else:
-            self.status_var.set("")
+            self.buttons["fix_reg"].setEnabled(ok and self._has_exp())
+        self.status.setText("" if ok else f"Fix registration '{method}' is not available: {why}")
 
     def _has_exp(self) -> bool:
         return bool(self.session.exp_selection)
@@ -549,23 +393,24 @@ class CalliopyWindow:
 
     def _update_tabs(self) -> None:
         for name, frame in self.tab_frames.items():
-            self.tabs.tab(frame, state="disabled" if self._tab_problem(name) else "normal")
-        if self._tab_problem(self.tabs.tab("current", "text")):
-            self.tabs.select(0)
+            i, why = self.tabs.indexOf(frame), self._tab_problem(name)
+            self.tabs.setTabEnabled(i, not why)
+            self.tabs.setTabToolTip(i, why)
+        if self._tab_problem(self.tabs.tabText(self.tabs.currentIndex())):
+            self.tabs.setCurrentIndex(0)
 
     def _update_buttons(self) -> None:
         self._update_tabs()
         self.mice_tab.update_state()
         self.project_tab.update_state()
         usable = not self.busy and not self.explog_problem
-        for box in (self.user_box, self.project_box, self.mouse_box):
-            box.configure(state="readonly" if usable else "disabled")
-        self.alumni_box.configure(state="normal" if usable else "disabled")
+        for box in (self.user_box, self.project_box, self.mouse_box, self.alumni_box):
+            box.setEnabled(usable)
         if self.session.site.account is not None:
             self._update_sign_in()
         if not usable:
             for b in self.buttons.values():
-                b.configure(state="disabled")
+                b.setEnabled(False)
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
@@ -580,19 +425,13 @@ class CalliopyWindow:
                 ok = ok and any(map(self.session.site.save_function, DATA_FUNCTIONS[name]))
             if name == "mark_deletion":
                 ok = ok and not self.session.site.testing
-            b.configure(state="normal" if ok else "disabled")
+            b.setEnabled(ok)
         self._update_fix_button()
 
     def set_ready(self, ready: bool) -> None:
-        """Ready lamp green (True) or red (False), MATLAB ``app.Ready.Color``."""
-        self.lamp.itemconfig(self.lamp_item, fill=_LAMP["ready" if ready else "busy"])
-        self.lamp_text.configure(text="Ready" if ready else "Working")
-        if ready:
-            self.progress.stop()
-            self.progress.grid_remove()
-        else:
-            self.progress.grid()
-            self.progress.start(12)
+        """MATLAB ``app.Ready.Color``: "Ready" or "Working"."""
+        self.lamp.set_status(*(("ok", "Ready") if ready else ("active", "Working")))
+        self.lamp.repaint()  # a short step in this thread would not show it otherwise
 
     # ------------------------------------------------------------------ messages that stay
     def notify(self, key: str, text: str, button: str = "", command: Callable[[], Any] | None = None) -> None:
@@ -606,31 +445,31 @@ class CalliopyWindow:
     def _show_notice(self, key: str, text: str, button: str, command) -> None:
         old = self._notices.pop(key, None)
         if old is not None:
-            old.destroy()
+            self.notices.removeWidget(old)
+            old.hide()
+            old.deleteLater()
         if text:
-            line = ttk.Frame(self.notices, style="K.Card.TFrame", padding=(theme.PAD, 6))
-            line.columnconfigure(0, weight=1)
-            label = ttk.Label(line, text=text, style="K.Notice.TLabel", wraplength=800, justify="left")
-            label.grid(row=0, column=0, sticky="w")
+            frame = QFrame()
+            set_kind(frame, "panel")
+            line = QHBoxLayout(frame)
+            line.setContentsMargins(SIZE["padding"], SIZE["gap"], SIZE["padding"], SIZE["gap"])
+            line.addWidget(qt.label(text, "", wrap=True), 1)
             if command is not None:
-                ttk.Button(line, text=button, command=command, style="K.TButton").grid(row=0, column=1, padx=(10, 0))
-            self._notices[key] = line
-        for row, line in enumerate(self._notices.values()):
-            line.grid(row=row, column=0, sticky="ew", pady=(theme.PAD, 0))
-        if not self._notices:  # an empty frame keeps its last height otherwise
-            self.notices.configure(height=1)
+                line.addWidget(qt.button(button, command))
+            self.notices.addWidget(frame)
+            self._notices[key] = frame
 
     # ------------------------------------------------------------------ who is there
     def _update_sign_in(self) -> None:
         account = self.session.site.account
         if self.signed_in_as:
-            self.who_text.configure(text=f"Signed in: {self.signed_in_as}")
-            self.sign_in_button.configure(text="Switch person")
+            self.who_text.setText(f"Signed in: {self.signed_in_as}")
+            self.sign_in_button.setText("Switch person")
         else:
-            self.who_text.configure(text="Signing in ..." if self.busy else "Not signed in")
-            self.sign_in_button.configure(text="Sign in")
+            self.who_text.setText("Signing in ..." if self.busy else "Not signed in")
+            self.sign_in_button.setText("Sign in")
         can = not self.busy and (not self.signed_in_as or account.sign_out is not None)
-        self.sign_in_button.configure(state="normal" if can else "disabled")
+        self.sign_in_button.setEnabled(can)
 
     def sign_in(self, *, as_someone_else: bool = False) -> None:
         """Sign in with the site's :class:`~calliopy.app.Account` and read the ExpLog lists."""
@@ -649,14 +488,14 @@ class CalliopyWindow:
 
         def done(who):
             self.signed_in_as, self.explog_problem = str(who), ""
-            self.status_var.set("")
+            self.status.setText("")
             self.notify("explog", "")
             self.refresh()
 
         def failed(err):
             self.explog_problem = f"ExpLog cannot be used: {err}"
             self.last_problem = report.Problem("Signing in", err)
-            self.status_var.set("")
+            self.status.setText("")
             log.error(self.explog_problem)
             self.notify("explog", self.explog_problem, "Try again", self.sign_in)
             self.refresh()
@@ -682,7 +521,7 @@ class CalliopyWindow:
         """Button "Report a problem"; the text is about the last error, if there was one."""
         if self.report_window is None:
             self.report_window = ReportWindow(self)
-        self.report_window.top.lift()
+        self.report_window.raise_window()
 
     # ------------------------------------------------------------------ jobs
     def _poll(self) -> None:
@@ -691,7 +530,7 @@ class CalliopyWindow:
             while True:
                 kind, payload = self._queue.get_nowait()
                 if kind == "log":
-                    for line in str(payload).splitlines():
+                    for line in reversed(str(payload).splitlines()):  # each goes on top
                         if line.strip():
                             self.session.update_info(line)
                             changed = True
@@ -713,17 +552,12 @@ class CalliopyWindow:
                     self._show_notice(*payload)
                 elif kind == "step":
                     who, step = payload
-                    self.who_text.configure(text=who)
-                    self.status_var.set(step)
+                    self.who_text.setText(who)
+                    self.status.setText(step)
         except queue.Empty:
             pass
         if changed:
             self._show_info()
-        self._cancel_poll()  # a job that a finished job started may have polled as well
-        try:
-            self._after_id = self.top.after(100, self._poll)
-        except tk.TclError:  # window destroyed
-            self._after_id = None
 
     def _finish(self) -> None:
         self.busy = False
@@ -737,10 +571,10 @@ class CalliopyWindow:
         log.error(msg)
         self.session.update_info(msg)
         self._show_info()
-        self.dialogs.errordlg("calliopy", msg)
+        self.problems.add(msg)
 
     def _guard(self, fn: Callable[[], Any], label: str = "calliopy") -> Any:
-        """Run a quick step in the Tk thread, showing an error instead of raising."""
+        """Run a quick step in the GUI thread, showing an error instead of raising."""
         try:
             return fn()
         except Exception as err:  # noqa: BLE001 - shown to the user, not swallowed
@@ -749,9 +583,9 @@ class CalliopyWindow:
 
     def run_job(self, label: str, fn: Callable[[], Any], on_done: Callable[[Any], None] | None = None,
                 on_error: Callable[[Exception], None] | None = None) -> None:
-        """Run ``fn`` in a worker thread (lamp red, buttons disabled); ``on_done(result)`` in Tk.
+        """Run ``fn`` in a worker thread ("Working", buttons disabled); ``on_done(result)`` in the GUI thread.
 
-        ``on_error(error)`` replaces the dialog that shows an error.
+        ``on_error(error)`` replaces the red strip that shows an error.
 
         Raises
         ------
@@ -764,12 +598,12 @@ class CalliopyWindow:
         self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {label}")
         self.set_ready(False)
         self._update_buttons()
-        self.status_var.set(f"{label} ...")
+        self.status.setText(f"{label} ...")
 
         def work():
             try:
                 result = fn()
-            except Exception as err:  # noqa: BLE001 - reported in the Tk thread
+            except Exception as err:  # noqa: BLE001 - reported in the GUI thread
                 self._queue.put(("error", (label, err, on_error)))
             else:
                 self._queue.put(("done", (on_done, result)))
@@ -782,29 +616,20 @@ class CalliopyWindow:
 
     def drain(self) -> None:
         """Process queued log lines and finished jobs now (tests; the poll loop does it)."""
-        self._cancel_poll()
         self._poll()
-
-    def _cancel_poll(self) -> None:
-        if self._after_id is not None:
-            try:
-                self.top.after_cancel(self._after_id)
-            except tk.TclError:
-                pass
-            self._after_id = None
 
     def wait(self, timeout: float = 60.0) -> None:
         """Wait until the running job has finished and was processed (tests)."""
         end = time.monotonic() + timeout
         while self.busy and time.monotonic() < end:
-            self.top.update()
+            qt.application().processEvents()
             time.sleep(0.02)
             self.drain()
 
     # ------------------------------------------------------------------ selection events
     def on_user(self) -> None:
         """MATLAB ``UserDropDownValueChanged``."""
-        uname = self.user_var.get()
+        uname = self.user_box.text()
         if not uname or uname == self.session.users[0]:
             return
         self.set_ready(False)
@@ -814,26 +639,27 @@ class CalliopyWindow:
 
     def on_alumni(self) -> None:
         """MATLAB ``AlumniCheckBoxValueChanged``."""
-        self._guard(lambda: self.session.set_alumni(self.alumni_var.get()), "Alumni")
-        self.user_box.configure(values=self.session.users)
+        self._guard(lambda: self.session.set_alumni(self.alumni_box.isChecked()), "Alumni")
+        self.user_box.set_items(self.session.users)
+        self.user_box.set_text(self.session.user)
 
     def on_project(self) -> None:
         """MATLAB ``DataProjectDropDownValueChanged``."""
         self.set_ready(False)
-        self._guard(lambda: self.session.project_changed(self.project_var.get()), "Project")
+        self._guard(lambda: self.session.project_changed(self.project_box.text()), "Project")
         self.set_ready(True)
         self.refresh()
 
     def on_mouse(self) -> None:
         """MATLAB ``DataMiceDropDownValueChanged``."""
         self.set_ready(False)
-        self._guard(lambda: self.session.mice_changed(self.mouse_var.get()), "Mice")
+        self._guard(lambda: self.session.mice_changed(self.mouse_box.text()), "Mice")
         self.set_ready(True)
         self.refresh()
 
     def on_exp_ids(self) -> None:
         """MATLAB ``ExpIDsListBoxValueChanged``."""
-        sel = list(self.exp_list.curselection())
+        sel = self.exp_list.chosen()
         if not sel or sel == self.session.exp_selection:
             return
         self.set_ready(False)
@@ -842,13 +668,13 @@ class CalliopyWindow:
         self.refresh()
 
     def on_files(self) -> None:
-        self.session.files_changed(list(self.files_list.curselection()))
+        self.session.files_changed(self.files_list.chosen())
 
     def on_present_only(self) -> None:
-        self.session.missing = "skip" if self.present_var.get() else "error"
+        self.session.missing = "skip" if self.present_box.isChecked() else "error"
 
     def on_continue(self) -> None:
-        self.session.stop_on_error = not self.continue_var.get()
+        self.session.stop_on_error = not self.continue_box.isChecked()
 
     # ------------------------------------------------------------------ buttons
     def _ask_batch(self, title: str, message: str, default: str) -> Any:
@@ -885,7 +711,7 @@ class CalliopyWindow:
             self.last_problem = report.Problem(self.steps[-1].partition("  ")[2] if self.steps else "Batch", r.error)
         self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
         self.refresh()
-        self.status_var.set("")
+        self.status.setText("")
 
     def on_load(self) -> None:
         """Open the data viewer with the selected file types (MATLAB ``DataLoadButtonPushed`` loads
@@ -904,7 +730,7 @@ class CalliopyWindow:
                 raise RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
             return len(files)
 
-        self.run_job("Load", view, lambda n: self.status_var.set(f"Exp {exp[0]} opens in the viewer: {n} files"))
+        self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"))
 
     def on_register(self) -> None:
         """MATLAB ``RegisterdataButtonPushed``."""
@@ -953,10 +779,10 @@ class CalliopyWindow:
                 for line in lines:
                     log.warning(line)
             self.last_problem = report.Problem(title, RuntimeError("; ".join(lines)))
-            self.dialogs.errordlg(title, f"{head}\n{bullets(lines)}")
+            self.problems.add(f"{title}: {head}\n{bullets(lines)}")
 
         def checked(answer: SaveReport):
-            self.status_var.set("")
+            self.status.setText("")
             if answer.errors or not answer.changes:
                 refused("Nothing was saved.", [*answer.errors, *answer.warnings] or ["There is nothing to change."])
                 return
@@ -967,7 +793,7 @@ class CalliopyWindow:
                 self.run_job(title, lambda: save(form, dry_run=False), saved, lost)
 
         def saved(answer: SaveReport):
-            self.status_var.set("")
+            self.status.setText("")
             for line in (*answer.warnings, *(answer.changes if answer.saved else ())):
                 log.info(line)
             if answer.errors or not answer.saved:
@@ -977,7 +803,7 @@ class CalliopyWindow:
             done()
 
         def lost(err: Exception):  # a part may have been saved: show what is there now
-            self.status_var.set("")
+            self.status.setText("")
             self._error(title, err)
             (failed or done)()
 
@@ -991,7 +817,7 @@ class CalliopyWindow:
 
     def on_set_acode(self) -> None:
         """MATLAB ``SetacodeButtonPushed``."""
-        form = {"exp_ids": self.session.selected_exp_ids.tolist(), "code": self.acode_var.get().strip()}
+        form = {"exp_ids": self.session.selected_exp_ids.tolist(), "code": self.acode_box.text().strip()}
         self.check_and_save("Set acode", "set_analysis_code", form, self.reload_experiments)
 
     def _set_status(self, title: str, status: int | None) -> None:
@@ -1000,7 +826,7 @@ class CalliopyWindow:
 
     def on_set_status(self) -> None:
         """MATLAB ``setwidadatacheckButtonPushed``."""
-        self._set_status("Set check", int(self.status_choice.get()))
+        self._set_status("Set check", int(self.status_box.text()))
 
     def on_reset_status(self) -> None:
         """MATLAB ``resetwidcheckButtonPushed``."""
@@ -1041,7 +867,7 @@ class CalliopyWindow:
     def _inspect(self, exp_ids: list[int]) -> None:
         """Ask about the first of ``exp_ids``, save "passed" on yes, and go on with the others."""
         if not exp_ids:
-            self.status_var.set("")
+            self.status.setText("")
             self.reload_experiments()
             return
         exp_id, *others = exp_ids
@@ -1068,13 +894,13 @@ class CalliopyWindow:
 
     def ask_inspected(self, decision, n_others: int) -> bool:
         """Show the figures of an experiment and ask; True after "yes" (written into the adata file)."""
-        from ..viewers._tk_alignment import AlignmentDecisionWindow
+        from ..viewers._qt_alignment import AlignmentDecisionWindow
 
         self.busy = True  # nothing else may start while the question is open
         self._update_buttons()
-        self.status_var.set(f"Inspect exp {decision.exp_id}" + (f", {n_others} more" if n_others else ""))
+        self.status.setText(f"Inspect exp {decision.exp_id}" + (f", {n_others} more" if n_others else ""))
         try:
-            win = AlignmentDecisionWindow(decision, self.top, dialogs=self.dialogs)
+            win = AlignmentDecisionWindow(decision, self, dialogs=self.dialogs)
             win.wait()
         finally:
             self._finish()
@@ -1126,24 +952,14 @@ class CalliopyWindow:
             self.show_figure(compare_wid_frames(*frames.ch_map), "Check reg - channel map")
 
     def show_figure(self, fig, title: str):
-        """Show a matplotlib Figure in a new window of this application."""
-        from matplotlib.backends.backend_tkagg import (
-            FigureCanvasTkAgg,
-            NavigationToolbar2Tk,
-        )
-
-        top = tk.Toplevel(self.top)
-        top.title(title)
-        canvas = FigureCanvasTkAgg(fig, master=top)
-        NavigationToolbar2Tk(canvas, top).update()
-        canvas.get_tk_widget().pack(fill="both", expand=True)
-        canvas.draw()
-        self.figures.append((top, fig))
-        return top
+        """Show a matplotlib Figure in a new window."""
+        window = qt.figure_window(fig, title)
+        self.figures.append(window)
+        return window
 
     def on_fix_reg(self) -> None:
         """MATLAB ``FixregButtonPushed`` ("Wid - Manual" only, see :data:`FIX_REG_UNAVAILABLE`)."""
-        method = self.fix_method_var.get()
+        method = self.fix_method_box.text()
         ok, why = self.session.fix_reg_available(method)
         if not ok:
             self.dialogs.msgbox("Fix reg", f"'{method}' is not available in calliopy: {why}", "warn")
@@ -1158,7 +974,7 @@ class CalliopyWindow:
         from ..viewers import run_register_widefield_exp_manual
 
         win = self._guard(lambda: run_register_widefield_exp_manual(
-            path, origin, block=False, master=self.top,
+            path, origin, block=False, parent=None,
             dialogs=self.dialogs if self._fake_dialogs() else None), "Fix reg")
         if win is not None:
             self.figures.append(win)
@@ -1184,50 +1000,42 @@ class CalliopyWindow:
 
                 self.roiquest = self._guard(lambda: run_roiquest(
                     path, original_adata_path=orig, exp_log=self.session.site.exp_log_of,
-                    adata_dir=self.session.site.adata_dir, block=False, master=self.top,
+                    adata_dir=self.session.site.adata_dir, block=False, parent=None,
                     dialogs=self.dialogs if self._fake_dialogs() else None), "ROI data")
         finally:
             self.set_ready(True)
 
     def _fake_dialogs(self) -> bool:
-        return type(self.dialogs).__name__ != "TkDialogs"
+        return not isinstance(self.dialogs, qt.Dialogs)
 
     # ------------------------------------------------------------------ teardown
-    def exists(self) -> bool:
-        try:
-            return bool(self.top.winfo_exists())
-        except tk.TclError:
-            return False
+    def mainloop(self) -> None:
+        """Run calliopy until its windows are closed."""
+        import matplotlib
 
-    def close(self) -> None:
-        """Close the window (and its figure windows); the Tk root too if :func:`run` made it."""
+        matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
+        super().mainloop()
+
+    def closeEvent(self, event) -> None:
+        """Close the figure windows too. A step that is running goes on until Python ends."""
+        if self.busy and self.threaded and self.dialogs.questdlg(
+                TITLE, f"This is still running: {self.steps[-1].partition('  ')[2] if self.steps else 'a step'}. Close calliopy and stop it?",
+                ["Close calliopy", CANCEL], CANCEL) != "Close calliopy":
+            event.ignore()
+            return
         self._logger.removeHandler(self._handler)
         self._logger.setLevel(self._old_level)
-        self._cancel_poll()
-        for item in self.figures:
-            top = item[0] if isinstance(item, tuple) else None
-            if top is not None:
-                try:
-                    top.destroy()
-                except tk.TclError:
-                    pass
+        self._timer.stop()
+        for window in (self.report_window, self.roiquest, *self.figures):
+            if window is not None and hasattr(window, "close"):
+                window.close()
         self.figures.clear()
-        master = self.top.master
-        try:
-            self.top.destroy()
-        except tk.TclError:
-            pass
-        if self._own_root:
-            try:
-                master.destroy()
-            except tk.TclError:
-                pass
+        super().closeEvent(event)
 
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
-        missing: str = "error", block: bool = True, master: tk.Misc | None = None,
-        dialogs=None, threaded: bool = True, theme_name: str = "normal") -> CalliopyWindow:
-    """Open the calliopy window (Data tab), MATLAB ``kalliope``.
+        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True) -> CalliopyWindow:
+    """Open the calliopy window, MATLAB ``kalliope``.
 
     Parameters
     ----------
@@ -1238,16 +1046,12 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     missing : {'error', 'skip'}
         Initial state of "process present stacks only" (``'skip'`` = checked).
     block : bool, default True
-        Run the Tk main loop until the window is closed; ``False`` returns at once (inside
-        an existing Tk application, or in tests).
-    master : tk.Misc, optional
-        Parent widget (default: a new hidden root).
+        Run until the window is closed; ``False`` returns at once
+        (:meth:`CalliopyWindow.mainloop` runs it then).
     dialogs : optional
         Replacement dialog object (tests).
     threaded : bool, default True
         Run long steps in a worker thread.
-    theme_name : {'normal', 'dark', 'oldschool', 'matrix'}
-        Initial look of the window (it can be changed in the window).
 
     Returns
     -------
@@ -1268,16 +1072,11 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     session = CalliopySession(site, missing=missing)
     if site.account is None:
         session.startup()
-    own_root = master is None
-    if own_root:
-        theme.enable_high_dpi()
-    root = tk.Tk() if own_root else master
-    if own_root:
-        root.withdraw()
-    win = CalliopyWindow(session, master=root, dialogs=dialogs, threaded=threaded, theme_name=theme_name)
-    win._own_root = own_root
+    qt.application()
+    win = CalliopyWindow(session, dialogs=dialogs, threaded=threaded)
+    win.show()
     if site.account is not None:
         win.sign_in()
     if block:
-        root.mainloop()
+        win.mainloop()
     return win

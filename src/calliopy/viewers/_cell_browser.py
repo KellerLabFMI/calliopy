@@ -2,8 +2,8 @@
 
 :class:`CellBrowserSession` holds the state of MATLAB's ``params`` (position in the
 proj_meta, selected channels, zoom, annotations) and has one method per callback;
-:class:`CellBrowserView` draws it on a matplotlib figure; the tkinter window is in
-``_tk_cell_browser.py``.
+:class:`CellBrowserView` draws it on a matplotlib figure; the window is in
+``_qt_cell_browser.py``.
 
 Positions (site, layer, timepoint, cell) are **0-based** in the session; the annotations
 file keeps MATLAB's 1-based values, so files written by either language are

@@ -63,8 +63,8 @@ Decide in this order, and stop at the first that works:
 A package that does one thing (bootstrap resampling, one filter, one colormap) is never the
 answer. pandas, scikit-image, scikit-learn, OpenCV and joblib are not dependencies: `readtable`
 becomes `csv`/numpy, `parfor` becomes a loop or vectorised code. Plotting uses matplotlib only.
-Interactive windows use tkinter (standard library) around a matplotlib canvas, as in
-`calliopy.roiquest`. openpyxl (xlsx reading/writing) and Pillow (decoding the JPEG frames of
+Interactive windows use PySide6 (see "Layout"), and a matplotlib canvas in them where MATLAB draws a
+figure, as in `calliopy.roiquest`. openpyxl (xlsx reading/writing) and Pillow (decoding the JPEG frames of
 Motion-JPEG videos) are the approved exceptions, each imported lazily inside the functions
 that need it. FISSA, CASCADE and rastermap are not dependencies:
 the MATLAB wrappers around them are `not_ported` by user decision.
@@ -172,8 +172,8 @@ Language:
 ## Layout
 
 - The program and its window are called calliopy. "kalliope" is the MATLAB program and is written only where that is meant.
-- Windows in PySide6 (so far `calliopy.dataviewer`) follow the Keller lab GUI guidelines v2.0.0
-  (https://github.com/KellerLabFMI/i-gui-guidelines). The look comes only from `calliopy/labstyle`, an
+- Windows are written in PySide6 (application, dialogs and common widgets: `calliopy/_qt.py`) and follow
+  the Keller lab GUI guidelines v2.0.0 (https://github.com/KellerLabFMI/i-gui-guidelines). The look comes only from `calliopy/labstyle`, an
   unchanged copy that is never edited here: no colour codes, fonts or `setStyleSheet` in other code.
 - One subpackage per kind of work (`calliopy.io`, `calliopy.widefield`, ...). Implementation
   files are private (`_name.py`), grouped by topic, never named after one function. The
