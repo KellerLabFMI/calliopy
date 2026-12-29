@@ -385,3 +385,120 @@ def test_scrollbars_only_when_needed(root):
     sb.set(0.2, 0.6)
     assert sb.winfo_manager() == "grid"
     frame.destroy()
+
+
+# ---------------------------------------------------------------- signing in, tabs, messages
+class FakeAccount:
+    """Signs in the persons of ``who`` one after the other; an exception stands for a failure."""
+
+    def __init__(self, *who):
+        self.who, self.left = list(who), 0
+
+    def sign_in(self):
+        if isinstance(self.who[0], Exception):
+            raise self.who.pop(0)
+        return self.who[0]
+
+    def sign_out(self):
+        self.left += 1
+        self.who.pop(0)
+
+
+def signed(site, *who, **kw):  # noqa: F811
+    fake = FakeAccount(*who)
+    site.account = kpkg.Account(fake.sign_in, kw.get("sign_out", fake.sign_out))
+    return fake
+
+
+def notices(win):
+    win.top.update()
+    return [w.cget("text") for line in win._notices.values() for w in line.winfo_children()]
+
+
+def test_without_account_nothing_about_signing_in(open_window):
+    win = open_window()
+    assert not hasattr(win, "sign_in_button") and win.explog_problem == "" and notices(win) == []
+
+
+def test_window_opens_before_somebody_is_signed_in(open_window, site):  # noqa: F811
+    gate = threading.Event()
+
+    def sign_in():
+        assert gate.wait(30)
+        return "ann@lab"
+
+    site.account = kpkg.Account(sign_in)
+    win = open_window(threaded=True)
+    assert win.busy and win.who_text.cget("text") == "Signing in ..."
+    assert str(win.user_box.cget("state")) == "disabled" and state(win, "reload_adata") == "disabled"
+    gate.set()
+    win.wait()
+    assert win.who_text.cget("text") == "Signed in: ann@lab"
+    assert str(win.sign_in_button.cget("state")) == "disabled"  # no sign_out
+    choose(win, exp=30)
+    assert state(win, "load") == "normal"
+
+
+def test_sign_in_that_fails_can_be_repeated(open_window, site):  # noqa: F811
+    signed(site, RuntimeError("no network"), "ann@lab")
+    win = open_window()
+    assert win.dialogs.calls == [] and win.who_text.cget("text") == "Not signed in"
+    assert notices(win) == ["ExpLog cannot be used: no network", "Try again"]
+    assert all(state(win, n) == "disabled" for n in win.buttons)
+    assert "ExpLog cannot be used: no network" in info_text(win)
+    win.sign_in_button.invoke()
+    assert win.signed_in_as == "ann@lab" and notices(win) == []
+    assert str(win.user_box.cget("state")) == "readonly" and state(win, "reload_adata") == "normal"
+
+
+def test_sign_in_as_someone_else(open_window, site):  # noqa: F811
+    fake = signed(site, "ann@lab", "bob@lab", RuntimeError("closed"))
+    win = open_window()
+    choose(win, exp=30)
+    win.sign_in_button.invoke()
+    assert fake.left == 1 and win.signed_in_as == "bob@lab"
+    assert win.session.mouse == "AA_1" and state(win, "load") == "normal"
+    win.sign_in_button.invoke()  # nobody signs in: the name of the last person does not stay
+    assert win.signed_in_as == "" and state(win, "load") == "disabled"
+
+
+def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypatch):  # noqa: F811
+    signed(site, "ann@lab")
+    monkeypatch.setattr("calliopy.kalliope._session.KalliopeSession.startup",
+                        Recorder(error=RuntimeError("HTTP 500")))
+    win = open_window()
+    assert win.explog_problem == "ExpLog cannot be used: HTTP 500" and win.signed_in_as == ""
+
+
+def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
+    win = open_window()
+    assert [win.tabs.tab(i, "text") for i in win.tabs.tabs()] == ["Data", "Mice", "Project", "Metafile"]
+    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal"] + ["disabled"] * 3
+    assert "create_mouse" in win._tab_problem("Mice") and win._tab_problem("Data") == ""
+
+    class Saves:
+        def create_mouse(self, form):
+            raise AssertionError("not called")
+
+    site.saves = Saves()
+    win = open_window()
+    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal", "normal", "disabled", "disabled"]
+    win.tabs.select(1)
+    win.explog_problem = "gone"
+    win._update_buttons()
+    assert win.tabs.tab("current", "text") == "Data" and win._tab_problem("Mice") == "gone"
+
+
+def test_notify_from_another_thread(open_window):
+    win = open_window()
+    pressed = Recorder()
+    t = threading.Thread(target=win.notify, args=("new", "There is something new", "Take it", pressed))
+    t.start()
+    t.join()
+    win.drain()
+    assert notices(win) == ["There is something new", "Take it"]
+    win._notices["new"].winfo_children()[1].invoke()
+    assert len(pressed.calls) == 1
+    win.notify("new", "")
+    win.drain()
+    assert notices(win) == []

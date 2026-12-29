@@ -7,7 +7,7 @@ Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn`
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
 are arguments here; :mod:`calliopy.kalliope._window` asks them in tkinter.
 
-The other tabs of kalliope (mice and score sheets, projects, meta files, management) and
+The other tabs of kalliope are still empty (:data:`TAB_FUNCTIONS`). The management tab and
 the Data-tab buttons that write to the ExpLog database (Set acode, inspect failed, mark for
 deletion, reset wid check, set wid adata check) and the Spines tab are not ported here.
 """
@@ -31,6 +31,7 @@ __all__ = [
     "CHECK_REG_CHOICES",
     "FIX_REG_AVAILABLE",
     "FIX_REG_METHODS",
+    "TAB_FUNCTIONS",
     "KalliopeSession",
     "WidCheckFrames",
     "parse_exp_ids",
@@ -66,6 +67,13 @@ FIX_REG_UNAVAILABLE = {
     "Wid - Boundary20": "no ExpID-level register_widefield_exp with frac_boundary/overwrite yet",
 }
 """Fix reg methods that have no ExpID-level shell in calliopy yet, with the reason."""
+
+TAB_FUNCTIONS = {
+    "Mice": ("create_mouse", "set_date_of_death"),
+    "Project": ("create_project", "update_project"),
+    "Metafile": ("describe_metafile",),
+}
+"""Tabs beside Data, with the functions of ``Site.saves`` that they call."""
 
 WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
@@ -353,6 +361,16 @@ class KalliopeSession:
         self.adata_list = self.site.adata_exp_ids()
         self.user_was_selected = False
         log.info("kalliope ready: %d users, %d adata files", len(self.users) - 1, self.adata_list.size)
+
+    def tab_available(self, name: str) -> tuple[bool, str]:
+        """Whether tab ``name`` (a key of :data:`TAB_FUNCTIONS`) can be used, and if not, why.
+
+        A tab needs at least one of its functions; the buttons of the others are grayed out.
+        """
+        names = TAB_FUNCTIONS[name]
+        if any(self.site.save_function(f) for f in names):
+            return True, ""
+        return False, f"this installation supplies no function {' or '.join(names)}"
 
     def set_alumni(self, alumni: bool) -> None:
         """MATLAB ``AlumniCheckBoxValueChanged``: all PIs or the active ones."""

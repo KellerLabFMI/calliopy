@@ -1,4 +1,4 @@
-"""The kalliope window (Data tab) in tkinter.
+"""The kalliope window in tkinter: the Data tab, and the empty tabs of the next steps.
 
 Port of the window of calliope ``kalliope.mlapp`` for its Data tab: user drop-down with the
 Alumni check box and the Ready lamp, project and mouse drop-downs, ExpIDs, StackIDs and
@@ -10,6 +10,10 @@ Long steps (Load, Register data, Calc act, check adata, Reload adata, List faile
 part of Check reg) run in a worker thread: the Ready lamp is red while it runs, the action
 buttons are disabled, log lines appear in the info area, and an error is shown in a dialog
 and in the info area.
+
+When the site has an :class:`~calliopy.kalliope.Account`, the window opens first and signs in
+and reads the ExpLog in a worker thread. If that fails, everything that needs the ExpLog is
+grayed out and a line under the header says why, with a button to try again.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from ._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
     FIX_REG_METHODS,
+    TAB_FUNCTIONS,
     KalliopeSession,
 )
 from ._site import Site
@@ -85,13 +90,40 @@ class _Tooltip:
             self.top = None
 
 
+class _TabTooltip(_Tooltip):
+    """Tooltip of the tabs of a notebook: ``text_of(name)`` for the tab under the mouse."""
+
+    def __init__(self, tabs: ttk.Notebook, text_of: Callable[[str], str], palette=None):
+        super().__init__(tabs, palette=palette)
+        self.text_of = text_of
+        tabs.bind("<Motion>", self.move, add="+")
+
+    def move(self, event) -> None:
+        try:
+            name = self.widget.tab(f"@{event.x},{event.y}", "text")
+        except tk.TclError:  # not on a tab
+            name = ""
+        text = self.text_of(name) if name else ""
+        if text != self.text:
+            self.hide()
+            self.text = text
+        self.show()
+
+    def show(self, _event=None):
+        if not self.text or self.top is not None:
+            return
+        super().show()
+        self.top.wm_geometry(f"+{self.widget.winfo_pointerx() + 12}+{self.widget.winfo_pointery() + 16}")
+
+
 class KalliopeWindow:
     """The Data tab of kalliope around a :class:`KalliopeSession`.
 
     Parameters
     ----------
     session : KalliopeSession
-        Started session (:meth:`KalliopeSession.startup` already called).
+        Started session (:meth:`KalliopeSession.startup` already called), or one that
+        :meth:`sign_in` starts when its site has an account.
     master : tk.Misc
         Parent widget; the window is a ``Toplevel`` of it.
     dialogs : object, optional
@@ -108,6 +140,10 @@ class KalliopeWindow:
     ----------
     busy : bool
         A long step is running.
+    signed_in_as : str
+        Person who is signed in (empty without :class:`~calliopy.kalliope.Account`).
+    explog_problem : str
+        Why the ExpLog cannot be used (empty: it can).
     figures : list
         Figures and viewers opened by Check reg (kept so they are not garbage collected).
     """
@@ -125,6 +161,9 @@ class KalliopeWindow:
         self.dialogs = dialogs
         self.threaded = threaded
         self.busy = False
+        self.signed_in_as = ""
+        self.explog_problem = "nobody is signed in" if session.site.account else ""
+        self._notices: dict[str, ttk.Frame] = {}
         self.figures: list = []
         self.roiquest = None
         self._own_root = False
@@ -147,7 +186,7 @@ class KalliopeWindow:
         self.top.configure(bg=self.palette.bg)
         self.fonts = theme.apply(self.top, self.palette)
         self.top.minsize(760, 520)
-        self.top.geometry("1080x720")
+        self.top.geometry(f"1080x{min(860, max(720, self.top.winfo_screenheight() - 120))}")
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
         self.refresh()
@@ -234,7 +273,7 @@ class KalliopeWindow:
     def _build(self) -> None:
         top = self.top
         top.columnconfigure(0, weight=1)
-        top.rowconfigure(1, weight=1)
+        top.rowconfigure(2, weight=1)
 
         # header: user and alumni on the left; ready lamp, theme and title on the right
         bar = ttk.Frame(top, style="K.Header.TFrame", padding=(theme.PAD, 8))
@@ -245,8 +284,16 @@ class KalliopeWindow:
         self.user_box.grid(row=0, column=0, sticky="w")
         self.user_box.bind("<<ComboboxSelected>>", lambda e: self.on_user())
         self.alumni_var = tk.BooleanVar(value=self.session.alumni)
-        ttk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni,
-                        style="K.Header.TCheckbutton").grid(row=0, column=1, padx=(10, 0))
+        self.alumni_box = ttk.Checkbutton(bar, text="Alumni", variable=self.alumni_var, command=self.on_alumni,
+                                          style="K.Header.TCheckbutton")
+        self.alumni_box.grid(row=0, column=1, padx=(10, 0))
+        if self.session.site.account is not None:
+            who = ttk.Frame(bar, style="K.Header.TFrame")
+            who.grid(row=0, column=2, sticky="e", padx=(0, 14))
+            self.who_text = ttk.Label(who, text="Not signed in", style="K.HeaderMuted.TLabel")
+            self.who_text.pack(side="left")
+            self.sign_in_button = ttk.Button(who, text="Sign in", command=self.on_sign_in, style="K.TButton")
+            self.sign_in_button.pack(side="left", padx=(8, 0))
         self.lamp = tk.Canvas(bar, width=10, height=10, bg=self.palette.header_bg, highlightthickness=0)
         self.lamp_item = self.lamp.create_oval(1, 1, 9, 9, fill=_LAMP["ready"], outline="")
         self.lamp.grid(row=0, column=3, padx=(0, 6))
@@ -260,11 +307,22 @@ class KalliopeWindow:
         ttk.Label(bar, text="v1.00", style="K.HeaderMuted.TLabel").grid(
             row=0, column=7, sticky="sw", padx=(6, 0), pady=(0, 2))
 
-        # body: [left | actions] above, log below; both splitters can be dragged
+        # messages that stay until they are dealt with (see notify)
+        self.notices = ttk.Frame(top, style="K.TFrame")
+        self.notices.grid(row=1, column=0, sticky="ew", padx=theme.PAD)
+        self.notices.columnconfigure(0, weight=1)
+
+        # body: tabs above, log below; Data is [left | actions]; both splitters can be dragged
         vsplit = ttk.Panedwindow(top, orient="vertical", style="K.TPanedwindow")
-        vsplit.grid(row=1, column=0, sticky="nsew", padx=theme.PAD, pady=(theme.PAD, 0))
-        hsplit = ttk.Panedwindow(vsplit, orient="horizontal", style="K.TPanedwindow")
-        vsplit.add(hsplit, weight=4)
+        vsplit.grid(row=2, column=0, sticky="nsew", padx=theme.PAD, pady=(theme.PAD, 0))
+        self.tabs = ttk.Notebook(vsplit, style="K.TNotebook")
+        vsplit.add(self.tabs, weight=4)
+        hsplit = ttk.Panedwindow(self.tabs, orient="horizontal", style="K.TPanedwindow")
+        self.tabs.add(hsplit, text="Data")
+        self.tab_frames = {name: ttk.Frame(self.tabs, style="K.TFrame") for name in TAB_FUNCTIONS}
+        for name, frame in self.tab_frames.items():
+            self.tabs.add(frame, text=name)
+        self.tab_tip = _TabTooltip(self.tabs, self._tab_problem, palette=lambda: self.palette)
 
         left = ttk.Frame(hsplit, style="K.TFrame")
         left.columnconfigure(0, weight=1)
@@ -293,19 +351,21 @@ class KalliopeWindow:
         self.exp_list = self._list(exp_card, 1, selectmode="extended", height=12, width=40)
         self.exp_list.bind("<<ListboxSelect>>", lambda e: self.on_exp_ids())
         lists.add(exp_card, weight=3)
-        stack_card = self._card(lists, "Stacks  ·  StackID comments")
-        self.stack_list = self._list(stack_card, 1, height=4, width=40)
-        lists.add(stack_card, weight=1)
+        lower = ttk.Frame(lists, style="K.TFrame")
+        lower.columnconfigure(0, weight=1)
+        lower.rowconfigure(0, weight=1)
+        lists.add(lower, weight=1)
+        stack_card = self._card(lower, "Stacks  ·  StackID comments")
+        stack_card.grid(row=0, column=0, sticky="nsew")
+        self.stack_list = self._list(stack_card, 1, height=5, width=30)
+        files_card = self._card(lower, "Files")
+        files_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self.files_list = self._list(files_card, 1, selectmode="extended", height=5, width=18)
+        self.files_list.bind("<<ListboxSelect>>", lambda e: self.on_files())
 
         right = ttk.Frame(hsplit, style="K.TFrame")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(0, weight=1)
         hsplit.add(right, weight=0)
-
-        files_card = self._card(right, "Files")
-        files_card.grid(row=0, column=0, sticky="nsew", padx=(8, 0))
-        self.files_list = self._list(files_card, 1, selectmode="extended", height=5, width=18)
-        self.files_list.bind("<<ListboxSelect>>", lambda e: self.on_files())
 
         self.buttons: dict[str, ttk.Button] = {}
 
@@ -317,7 +377,7 @@ class KalliopeWindow:
             return b
 
         reg = self._card(right, "Registration")
-        reg.grid(row=1, column=0, sticky="ew", padx=(8, 0), pady=(8, 0))
+        reg.grid(row=0, column=0, sticky="ew", padx=(8, 0))
         button(reg, "load", "Load", self.on_load, primary=True)
         button(reg, "register", "Register data", self.on_register)
         button(reg, "check_reg", "Check reg", self.on_check_reg)
@@ -356,7 +416,7 @@ class KalliopeWindow:
 
         # status bar: last message and a busy indicator
         status = ttk.Frame(top, style="K.Status.TFrame", padding=(14, 6))
-        status.grid(row=2, column=0, sticky="ew", pady=(theme.PAD, 0))
+        status.grid(row=3, column=0, sticky="ew", pady=(theme.PAD, 0))
         status.columnconfigure(0, weight=1)
         self.status_var = tk.StringVar(value="")
         ttk.Label(status, textvariable=self.status_var, style="K.Status.TLabel", anchor="w").grid(
@@ -415,8 +475,28 @@ class KalliopeWindow:
     def _has_exp(self) -> bool:
         return bool(self.session.exp_selection)
 
+    def _tab_problem(self, name: str) -> str:
+        """Why a tab is grayed out (empty: it is not)."""
+        if name not in TAB_FUNCTIONS:
+            return ""
+        ok, why = self.session.tab_available(name)
+        return why if not ok else self.explog_problem
+
+    def _update_tabs(self) -> None:
+        for name, frame in self.tab_frames.items():
+            self.tabs.tab(frame, state="disabled" if self._tab_problem(name) else "normal")
+        if self._tab_problem(self.tabs.tab("current", "text")):
+            self.tabs.select(0)
+
     def _update_buttons(self) -> None:
-        if self.busy:
+        self._update_tabs()
+        usable = not self.busy and not self.explog_problem
+        for box in (self.user_box, self.project_box, self.mouse_box):
+            box.configure(state="readonly" if usable else "disabled")
+        self.alumni_box.configure(state="normal" if usable else "disabled")
+        if self.session.site.account is not None:
+            self._update_sign_in()
+        if not usable:
             for b in self.buttons.values():
                 b.configure(state="disabled")
             return
@@ -443,6 +523,75 @@ class KalliopeWindow:
             self.progress.grid()
             self.progress.start(12)
 
+    # ------------------------------------------------------------------ messages that stay
+    def notify(self, key: str, text: str, button: str = "", command: Callable[[], Any] | None = None) -> None:
+        """Show a line under the header that stays, with a button if ``command`` is given.
+
+        The line replaces an earlier one with the same ``key``; an empty ``text`` only takes
+        that one away. Can be called from any thread.
+        """
+        self._queue.put(("notice", (key, text, button, command)))
+
+    def _show_notice(self, key: str, text: str, button: str, command) -> None:
+        old = self._notices.pop(key, None)
+        if old is not None:
+            old.destroy()
+        if text:
+            line = ttk.Frame(self.notices, style="K.Card.TFrame", padding=(theme.PAD, 6))
+            line.columnconfigure(0, weight=1)
+            label = ttk.Label(line, text=text, style="K.Notice.TLabel", wraplength=800, justify="left")
+            label.grid(row=0, column=0, sticky="w")
+            if command is not None:
+                ttk.Button(line, text=button, command=command, style="K.TButton").grid(row=0, column=1, padx=(10, 0))
+            self._notices[key] = line
+        for row, line in enumerate(self._notices.values()):
+            line.grid(row=row, column=0, sticky="ew", pady=(theme.PAD, 0))
+        if not self._notices:  # an empty frame keeps its last height otherwise
+            self.notices.configure(height=1)
+
+    # ------------------------------------------------------------------ who is there
+    def _update_sign_in(self) -> None:
+        account = self.session.site.account
+        if self.signed_in_as:
+            self.who_text.configure(text=f"Signed in: {self.signed_in_as}")
+            self.sign_in_button.configure(text="Switch person")
+        else:
+            self.who_text.configure(text="Signing in ..." if self.busy else "Not signed in")
+            self.sign_in_button.configure(text="Sign in")
+        can = not self.busy and (not self.signed_in_as or account.sign_out is not None)
+        self.sign_in_button.configure(state="normal" if can else "disabled")
+
+    def sign_in(self, *, as_someone_else: bool = False) -> None:
+        """Sign in with the site's :class:`~calliopy.kalliope.Account` and read the ExpLog lists."""
+        account = self.session.site.account
+
+        def work():
+            if as_someone_else:
+                account.sign_out()
+            who = account.sign_in()
+            self.session.startup()
+            return who
+
+        def done(who):
+            self.signed_in_as, self.explog_problem = str(who), ""
+            self.status_var.set("")
+            self.notify("explog", "")
+            self.refresh()
+
+        def failed(err):
+            self.explog_problem = f"ExpLog cannot be used: {err}"
+            self.status_var.set("")
+            log.error(self.explog_problem)
+            self.notify("explog", self.explog_problem, "Try again", self.sign_in)
+            self.refresh()
+
+        self.signed_in_as = ""
+        self.run_job("Signing in", work, done, failed)
+
+    def on_sign_in(self) -> None:
+        """Button beside the name: sign in, or sign in as someone else."""
+        self.sign_in(as_someone_else=bool(self.signed_in_as))
+
     # ------------------------------------------------------------------ jobs
     def _poll(self) -> None:
         changed = False
@@ -461,10 +610,15 @@ class KalliopeWindow:
                         self._guard(lambda f=on_done, r=result: f(r))
                     changed = True
                 elif kind == "error":
-                    label, err = payload
+                    label, err, on_error = payload
                     self._finish()
-                    self._error(label, err)
+                    if on_error is None:
+                        self._error(label, err)
+                    else:
+                        on_error(err)
                     changed = True
+                elif kind == "notice":
+                    self._show_notice(*payload)
         except queue.Empty:
             pass
         if changed:
@@ -494,8 +648,11 @@ class KalliopeWindow:
             self._error(label, err)
             return None
 
-    def run_job(self, label: str, fn: Callable[[], Any], on_done: Callable[[Any], None] | None = None) -> None:
+    def run_job(self, label: str, fn: Callable[[], Any], on_done: Callable[[Any], None] | None = None,
+                on_error: Callable[[Exception], None] | None = None) -> None:
         """Run ``fn`` in a worker thread (lamp red, buttons disabled); ``on_done(result)`` in Tk.
+
+        ``on_error(error)`` replaces the dialog that shows an error.
 
         Raises
         ------
@@ -513,7 +670,7 @@ class KalliopeWindow:
             try:
                 result = fn()
             except Exception as err:  # noqa: BLE001 - reported in the Tk thread
-                self._queue.put(("error", (label, err)))
+                self._queue.put(("error", (label, err, on_error)))
             else:
                 self._queue.put(("done", (on_done, result)))
 
@@ -835,11 +992,17 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     ------
     LookupError
         A location is neither given nor in the environment.
+
+    Notes
+    -----
+    When ``site.account`` is set, the window opens before the ExpLog is read, and problems
+    with the ExpLog are shown in the window instead of being raised.
     """
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
     session = KalliopeSession(site, missing=missing)
-    session.startup()
+    if site.account is None:
+        session.startup()
     own_root = master is None
     if own_root:
         theme.enable_high_dpi()
@@ -848,6 +1011,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         root.withdraw()
     win = KalliopeWindow(session, master=root, dialogs=dialogs, threaded=threaded, theme_name=theme_name)
     win._own_root = own_root
+    if site.account is not None:
+        win.sign_in()
     if block:
         root.mainloop()
     return win
