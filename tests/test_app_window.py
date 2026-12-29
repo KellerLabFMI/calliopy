@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 
-import numpy as np
 import pytest
 
 tk = pytest.importorskip("tkinter")
@@ -22,11 +21,9 @@ from test_app_session import site  # noqa: F401  (fixture)
 from unprotected import raw_data_open
 
 import calliopy.app as kpkg
-import calliopy.data as cdata
 from calliopy.app._dispatch import ExpResult
 from calliopy.app._session import COLOURS
 from calliopy.app._window import _LAMP, run
-from calliopy.io import MatStruct
 
 
 @pytest.fixture(scope="module")
@@ -241,15 +238,30 @@ def test_check_adata_default_answer(open_window, monkeypatch):
 
 
 def test_load_list_failed_reload(open_window, monkeypatch):
-    rec = Recorder(MatStruct(data=np.zeros(1)))
-    monkeypatch.setattr(cdata, "load_exp", rec)
+    opened = []
+
+    class Viewer:
+        def __init__(self, code):
+            self.code = code
+
+        def wait(self, timeout):
+            if self.code is None:
+                raise subprocess.TimeoutExpired("viewer", timeout)
+            return self.code
+
+    code = [None]
+    monkeypatch.setattr("calliopy.app._window.launch_viewer",
+                        lambda files: opened.append([f.name for f in files]) or Viewer(code[0]))
     win = open_window()
     choose(win, exp=30)
     win.files_list.selection_set(0, 1)
     win.on_files()
     win.on_load()
-    assert win.session.loaded_exp_id == 30 and rec.calls[0][0][1] == [".lvd", "525.bin"]
-    assert "Loaded exp 30" in win.status_var.get()
+    assert sorted(opened[0]) == ["S1-T30.lvd", "S1-T30_ch525.bin", "S1-T31_ch525.bin"]
+    assert "Exp 30 opens in the viewer" in win.status_var.get()
+    code[0] = 1
+    win.on_load()
+    assert "did not open" in win.dialogs.calls[-1][2]
     win.on_list_failed()
     assert win.exp_list.get(1) == "30 - 10 - FAILED"
     win.on_reload_adata()

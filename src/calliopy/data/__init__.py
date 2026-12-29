@@ -16,16 +16,19 @@ from ._index import (
 )
 from ._linescan import CorrectLineShiftResult, correct_line_shift, estimate_line_shift
 from ._load_exp import LOAD_EXP_DEFERRED_FTYPES, load_exp
+from ._recording import FrameSeries, Recording, open_recording
 
 __all__ = [
     "LOAD_EXP_DEFERRED_FTYPES",
     "CorrectLineShiftResult",
     "FindAdataResult",
+    "FrameSeries",
     "GetAdataFilenameResult",
     "GetAdataIndexResult",
     "GetDataPathAllResult",
     "GetFilesResult",
     "GetTapeIndexResult",
+    "Recording",
     "correct_line_shift",
     "estimate_line_shift",
     "find_adata_file",
@@ -38,4 +41,5 @@ __all__ = [
     "list_all_adata_files",
     "list_file_types",
     "load_exp",
+    "open_recording",
 ]

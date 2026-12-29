@@ -1,0 +1,10 @@
+JetBrains Mono
+Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+The license is available with a FAQ at: https://scripts.sil.org/OFL
+The full text of the SIL Open Font License 1.1 is also included in this folder,
+in LICENSE-SourceSans3.md (the license text is the same for both fonts).
+
+JetBrainsMono-Regular.ttf in this folder is version 2.242 of the font, converted
+from the WOFF2 file of the upstream release to TTF without any other change.

@@ -1,0 +1,395 @@
+"""One recording with its files matched in time (new in Python).
+
+MATLAB's ``load_exp.m`` reads the files into the base workspace and leaves it to the user to
+relate a position in the aux trace to an image. :func:`open_recording` opens the files as memory
+maps, so that only what is looked at is read, and gives every image its time on the clock of the
+aux recording.
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import os
+import re
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from ..io import (
+    load_ach_chans,
+    load_bin,
+    load_eye_monitor_data,
+    load_lvd,
+    load_vid_data,
+    load_wid_data,
+    read_ini,
+)
+from ..preprocessing import get_frame_times
+from ..twophoton import get_iframe_times
+from ..widefield import frame_times_widefield
+
+__all__ = ["FrameSeries", "Recording", "open_recording"]
+
+log = logging.getLogger(__name__)
+
+_EYE_ENDINGS = (".eye", ".eyeR", "sec.eye")
+_VIDEO_ENDINGS = (".run", ".vid", ".vid2")  # what load_exp reads with load_vid_data
+
+
+@dataclass
+class FrameSeries:
+    """The images of one camera or channel, with the time of each.
+
+    ``name``: what the file name says after the stack ID, for example ``'ch525'`` or ``'eye'``;
+    with several piezo layers ``'ch525 layer 1'`` and so on (layers counted from 1). ``kind``:
+    ``'two-photon'``, ``'widefield'``, ``'eye'`` or ``'video'``. ``data``: ``(rows, columns, frames)``, a
+    read-only memory map where the file allows it. ``times``: float64 ``(frames,)``, the start of
+    each frame in seconds from the first aux sample; NaN where it is not known. ``period``: median
+    distance of the frames in seconds, NaN if unknown.
+    """
+
+    name: str
+    kind: str
+    data: np.ndarray
+    times: np.ndarray
+    period: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.times = np.asarray(self.times, dtype=np.float64).ravel()
+        if self.times.size != self.n_frames:
+            raise ValueError(f"{self.name}: {self.times.size} times for {self.n_frames} frames")
+        known = np.isfinite(self.times)
+        self._known = np.flatnonzero(known)
+        self._sorted = self.times[known]
+        steps = np.diff(self._sorted)
+        if np.any(steps < 0):
+            raise ValueError(f"{self.name}: the frame times do not increase")
+        self.period = float(np.median(steps)) if steps.size else float("nan")
+
+    @property
+    def n_frames(self) -> int:
+        return int(self.data.shape[2])
+
+    @property
+    def linked(self) -> bool:
+        """False when no frame has a time."""
+        return self._known.size > 0
+
+    def frame_at(self, time: float) -> int | None:
+        """0-based number of the frame that was being taken at ``time`` (seconds), the last one
+        that began until then. None before the first frame, and later than one period after the
+        start of the last."""
+        k = int(np.searchsorted(self._sorted, time, side="right")) - 1
+        if k < 0 or np.isnan(time):
+            return None
+        if k == self._sorted.size - 1 and self.period > 0 and time >= self._sorted[-1] + self.period:
+            return None
+        return int(self._known[k])
+
+    def image(self, frame: int) -> np.ndarray:
+        """A copy of the 0-based ``frame``; only this one is read from the file."""
+        if not 0 <= frame < self.n_frames:
+            raise IndexError(f"{self.name}: no frame {frame}, there are {self.n_frames}")
+        return np.array(self.data[:, :, frame])
+
+
+@dataclass
+class Recording:
+    """The files of one stack ID on the clock of its aux recording.
+
+    ``aux``: ``(channels, samples)``, read-only memory map of the ``.lvd`` file. ``aux_names``: the
+    labels in the ``.ach`` file as written. ``aux_rate``: samples per second. ``series``: the images,
+    :class:`FrameSeries` by name. ``problems``: what does not fit, in words; has to be shown
+    to the user.
+    """
+
+    path: Path
+    aux: np.ndarray
+    aux_names: list[str]
+    aux_rate: float
+    series: dict[str, FrameSeries] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def duration(self) -> float:
+        """Seconds of the aux recording."""
+        return self.aux.shape[1] / self.aux_rate
+
+    def sample_at(self, time: float) -> int:
+        """0-based aux sample at ``time`` (seconds), the nearest one within the recording."""
+        return int(np.clip(np.floor(time * self.aux_rate + 0.5), 0, self.aux.shape[1] - 1))
+
+    def frames_at(self, time: float) -> dict[str, int | None]:
+        """0-based frame of every series at ``time`` (seconds), see :meth:`FrameSeries.frame_at`."""
+        return {name: s.frame_at(time) for name, s in self.series.items()}
+
+    def time_of(self, name: str, frame: int) -> float:
+        """Start of the 0-based ``frame`` of a series in seconds, NaN if it is not known."""
+        s = self.series[name]
+        if not 0 <= frame < s.n_frames:
+            raise IndexError(f"{name}: no frame {frame}, there are {s.n_frames}")
+        return float(s.times[frame])
+
+
+class _Video:
+    """An ``.avi`` file as ``(rows, columns, frames)`` uint8 in gray, for the indexing that is needed
+    here: ``[:, :, frame]`` and ``[:, :, first:last]``. An image is decoded when it is asked for."""
+
+    def __init__(self, path: Path):
+        from ..behavior._avi import AviFrames
+
+        self._frames = AviFrames(path)
+        rows, columns, _, n = self._frames.shape
+        self.shape = (rows, columns, n)
+
+    def __getitem__(self, key):
+        *_, frames = key
+        if isinstance(frames, slice):
+            return np.stack([self[:, :, k] for k in range(*frames.indices(self.shape[2]))], axis=2)
+        return np.round(self._frames.frame(int(frames)).mean(axis=2)).astype(np.uint8)
+
+
+def _video_times(path: Path, n: int) -> np.ndarray:
+    """Milliseconds from the start signal to each of the ``n`` images of an ``.avi`` file, NaN where unknown.
+
+    From the files that pyRIS writes beside it: ``_times.csv`` (``saved`` is the number of the image
+    in the video, ``image`` in the recording, both from 0; ``ms`` its arrival) and, if there is one,
+    ``_exposures.csv`` (``image``, ``on_ms``), which has the exposure as the aux recorder saw it.
+    """
+    def table(ending: str) -> list[dict[str, str]]:
+        with open(path.with_name(f"{path.stem}_{ending}.csv"), newline="", encoding="utf-8") as fh:
+            return list(csv.DictReader(fh))
+
+    times = np.full(n, np.nan)
+    try:
+        rows = [r for r in table("times") if r["saved"]]
+    except FileNotFoundError:
+        raise ValueError(f"there is no {path.stem}_times.csv") from None
+    except (KeyError, csv.Error) as err:
+        raise ValueError(f"{path.stem}_times.csv does not have the expected columns") from err
+    exposed = {}
+    if path.with_name(f"{path.stem}_exposures.csv").is_file():
+        exposed = {r["image"]: float(r["on_ms"]) for r in table("exposures") if r.get("image") and r.get("on_ms")}
+    for row in rows:
+        if int(row["saved"]) < n:
+            times[int(row["saved"])] = exposed.get(row["image"], float(row["ms"]) if not exposed else np.nan)
+    return times
+
+
+def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Path], ...]:
+    """The ``.bin``, ``.wid``, eye and LabVIEW video, and ``.avi`` files with the stack ID of the aux file, sorted by name: all in
+    its folder, or those among ``files``."""
+    stem = aux_file.stem
+    beside = sorted(p for p in (aux_file.parent.iterdir() if files is None else files) if p.name.startswith(stem))
+    image = re.compile(re.escape(stem) + r"_ch\d+\.(bin|wid)")
+    images = [p for p in beside if image.fullmatch(p.name)]
+    eyes = [p for p in beside if p.name[len(stem):] in _EYE_ENDINGS + _VIDEO_ENDINGS]
+    videos = [p for p in beside if p.suffix.lower() == ".avi" and not p.name[len(stem)].isdigit()]
+    return [p for p in images if p.suffix == ".bin"], [p for p in images if p.suffix == ".wid"], eyes, videos
+
+
+def _match_scanner(starts: np.ndarray, n: int, name: str, problems: list[str]) -> np.ndarray:
+    """Times for ``n`` saved frames from the ``starts`` in the galvo signal, by the rules of load_exp."""
+    if starts.size == n:
+        return starts
+    steps = np.diff(starts)
+    regular = steps.size > 0 and np.max(steps) / np.median(steps) < 1.5
+    if starts.size > n:
+        if starts.size > n + 1 or not regular:
+            problems.append(f"{name}: the scanner made {starts.size} frames, {n} are in the file; "
+                            "taken as the first ones")
+        return starts[:n]
+    if regular:
+        problems.append(f"{name}: the scanner signal has only {starts.size} of the {n} frames in the file; "
+                        "the others have no time")
+        return np.concatenate([starts, np.full(n - starts.size, np.nan)])
+    problems.append(f"{name}: scanner signal ({starts.size} frames, with gaps) and file ({n} frames) do not match; "
+                    "not linked")
+    return np.full(n, np.nan)
+
+
+def open_recording(
+    aux_file: str | os.PathLike,
+    *,
+    files: Sequence[str | os.PathLike] | None = None,
+    frame_channel: str | int = 1,
+    shutter_channel: str = "Shutter",
+    camera_channel: str = "CamExp",
+    nbr_piezo_layers: int | None = None,
+) -> Recording:
+    """Open the files of one stack ID, with the time of every image on the aux clock.
+
+    New in Python; the times are those of calliope ``05_LoadData/load_exp.m``. Nothing is written,
+    and the images stay on the disk until they are looked at.
+
+    Parameters
+    ----------
+    aux_file : path
+        The ``S1-T<stack ID>.lvd`` file. Images are looked for beside it: ``_ch<n>.bin``,
+        ``_ch<n>.wid``, ``.eye``, ``.eyeR``, ``sec.eye``, ``.run``, ``.vid``, ``.vid2`` and
+        ``.avi`` with the same stack ID.
+    files : sequence of paths, optional
+        Open only the images among these files (those with the same stack ID). With them the aux file
+        may be missing: the images open without times, and ``aux`` has no channels.
+    frame_channel : str or int, default 1
+        Aux channel with the frame galvo, as name or 0-based number (MATLAB reads the second one).
+    shutter_channel, camera_channel : str
+        Names of the aux channels with the shutter and the camera exposure. For eye files the
+        first aux channel is taken when there is no channel ``shutter_channel``, as in MATLAB.
+    nbr_piezo_layers : int, optional
+        Default: ``piezo.nbrlayers`` of the ``.ini`` file beside each ``.bin`` file, 1 without it.
+
+    Returns
+    -------
+    Recording
+
+    Raises
+    ------
+    FileNotFoundError
+        There is no such aux file, and ``files`` is not given. Whatever else is wrong with one of the image files is in
+        ``Recording.problems``, and the others are opened.
+
+    Notes
+    -----
+    - Two-photon: :func:`calliopy.preprocessing.get_frame_times`. All layers share the scanner
+      signal; layer ``k`` has every ``n``-th time.
+    - Widefield: the camera's time stamps, from the first exposure after the shutter opened
+      (:func:`calliopy.widefield.frame_times_widefield`). Each channel is placed by itself, so
+      channels that take turns can be up to one frame early.
+    - Eye and video: the clock in the file, from the opening of the shutter
+      (:func:`calliopy.twophoton.get_iframe_times`).
+    - ``.avi``: the ``_times.csv`` and ``_exposures.csv`` that pyRIS writes, counted from the opening of
+      the shutter. Without them the images open without times. Colors are shown in gray.
+
+    Differences from MATLAB
+    -----------------------
+    - ``get_iframe_times.m`` adds milliseconds to aux samples, which is right only at 1000 samples
+      per second. Here the times are in seconds and hold for every rate.
+    - Two-photon images are as recorded: not registered, lines not shifted. The number of
+      frames is that of the file, not that in the adata file.
+    - Where ``load_exp`` stops or cuts the data because frames and aux signal do not match,
+      the images are kept and those that cannot be placed have no time.
+    """
+    aux_file = Path(aux_file)
+    problems: list[str] = []
+    names: list[str] = []
+    if files is not None and not aux_file.is_file():
+        problems.append(f"there is no aux file {aux_file.name}")
+        aux, rate = np.empty((0, 0)), 1000.0
+    else:
+        lvd = load_lvd(aux_file, mmap=True)
+        aux, rate = lvd.data, lvd.scan_rate
+        try:
+            names = [str(n) for n in load_ach_chans(aux_file.with_suffix(".ach"))]
+        except (OSError, ValueError) as err:
+            problems.append(f"no names of the aux channels: {err}")
+    names = names[: aux.shape[0]] + [f"Channel {k}" for k in range(len(names), aux.shape[0])]
+    rec = Recording(aux_file, aux, names, rate, {}, problems)
+    bins, wids, eyes, videos = _image_files(aux_file, None if files is None else [Path(f) for f in files])
+
+    def channel(which: str | int) -> np.ndarray:
+        if isinstance(which, str):
+            if which not in names:
+                raise ValueError(f"no aux channel {which}")
+            which = names.index(which)
+        elif not 0 <= which < aux.shape[0]:
+            raise ValueError(f"no aux channel number {which}")
+        return np.array(aux[which], dtype=np.float64)
+
+    def times_or_none(name: str, n: int, find) -> np.ndarray:
+        """``find()``, with its warnings among the problems; no times if it fails."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                times = np.ravel(find())
+            except (ValueError, IndexError) as err:
+                problems.append(f"{name}: not linked, {err}")
+                times = np.full(n, np.nan)
+        problems.extend(f"{name}: {w.message}" for w in caught)
+        return times
+
+    def add(name: str, kind: str, data: np.ndarray, times: np.ndarray) -> None:
+        try:
+            rec.series[name] = FrameSeries(name, kind, data, times)
+        except ValueError as err:
+            problems.append(f"{err}; not linked")
+            rec.series[name] = FrameSeries(name, kind, data, np.full(data.shape[2], np.nan))
+
+    for p in bins:
+        name = p.stem[len(aux_file.stem) + 1:]
+        try:
+            layers = nbr_piezo_layers
+            if layers is None:
+                ini = p.with_suffix(".ini")
+                piezo = read_ini(ini, conflicts="matlab").get("piezo") if ini.is_file() else None
+                layers = int(np.ravel(piezo["nbrlayers"])[0]) if piezo is not None and "nbrlayers" in piezo else 1
+            loaded = load_bin(p, layers)
+        except (OSError, ValueError) as err:
+            problems.append(f"{p.name} cannot be opened: {err}")
+            continue
+        n = int(loaded.nbr_frames.sum())
+
+        def scanner(name=name, n=n):
+            starts = get_frame_times(channel(frame_channel))
+            if starts.size == 1:  # what get_frame_times returns when there is no frame
+                raise ValueError("no frames in the scanner signal")
+            return _match_scanner((starts - 1) / rate, n, name, problems)
+
+        times = times_or_none(name, n, scanner)
+        for k, data in enumerate(loaded.data):
+            add(name if layers == 1 else f"{name} layer {k + 1}", "two-photon", data, times[k::layers])
+
+    for p in wids:
+        name = p.stem[len(aux_file.stem) + 1:]
+        try:
+            data = load_wid_data(p).wid_data
+        except (OSError, ValueError) as err:
+            problems.append(f"{p.name} cannot be opened: {err}")
+            continue
+
+        def camera(p=p):
+            meta = load_wid_data(p, "meta").wid_meta_info
+            found = frame_times_widefield(channel(camera_channel), channel(shutter_channel), meta, rate)
+            return (found.frame_times_timestamp - 1) / rate
+
+        add(name, "widefield", data, times_or_none(name, data.shape[2], camera))
+
+    def shutter_opens() -> float:
+        signal = channel(shutter_channel if shutter_channel in names else 0)
+        return (get_iframe_times(np.zeros((2, 1)), signal, 1).shutter_open[0, 0] - 1) / rate
+
+    for p in eyes:
+        name = p.name[len(aux_file.stem):].replace(".", " ").strip()
+        try:
+            if p.suffix in _VIDEO_ENDINGS:
+                kind, (images, meta) = "video", load_vid_data(p)
+            else:
+                kind, (images, meta) = "eye", load_eye_monitor_data(p)
+        except (OSError, ValueError) as err:
+            problems.append(f"{p.name} cannot be opened: {err}")
+            continue
+
+        def shutter(clock=meta[1]):
+            return shutter_opens() + (clock - clock[0]) / 1000
+
+        # the file has x first; as an image the lines go down
+        add(name, kind, images.transpose(1, 0, 2), times_or_none(name, images.shape[2], shutter))
+    for p in videos:
+        name = p.name[len(aux_file.stem):].removesuffix(p.suffix).strip("_") or "video"
+        try:
+            data = _Video(p)
+        except (OSError, ValueError, NotImplementedError) as err:
+            problems.append(f"{p.name} cannot be opened: {err}")
+            continue
+
+        def start_signal(p=p, n=data.shape[2]):
+            return shutter_opens() + _video_times(p, n) / 1000
+
+        add(name, "video", data, times_or_none(name, data.shape[2], start_signal))
+    for line in problems:
+        log.warning("%s: %s", aux_file.stem, line)
+    return rec

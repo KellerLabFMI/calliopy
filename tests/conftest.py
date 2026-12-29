@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+os.environ.setdefault("MPLBACKEND", "Agg")  # pyplot would start Qt, which needs a screen
 
 @pytest.fixture(autouse=True)
 def _protection_of_one_test():

@@ -1,0 +1,188 @@
+/* Lab GUI style sheet template.
+   Every word that starts with a dollar sign is replaced with a value
+   from tokens.py by apply_style().
+   Do not write colour codes or font names here. Add a token instead.
+   The window background comes from the palette set in apply.py, so that
+   plain container widgets stay transparent inside panels. */
+
+/* ---------- base ---------- */
+QWidget {
+    color: $text;
+    font-family: "$font_text";
+    font-size: ${font}px;
+}
+QWidget:disabled { color: $text_disabled; }
+QLabel { background: transparent; }
+QLabel[kind="secondary"] { color: $text_secondary; font-size: ${font_small}px; }
+QLabel[kind="numbers"] { font-family: "$font_numbers"; }
+QToolTip {
+    background-color: $control; color: $text;
+    border: 1px solid $border; padding: 4px 6px;
+}
+
+/* ---------- panels: filled body, title in its own strip ---------- */
+QFrame[kind="panel"] { background-color: $panel; border-radius: ${radius}px; }
+QLabel[kind="panel-title"] {
+    background-color: $control;
+    font-size: ${font_title}px; font-weight: 600;
+    padding: 6px ${padding}px;
+    border-top-left-radius: ${radius}px; border-top-right-radius: ${radius}px;
+}
+QFrame[kind="bar"] { background-color: $panel; }
+
+/* ---------- problem strip: errors that stay until acknowledged ---------- */
+QFrame[kind="problem"] { background-color: $error; border-radius: ${radius}px; }
+QFrame[kind="problem"] QLabel { color: $on_error; font-weight: 600; }
+QFrame[kind="problem"] QPushButton {
+    background-color: transparent; color: $on_error; border: 1px solid $on_error;
+}
+
+/* ---------- buttons ---------- */
+QPushButton {
+    background-color: $control; color: $text;
+    border: 1px solid $border; border-radius: ${radius}px;
+    min-height: ${control_inner}px; padding: 0 ${padding}px;
+    font-weight: 600;
+}
+QPushButton:hover { border-color: $text_secondary; }
+QPushButton:pressed { background-color: $panel; }
+QPushButton:focus { border-color: $accent; }
+QPushButton:disabled {
+    background-color: $control_disabled; color: $text_disabled;
+    border-color: $control_disabled;
+}
+QPushButton[kind="primary"] {
+    background-color: $accent; color: $on_accent; border-color: $accent;
+}
+QPushButton[kind="primary"]:hover { background-color: $accent_hover; border-color: $accent_hover; }
+QPushButton[kind="primary"]:pressed { background-color: $accent_pressed; border-color: $accent_pressed; }
+QPushButton[kind="danger"] {
+    background-color: $error; color: $on_error; border-color: $error;
+}
+QPushButton[kind="quiet"] { background-color: transparent; border-color: transparent; }
+QPushButton[kind="quiet"]:hover { border-color: $border; }
+QPushButton[kind="primary"]:disabled, QPushButton[kind="danger"]:disabled {
+    background-color: $control_disabled; color: $text_disabled;
+    border-color: $control_disabled;
+}
+
+/* ---------- text and number inputs ---------- */
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
+    background-color: $control; color: $text;
+    border: 1px solid $border; border-radius: ${radius}px;
+    selection-background-color: $accent; selection-color: $on_accent;
+}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    min-height: ${control_inner}px; padding: 0 8px;
+}
+QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit[kind="log"] { font-family: "$font_numbers"; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus,
+QPlainTextEdit:focus, QTextEdit:focus { border: 2px solid $accent; padding: 0 7px; }
+QLineEdit[state="error"], QSpinBox[state="error"], QDoubleSpinBox[state="error"] {
+    border: 2px solid $error; padding: 0 7px;
+}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+    background-color: $control_disabled; border-color: $control_disabled;
+}
+QPlainTextEdit[kind="log"] { background-color: $window; font-size: ${font_small}px; }
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0; border: none; }
+
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: url($icon_caret_down); width: 12px; height: 12px; }
+QComboBox QAbstractItemView {
+    background-color: $control; border: 1px solid $border;
+    selection-background-color: $accent; selection-color: $on_accent;
+    outline: none;
+}
+
+/* ---------- check boxes and radio buttons ---------- */
+QCheckBox, QRadioButton { background: transparent; spacing: 8px; }
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 14px; height: 14px;
+    background-color: $control; border: 1px solid $border;
+}
+QCheckBox::indicator { border-radius: ${radius_small}px; }
+QRadioButton::indicator { border-radius: 8px; }
+QCheckBox::indicator:checked {
+    background-color: $accent; border-color: $accent; image: url($icon_check);
+}
+QRadioButton::indicator:checked {
+    width: 6px; height: 6px;
+    background-color: $on_accent; border: 5px solid $accent;
+}
+QCheckBox::indicator:focus, QRadioButton::indicator:focus { border-color: $accent; }
+
+/* ---------- slider: thin line, round handle ---------- */
+QSlider { background: transparent; min-height: 18px; }
+QSlider::groove:horizontal { height: 4px; background: $control; border-radius: ${radius_small}px; }
+QSlider::sub-page:horizontal { background: $accent; border-radius: ${radius_small}px; }
+QSlider::handle:horizontal {
+    width: 14px; height: 14px; margin: -5px 0;
+    background: $accent; border-radius: 7px;
+}
+QSlider::handle:horizontal:disabled, QSlider::sub-page:horizontal:disabled { background: $text_disabled; }
+
+/* ---------- progress: thin bar, text is shown by a separate label ---------- */
+QProgressBar {
+    background-color: $control; border: none; border-radius: ${radius_small}px;
+    max-height: 4px; min-height: 4px;
+}
+QProgressBar::chunk { background-color: $accent; border-radius: ${radius_small}px; }
+
+/* ---------- tabs: underline ---------- */
+QTabWidget::pane { border: none; }
+QTabBar { background: transparent; }
+QTabBar::tab {
+    background: transparent; color: $text_secondary;
+    padding: 10px ${padding}px; border-bottom: 2px solid transparent;
+}
+QTabBar::tab:selected { color: $text; font-weight: 600; border-bottom: 2px solid $accent; }
+QTabBar::tab:hover { color: $text; }
+
+/* ---------- side list: for windows with many sections ---------- */
+QListWidget[kind="sidelist"] {
+    background-color: $panel; border: none; border-radius: ${radius}px;
+    padding: ${gap}px; outline: none;
+}
+QListWidget[kind="sidelist"]::item {
+    color: $text_secondary; padding: 7px 10px;
+    border-left: 3px solid transparent; border-radius: ${radius}px;
+}
+QListWidget[kind="sidelist"]::item:selected {
+    color: $text; background-color: $control; border-left: 3px solid $accent;
+}
+
+/* ---------- tables ---------- */
+QTableView, QTableWidget {
+    background-color: $panel; gridline-color: $border;
+    border: 1px solid $border; border-radius: ${radius}px;
+    selection-background-color: $accent; selection-color: $on_accent;
+}
+QHeaderView::section {
+    background-color: $control; color: $text_secondary;
+    border: none; border-bottom: 1px solid $border;
+    padding: 6px 8px; font-size: ${font_small}px; font-weight: 600;
+}
+
+/* ---------- scroll bars ---------- */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle { background: $border; border-radius: 5px; min-height: 24px; min-width: 24px; }
+QScrollBar::handle:hover { background: $text_disabled; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* ---------- menus and status bar ---------- */
+QMenuBar, QMenu, QStatusBar { background-color: $panel; }
+QMenu { border: 1px solid $border; }
+QMenu::item { padding: 6px 20px; }
+QMenu::item:selected, QMenuBar::item:selected { background-color: $accent; color: $on_accent; }
+QStatusBar { color: $text_secondary; font-size: ${font_small}px; }
+
+/* The arrow of a button with a menu: the same place in every Qt version */
+QPushButton::menu-indicator {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 6px;
+}
