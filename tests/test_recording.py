@@ -1,0 +1,133 @@
+"""Tests for calliopy.data.open_recording: every image is on the clock of the aux recording."""
+
+from __future__ import annotations
+
+import struct
+from datetime import datetime, timedelta
+
+import numpy as np
+import pytest
+
+from calliopy.data import FrameSeries, open_recording
+
+START, STOP = 1.0, 9.0  # shutter, in s of 10
+
+
+def _aux(folder, rate, **channels):
+    data = np.stack(list(channels.values()))
+    (folder / "S1-T7.lvd").write_bytes(struct.pack(">4d", rate, len(data), 0, 10) + data.T.astype(">f8").tobytes())
+    (folder / "S1-T7.ach").write_text(
+        "[main]\n" + "".join(f'auxrec.channel{k} = "{n}"\n' for k, n in enumerate(channels)))
+    return folder / "S1-T7.lvd"
+
+
+def _signals(rate, fps=10.0):
+    t = np.arange(int(10 * rate)) / rate
+    is_open = (t >= START) & (t < STOP)
+    phase = ((t - START) * fps + 1e-9) % 1
+    galvo = np.where(is_open, np.where(phase < 0.9, -1 + 2 * phase / 0.9, 1 - 20 * (phase - 0.9)), 0.0)
+    return {"Shutter": 5.0 * is_open, "FrameGalvo": galvo, "CamExp": 5.0 * (is_open & (phase < 0.5)), "Running": t}
+
+
+def _bin(path, n, shape=(4, 6)):
+    frames = np.arange(n)[:, None, None] * 100 + np.arange(shape[0] * shape[1]).reshape(shape)
+    path.write_bytes(np.array(shape, "<i2").tobytes() + frames.astype("<i2").tobytes())
+
+
+def _eye(path, n, fps=20.0, size=(5, 3)):
+    with open(path, "wb") as fh:
+        for k in range(n):
+            meta = [0, 5000 + k * 1000 / fps, -1, -1, *size, -1, -1, -1]
+            fh.write(np.array(meta, "<f8").tobytes())
+            fh.write((k + np.arange(15)).astype("u1").tobytes())
+
+
+def _bcd(value, digits):
+    text = f"{value:0{digits}d}"
+    return [int(text[k]) * 16 + int(text[k + 1]) for k in range(0, digits, 2)]
+
+
+def _wid(path, n, fps=10.0, shape=(5, 6)):
+    first = datetime(2026, 5, 4, 12, 0, 0)
+    with open(path, "wb") as fh:
+        for k in range(n):
+            at = first + timedelta(seconds=k / fps)
+            stamp = [*_bcd(k + 1, 8), *_bcd(at.year, 4), *_bcd(at.month, 2), *_bcd(at.day, 2), *_bcd(at.hour, 2),
+                     *_bcd(at.minute, 2), *_bcd(at.second, 2), *_bcd(at.microsecond, 6)]
+            pixels = np.full(shape[0] * shape[1], k, "<u2")
+            pixels[: len(stamp)] = stamp
+            fh.write(np.array(shape, "<u2").tobytes() + pixels.tobytes())
+
+
+@pytest.mark.parametrize("rate", [1000.0, 5000.0])
+def test_a_time_gives_the_frame_of_every_file(tmp_path, rate):
+    path = _aux(tmp_path, rate, **_signals(rate))
+    _bin(tmp_path / "S1-T7_ch525.bin", 80)
+    _eye(tmp_path / "S1-T7.eye", 160)
+    _wid(tmp_path / "S1-T7_ch610.wid", 80)
+    (tmp_path / "S1-T70_ch525.bin").write_bytes(b"another recording")
+    rec = open_recording(path)
+    assert rec.problems == []
+    assert {n: s.kind for n, s in rec.series.items()} == {
+        "ch525": "two-photon", "ch610": "widefield", "eye": "eye"}
+    assert rec.duration == 10 and rec.aux_names[3] == "Running"
+    assert rec.frames_at(5.02) == {"ch525": 40, "ch610": 40, "eye": 80}
+    assert rec.aux[3, rec.sample_at(5.02)] == pytest.approx(5.02)
+    assert rec.frames_at(0.5) == rec.frames_at(9.5) == {"ch525": None, "ch610": None, "eye": None}
+    for name, fps in (("ch525", 10), ("ch610", 10), ("eye", 20)):
+        assert rec.time_of(name, 30) == pytest.approx(START + 30 / fps, abs=0.012)
+        assert rec.series[name].frame_at(rec.time_of(name, 30)) == 30
+    np.testing.assert_array_equal(rec.series["ch525"].image(40), 4000 + np.arange(24).reshape(4, 6))
+    np.testing.assert_array_equal(rec.series["eye"].image(80), 80 + np.arange(15).reshape(3, 5))  # lines go down
+    assert not rec.series["ch525"].data.flags.writeable and not rec.aux.flags.writeable
+
+
+def test_piezo_layers_take_turns(tmp_path):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    _bin(tmp_path / "S1-T7_ch525.bin", 80)
+    (tmp_path / "S1-T7_ch525.ini").write_text('[main]\npiezo.nbrlayers = "4"\n')
+    rec = open_recording(path)
+    assert [s.n_frames for s in rec.series.values()] == [20] * 4
+    assert rec.time_of("ch525 layer 2", 3) == pytest.approx(START + 13 / 10, abs=0.002)
+    assert rec.frames_at(START + 1.35) == {
+        "ch525 layer 1": 3, "ch525 layer 2": 3, "ch525 layer 3": 2, "ch525 layer 4": 2}
+
+
+def test_frames_that_do_not_fit_are_told(tmp_path):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    _bin(tmp_path / "S1-T7_ch525.bin", 90)  # more than the scanner made
+    rec = open_recording(path)
+    s = rec.series["ch525"]
+    assert len(rec.problems) == 1 and "of the 90 frames" in rec.problems[0]
+    assert s.n_frames == 90 and np.isnan(s.times[-1]) and s.frame_at(5.05) == 40
+
+    _bin(tmp_path / "S1-T7_ch525.bin", 60)
+    rec = open_recording(path)
+    assert "60 are in the file" in rec.problems[0] and rec.series["ch525"].linked
+
+
+def test_without_a_signal_the_images_open_but_are_not_linked(tmp_path):
+    path = _aux(tmp_path, 1000.0, Running=np.zeros(1000))
+    (tmp_path / "S1-T7.ach").unlink()
+    _bin(tmp_path / "S1-T7_ch525.bin", 5)
+    _eye(tmp_path / "S1-T7.eye", 5)
+    _wid(tmp_path / "S1-T7_ch610.wid", 5)
+    (tmp_path / "S1-T7_ch405.bin").write_bytes(b"\0")
+    rec = open_recording(path)
+    assert rec.aux_names == ["Channel 0"]
+    assert set(rec.series) == {"ch525", "ch610", "eye"}
+    assert not any(s.linked for s in rec.series.values())
+    assert set(rec.frames_at(0.5).values()) == {None}
+    text = "\n".join(rec.problems)
+    assert text.count("not linked") == 3 and "S1-T7_ch405.bin cannot be opened" in text
+
+
+def test_series_of_one_frame_and_wrong_calls():
+    s = FrameSeries("x", "eye", np.zeros((2, 2, 1)), [1.0])
+    assert s.frame_at(0.9) is None and s.frame_at(2.0) == 0 and s.frame_at(np.nan) is None
+    with pytest.raises(IndexError):
+        s.image(-1)
+    with pytest.raises(ValueError, match="2 times for 1 frames"):
+        FrameSeries("x", "eye", np.zeros((2, 2, 1)), [1.0, 2.0])
+    with pytest.raises(FileNotFoundError):
+        open_recording("no-such-file.lvd")
