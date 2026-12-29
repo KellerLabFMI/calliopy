@@ -1,6 +1,6 @@
-"""The kalliope window in tkinter: the Data tab, and the empty tabs of the next steps.
+"""The kalliope window in tkinter: the Data and Mice tabs, and the empty tabs of the next steps.
 
-Port of the window of calliope ``kalliope.mlapp`` for its Data tab: user drop-down with the
+Port of the window of calliope ``kalliope.mlapp`` (the Mice tab is in ``_mice_tab.py``), for its Data tab: user drop-down with the
 Alumni check box and the Ready lamp, project and mouse drop-downs, ExpIDs, StackIDs and
 Files lists, the data buttons and the info area. All state and logic live in
 :class:`~calliopy.kalliope._session.KalliopeSession`; this module turns widget events into
@@ -27,6 +27,7 @@ from tkinter import ttk
 from typing import Any
 
 from . import _theme as theme
+from ._mice_tab import MiceTab
 from ._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
@@ -258,6 +259,7 @@ class KalliopeWindow:
         for dot, colour in self._legend_dots:
             dot.configure(foreground=theme.status_colour(pal, colour))
         self._colour_exp_list()
+        self.mice_tab.colour_list()
 
     def on_theme(self) -> None:
         """Theme drop-down changed."""
@@ -323,6 +325,8 @@ class KalliopeWindow:
         for name, frame in self.tab_frames.items():
             self.tabs.add(frame, text=name)
         self.tab_tip = _TabTooltip(self.tabs, self._tab_problem, palette=lambda: self.palette)
+        self.mice_tab = MiceTab(self, self.tab_frames["Mice"])
+        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.mice_tab.show())
 
         left = ttk.Frame(hsplit, style="K.TFrame")
         left.columnconfigure(0, weight=1)
@@ -455,6 +459,7 @@ class KalliopeWindow:
         self.top.title(f"{s.mouse}" if s.mouse else TITLE)
         self._show_info()
         self._update_buttons()
+        self.mice_tab.show()
 
     def _show_info(self) -> None:
         self.info.configure(state="normal")
@@ -490,6 +495,7 @@ class KalliopeWindow:
 
     def _update_buttons(self) -> None:
         self._update_tabs()
+        self.mice_tab.update_state()
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box):
             box.configure(state="readonly" if usable else "disabled")
@@ -623,6 +629,7 @@ class KalliopeWindow:
             pass
         if changed:
             self._show_info()
+        self._cancel_poll()  # a job that a finished job started may have polled as well
         try:
             self._after_id = self.top.after(100, self._poll)
         except tk.TclError:  # window destroyed
@@ -682,12 +689,16 @@ class KalliopeWindow:
 
     def drain(self) -> None:
         """Process queued log lines and finished jobs now (tests; the poll loop does it)."""
+        self._cancel_poll()
+        self._poll()
+
+    def _cancel_poll(self) -> None:
         if self._after_id is not None:
             try:
                 self.top.after_cancel(self._after_id)
             except tk.TclError:
                 pass
-        self._poll()
+            self._after_id = None
 
     def wait(self, timeout: float = 60.0) -> None:
         """Wait until the running job has finished and was processed (tests)."""
@@ -933,12 +944,7 @@ class KalliopeWindow:
         """Close the window (and its figure windows); the Tk root too if :func:`run` made it."""
         self._logger.removeHandler(self._handler)
         self._logger.setLevel(self._old_level)
-        if self._after_id is not None:
-            try:
-                self.top.after_cancel(self._after_id)
-            except tk.TclError:
-                pass
-            self._after_id = None
+        self._cancel_poll()
         for item in self.figures:
             top = item[0] if isinstance(item, tuple) else None
             if top is not None:

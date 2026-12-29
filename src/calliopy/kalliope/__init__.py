@@ -3,10 +3,11 @@
 A :class:`Site` holds the data locations and the ExpLog. The batch functions
 (:func:`register_exp`, :func:`calc_act`, :func:`adata_check`) do for a list of ExpIDs what
 kalliope's data buttons do. :class:`KalliopeSession` is the state behind the Data tab of the
-kalliope window, :func:`run` opens the window (also ``python -m calliopy.kalliope``).
+kalliope window; :func:`list_mice` and :func:`record_observations` are behind its Mice tab, :func:`run` opens the window (also ``python -m calliopy.kalliope``).
 """
 
 from ._dispatch import ExpResult, adata_check, calc_act, register_exp
+from ._mice import Mouse, RecordResult, list_mice, record_observations, suggest_mouse_name
 from ._session import (
     BATCH_CHOICES,
     FIX_REG_METHODS,
@@ -15,7 +16,15 @@ from ._session import (
     WidCheckFrames,
     parse_exp_ids,
 )
-from ._site import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, Account, ProjectDefaults, Site
+from ._site import (
+    ENV_ADATA_DIR,
+    ENV_EXPLOG,
+    ENV_RAW_DATA_DIR,
+    Account,
+    ProjectDefaults,
+    SaveReport,
+    Site,
+)
 
 __all__ = [
     "BATCH_CHOICES",
@@ -28,14 +37,20 @@ __all__ = [
     "ExpResult",
     "KalliopeSession",
     "KalliopeWindow",
+    "Mouse",
     "ProjectDefaults",
+    "RecordResult",
+    "SaveReport",
     "Site",
     "WidCheckFrames",
     "adata_check",
     "calc_act",
+    "list_mice",
     "parse_exp_ids",
+    "record_observations",
     "register_exp",
     "run",
+    "suggest_mouse_name",
 ]
 
 

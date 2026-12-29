@@ -88,8 +88,10 @@ from ._registration import (
     save_check_registration_figure,
 )
 from ._scoresheet import (
+    ObservationScore,
     body_weight_score,
     excel_column_name,
+    observation_score,
     observation_too_late,
     score_sheet_problem,
     score_sheet_row_values,
@@ -108,6 +110,7 @@ from ._scoresheet_xlsx import (
     score_sheet_path,
     score_sheet_weights,
     update_score_sheet,
+    write_score_sheet_cells,
 )
 from ._spines import (
     SPINE_SCALE,
@@ -143,6 +146,7 @@ __all__ = [
     "IframeTimes",
     "LastMouseObservation",
     "MatchResult",
+    "ObservationScore",
     "OnlineResponse",
     "RegisterMultilayerResult",
     "ScoreSheetAlert",
@@ -175,6 +179,7 @@ __all__ = [
     "neuropil_indices",
     "next_check_registration_version",
     "np_activity",
+    "observation_score",
     "observation_too_late",
     "online_response",
     "plot_check_registration",
@@ -232,5 +237,6 @@ __all__ = [
     "track_spines",
     "update_score_sheet",
     "write_label_tiff",
+    "write_score_sheet_cells",
     "write_spine_region_tiff",
 ]

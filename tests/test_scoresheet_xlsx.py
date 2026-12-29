@@ -203,8 +203,8 @@ def test_score_sheet_weights(tmp_path):
     p = make_sheet(tmp_path / "w.xlsx", obs=[("02.03.2024", 1, 19.5), ("03.03.2024", 1, 19.0)])
     assert tuple(score_sheet_weights(p)) == (20.0, 19.0)
     p2 = make_sheet(tmp_path / "w2.xlsx", obs=[("02.03.2024", 1, None)])
-    with pytest.raises(ValueError, match="numeric block"):
-        score_sheet_weights(p2)  # row 20 holds no number: xlsread trims it (MATLAB index error)
+    w = score_sheet_weights(p2)  # row 20 holds no number: xlsread trims it (MATLAB index error)
+    assert w.initial_weight == 20.0 and np.isnan(w.last_weight)
     wb = openpyxl.load_workbook(p2)
     wb.active["C20"] = 20.0  # weight on the start day
     wb.save(p2)

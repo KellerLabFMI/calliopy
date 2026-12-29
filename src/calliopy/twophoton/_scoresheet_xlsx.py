@@ -84,6 +84,7 @@ __all__ = [
     "score_sheet_path",
     "score_sheet_weights",
     "update_score_sheet",
+    "write_score_sheet_cells",
 ]
 
 #: Where the template puts the first element of ``txt`` and ``num`` (1-based sheet row, column).
@@ -343,6 +344,12 @@ def _num_at(num: np.ndarray, i: int, j: int, what: str) -> float:
     return float(num[i - 1, j - 1])
 
 
+def _last_weight(num: np.ndarray, last: int) -> float:
+    """``num(19, last_data_index)``; NaN when no weight has been entered in the sheet at all, so
+    that the numeric block ends above that row (MATLAB stopped with an index error)."""
+    return _num_at(num, 19, last, "the last weight") if num.shape[0] >= 19 else math.nan
+
+
 def _txt_at(txt: np.ndarray, i: int, j: int, what: str) -> str:
     """``txt{i, j}`` with MATLAB's 1-based indices."""
     if not (1 <= i <= txt.shape[0] and 1 <= j <= txt.shape[1]):
@@ -478,14 +485,15 @@ def score_sheet_weights(path: str | os.PathLike, *, short_date_format: str = "dd
     -----------------------
     - Takes the score-sheet path; MATLAB built it from the lab data location, a user name and
       a one-element cell with the mouse name (see :func:`score_sheet_path`).
-    - An unexpected layout raises ``ValueError`` instead of MATLAB's index error.
+    - An unexpected layout raises ``ValueError`` instead of MATLAB's index error. A sheet
+      without any weight in or below row 20 gives NaN for the last weight.
     """
     path = Path(path)
     xl = read_score_sheet(path, short_date_format=short_date_format, now=now)
     _check_layout(xl, path.name)
     last = _last_data_index(xl.num)
     return ScoreSheetWeights(_num_at(xl.num, 17, 1, "the initial weight"),
-                             _num_at(xl.num, 19, last, "the last weight"))
+                             _last_weight(xl.num, last))
 
 
 # --- getLastMouseObservation -------------------------------------------------------------
@@ -858,6 +866,18 @@ def _write_cells(path: Path, cells: Mapping[str, Any],
         wb.close()
 
 
+def write_score_sheet_cells(path: str | os.PathLike, cells: Mapping[str, Any], *,
+                            now: datetime.datetime | None = None) -> None:
+    """Write cells of the first sheet of a score sheet, e.g. ``{'A2': 'AB_270104_001', 'C2': 0}``.
+
+    For filling in a new score sheet that was copied from a template. The rest of the workbook
+    is kept and the results of its formulas are computed again, as in :func:`update_score_sheet`;
+    when a formula cannot be computed (:class:`UnsupportedFormulaError`) the file stays as it was.
+    ``now`` is the clock of ``TODAY()``/``NOW()``.
+    """
+    _write_cells(Path(path), cells, now)
+
+
 def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathLike],
                        observations: Mapping[str, Any], *,
                        allow_late: bool | Callable[[str], bool] = False,
@@ -939,6 +959,8 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
     - A write failure (``OSError``, e.g. the file is open) is logged and the next sheet is
       processed, as in MATLAB; other errors are raised. The file is written to a temporary
       file next to it and then replaced, so a failed write leaves it unchanged.
+    - The first observation also works in a sheet that has no number in or below row 20 yet
+      (MATLAB stopped with an index error).
     - MATLAB's unused ``n_days_since_start_of_exp`` is not computed. The dialog text
       approximates MATLAB's number formatting.
     """
@@ -972,7 +994,7 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
                 return ScoreSheetUpdate(success, updated, failed, path, late_messages)
             late_messages.append(msg)
         initial_weight = _num_at(num, 17, 1, "the initial weight")
-        last_weight = _num_at(num, 19, last, "the last weight")
+        last_weight = _last_weight(num, last)
         rows = score_sheet_row_values(observations, initial_weight, last_weight)
         col = excel_column_name(last + 2)
         start = _parse_sheet_date(start_text, dateformat)
