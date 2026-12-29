@@ -8,6 +8,7 @@ aux recording.
 
 from __future__ import annotations
 
+import csv
 import logging
 import os
 import re
@@ -134,15 +135,61 @@ class Recording:
         return float(s.times[frame])
 
 
-def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Path], list[Path], list[Path]]:
-    """The ``.bin``, ``.wid``, and eye and video files with the stack ID of the aux file, sorted by name: all in
+class _Video:
+    """An ``.avi`` file as ``(rows, columns, frames)`` uint8 in gray, for the indexing that is needed
+    here: ``[:, :, frame]`` and ``[:, :, first:last]``. An image is decoded when it is asked for."""
+
+    def __init__(self, path: Path):
+        from ..behavior._avi import AviFrames
+
+        self._frames = AviFrames(path)
+        rows, columns, _, n = self._frames.shape
+        self.shape = (rows, columns, n)
+
+    def __getitem__(self, key):
+        *_, frames = key
+        if isinstance(frames, slice):
+            return np.stack([self[:, :, k] for k in range(*frames.indices(self.shape[2]))], axis=2)
+        return np.round(self._frames.frame(int(frames)).mean(axis=2)).astype(np.uint8)
+
+
+def _video_times(path: Path, n: int) -> np.ndarray:
+    """Milliseconds from the start signal to each of the ``n`` images of an ``.avi`` file, NaN where unknown.
+
+    From the files that pyRIS writes beside it: ``_times.csv`` (``saved`` is the number of the image
+    in the video, ``image`` in the recording, both from 0; ``ms`` its arrival) and, if there is one,
+    ``_exposures.csv`` (``image``, ``on_ms``), which has the exposure as the aux recorder saw it.
+    """
+    def table(ending: str) -> list[dict[str, str]]:
+        with open(path.with_name(f"{path.stem}_{ending}.csv"), newline="", encoding="utf-8") as fh:
+            return list(csv.DictReader(fh))
+
+    times = np.full(n, np.nan)
+    try:
+        rows = [r for r in table("times") if r["saved"]]
+    except FileNotFoundError:
+        raise ValueError(f"there is no {path.stem}_times.csv") from None
+    except (KeyError, csv.Error) as err:
+        raise ValueError(f"{path.stem}_times.csv does not have the expected columns") from err
+    exposed = {}
+    if path.with_name(f"{path.stem}_exposures.csv").is_file():
+        exposed = {r["image"]: float(r["on_ms"]) for r in table("exposures") if r.get("image") and r.get("on_ms")}
+    for row in rows:
+        if int(row["saved"]) < n:
+            times[int(row["saved"])] = exposed.get(row["image"], float(row["ms"]) if not exposed else np.nan)
+    return times
+
+
+def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Path], ...]:
+    """The ``.bin``, ``.wid``, eye and LabVIEW video, and ``.avi`` files with the stack ID of the aux file, sorted by name: all in
     its folder, or those among ``files``."""
     stem = aux_file.stem
     beside = sorted(p for p in (aux_file.parent.iterdir() if files is None else files) if p.name.startswith(stem))
     image = re.compile(re.escape(stem) + r"_ch\d+\.(bin|wid)")
     images = [p for p in beside if image.fullmatch(p.name)]
     eyes = [p for p in beside if p.name[len(stem):] in _EYE_ENDINGS + _VIDEO_ENDINGS]
-    return [p for p in images if p.suffix == ".bin"], [p for p in images if p.suffix == ".wid"], eyes
+    videos = [p for p in beside if p.suffix.lower() == ".avi" and not p.name[len(stem)].isdigit()]
+    return [p for p in images if p.suffix == ".bin"], [p for p in images if p.suffix == ".wid"], eyes, videos
 
 
 def _match_scanner(starts: np.ndarray, n: int, name: str, problems: list[str]) -> np.ndarray:
@@ -183,7 +230,8 @@ def open_recording(
     ----------
     aux_file : path
         The ``S1-T<stack ID>.lvd`` file. Images are looked for beside it: ``_ch<n>.bin``,
-        ``_ch<n>.wid``, ``.eye``, ``.eyeR``, ``sec.eye``, ``.run``, ``.vid`` and ``.vid2`` with the same stack ID.
+        ``_ch<n>.wid``, ``.eye``, ``.eyeR``, ``sec.eye``, ``.run``, ``.vid``, ``.vid2`` and
+        ``.avi`` with the same stack ID.
     files : sequence of paths, optional
         Open only the images among these files (those with the same stack ID). With them the aux file
         may be missing: the images open without times, and ``aux`` has no channels.
@@ -214,6 +262,8 @@ def open_recording(
       channels that take turns can be up to one frame early.
     - Eye and video: the clock in the file, from the opening of the shutter
       (:func:`calliopy.twophoton.get_iframe_times`).
+    - ``.avi``: the ``_times.csv`` and ``_exposures.csv`` that pyRIS writes, counted from the opening of
+      the shutter. Without them the images open without times. Colors are shown in gray.
 
     Differences from MATLAB
     -----------------------
@@ -239,7 +289,7 @@ def open_recording(
             problems.append(f"no names of the aux channels: {err}")
     names = names[: aux.shape[0]] + [f"Channel {k}" for k in range(len(names), aux.shape[0])]
     rec = Recording(aux_file, aux, names, rate, {}, problems)
-    bins, wids, eyes = _image_files(aux_file, None if files is None else [Path(f) for f in files])
+    bins, wids, eyes, videos = _image_files(aux_file, None if files is None else [Path(f) for f in files])
 
     def channel(which: str | int) -> np.ndarray:
         if isinstance(which, str):
@@ -308,6 +358,10 @@ def open_recording(
 
         add(name, "widefield", data, times_or_none(name, data.shape[2], camera))
 
+    def shutter_opens() -> float:
+        signal = channel(shutter_channel if shutter_channel in names else 0)
+        return (get_iframe_times(np.zeros((2, 1)), signal, 1).shutter_open[0, 0] - 1) / rate
+
     for p in eyes:
         name = p.name[len(aux_file.stem):].replace(".", " ").strip()
         try:
@@ -320,12 +374,22 @@ def open_recording(
             continue
 
         def shutter(clock=meta[1]):
-            signal = channel(shutter_channel if shutter_channel in names else 0)
-            opened = get_iframe_times(np.zeros((2, 1)), signal, 1)
-            return (opened.shutter_open[0, 0] - 1) / rate + (clock - clock[0]) / 1000
+            return shutter_opens() + (clock - clock[0]) / 1000
 
         # the file has x first; as an image the lines go down
         add(name, kind, images.transpose(1, 0, 2), times_or_none(name, images.shape[2], shutter))
+    for p in videos:
+        name = p.name[len(aux_file.stem):].removesuffix(p.suffix).strip("_") or "video"
+        try:
+            data = _Video(p)
+        except (OSError, ValueError, NotImplementedError) as err:
+            problems.append(f"{p.name} cannot be opened: {err}")
+            continue
+
+        def start_signal(p=p, n=data.shape[2]):
+            return shutter_opens() + _video_times(p, n) / 1000
+
+        add(name, "video", data, times_or_none(name, data.shape[2], start_signal))
     for line in problems:
         log.warning("%s: %s", aux_file.stem, line)
     return rec

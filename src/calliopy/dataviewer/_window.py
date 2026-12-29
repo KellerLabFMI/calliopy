@@ -501,7 +501,8 @@ class ViewerWindow(QMainWindow):
 def _opened_name(file_name: str, rec: Recording) -> bool:
     """Is this file among the series, or named in one of the problems?"""
     rest = file_name[len(rec.path.stem):].lstrip("_")
-    name = (rest.rsplit(".", 1)[0] if rest.endswith((".bin", ".wid")) else rest.replace(".", " ")).strip()
+    name = (rest.rsplit(".", 1)[0] if rest.endswith((".bin", ".wid", ".avi")) else rest.replace(".", " ")).strip()
+    name = name or "video"  # an .avi with nothing but the stack ID
     return any(s == name or s.startswith(f"{name} layer") for s in rec.series) or any(
         file_name in p for p in rec.problems)
 

@@ -125,6 +125,28 @@ def test_without_a_signal_the_images_open_but_are_not_linked(tmp_path):
     assert text.count("not linked") == 3 and "S1-T7_ch405.bin cannot be opened" in text
 
 
+def test_video_with_the_times_beside_it(tmp_path):
+    from test_app_behavior import write_avi
+
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    frames = [np.full((4, 8, 3), 10 * k, np.uint8).tobytes() for k in range(6)]
+    for word in ("eye", "body", "odd"):
+        write_avi(tmp_path / f"S1-T7_{word}.avi", frames, 8, 4, fourcc=bytes(4))
+    # the image 2 of the recording was not saved
+    rows = [(k, k + (k > 1), 100 * (k + (k > 1)) + 7) for k in range(6)]
+    text = "saved,image,ms,clock_ms\n" + "".join(f"{a},{b},{c},0\n" for a, b, c in rows) + ",9,900,0\n"
+    for word in ("eye", "body"):
+        (tmp_path / f"S1-T7_{word}_times.csv").write_text(text)
+    (tmp_path / "S1-T7_body_exposures.csv").write_text(
+        "image,on_ms,off_ms,arrived_ms\n" + "".join(f"{k},{100 * k},{100 * k + 5},{100 * k + 7}\n" for k in range(7)))
+    rec = open_recording(path)
+    eye, body, odd = (rec.series[n] for n in ("eye", "body", "odd"))
+    np.testing.assert_allclose(eye.times, START + np.array([7, 107, 307, 407, 507, 607]) / 1000, atol=0.002)
+    np.testing.assert_allclose(body.times, START + np.array([0, 100, 300, 400, 500, 600]) / 1000, atol=0.002)
+    assert (eye.image(3) == 30).all() and eye.image(3).shape == (4, 8) and eye.data[:, :, 1:3].shape == (4, 8, 2)
+    assert not odd.linked and rec.problems == ["odd: not linked, there is no S1-T7_odd_times.csv"]
+
+
 def test_only_the_chosen_files(tmp_path):
     path = _aux(tmp_path, 1000.0, **_signals(1000.0))
     for name in ("S1-T7_ch525.bin", "S1-T7_ch610.bin"):
