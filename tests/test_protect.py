@@ -90,6 +90,31 @@ def test_nothing_new_in_raw_data(file, tmp_path):
     assert load_mat(file).a.size == 3
 
 
+def test_only_the_mark_for_deletion_can_be_added(file):
+    protect_raw_data(file.parent)
+    before = file.read_bytes()
+    marked = Path(protect.mark_for_deletion(file))
+    assert marked.name == file.name + "-DELETE" and marked.read_bytes() == before and not file.exists()
+    for change in (marked.unlink, lambda: marked.rename(file), lambda: marked.write_bytes(b"")):
+        with pytest.raises(ProtectedError):
+            change()
+    for wrong in (marked, file, file.parent):
+        with pytest.raises(ValueError, match="not a file"):
+            protect.mark_for_deletion(wrong)
+
+
+def test_no_mark_over_another_file_or_in_the_testing_version(file):
+    other = file.with_name(file.name + "-DELETE")
+    other.write_text("x")
+    protect_raw_data(file.parent)
+    with pytest.raises(FileExistsError):
+        protect.mark_for_deletion(file)
+    protect_existing(file.parent.parent.parent / "adata")
+    with pytest.raises(ProtectedError, match="testing version"):
+        protect.mark_for_deletion(file)
+    assert file.is_file() and other.read_text() == "x"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="links need rights on Windows")
 def test_through_a_link(file, tmp_path):
     (tmp_path / "link").symlink_to(file.parent)
@@ -144,6 +169,19 @@ def test_a_file_that_another_program_has_changed_is_protected(file):
     subprocess.run([sys.executable, "-I", "-c", code], check=True)
     with pytest.raises(ProtectedError):
         update_mat(new, {"b": 3})
+
+
+def test_a_file_that_was_opened_in_another_program_can_still_be_changed(file):
+    protect_existing(file.parent)
+    new = file.with_name("new.mat")
+    save_mat(new, {"a": 1})
+    protect.keep_changeable(new)
+    subprocess.run([sys.executable, "-I", "-c", f"open({str(new)!r}, 'ab').write(b'x')"], check=True)
+    protect._existing.clear()  # calliopy is started again
+    protect_existing(file.parent)
+    check_write(new)
+    with pytest.raises(ProtectedError):
+        protect.keep_changeable(file)
 
 
 def test_files_of_another_calliopy(file):

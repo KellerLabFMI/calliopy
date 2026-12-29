@@ -376,6 +376,19 @@ def test_adata_check_site_and_registered(wsite, monkeypatch):
     assert cr.act_similarity > 0.9999 and cr.img_similarity == 0.9 and cr.passed == 1
 
 
+def test_figures_of_a_widefield_check(wsite, monkeypatch):
+    from calliopy.app import inspect_adata
+
+    seen = []
+    monkeypatch.setattr("calliopy.viewers.wid_alignment_figures", lambda path, origin, **kw_args: seen.append((path, origin, kw_args)))
+    p100, p200 = kw.register_wid_exp(wsite, 100), kw.register_wid_exp(wsite, 200, missing="skip")
+    inspect_adata(wsite, 100)
+    inspect_adata(wsite, 200)
+    assert [s[:2] for s in seen] == [(p100, None), (p200, p100)]
+    assert [(s[2]["exp_id"], s[2]["site_id"]) for s in seen] == [(100, 100), (200, 100)]
+    np.testing.assert_array_equal(seen[1][2]["tforms"]["tform"], load_mat(p200).tform)
+
+
 def test_adata_check_partial_stacks_cut_stored_activity(wsite):
     p = kw.register_wid_exp(wsite, 100)
     update_mat(p, {"ROIs": _as_cell(_rois())})

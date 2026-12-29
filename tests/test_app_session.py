@@ -114,9 +114,8 @@ def session(site):
 
 
 # ---------------------------------------------------------------- selection chain
-def test_startup_users_and_adata(session):
+def test_startup_users(session):
     assert session.users == ["--select--", "usera", "userb", "userc"]
-    assert session.adata_list.tolist() == [10, 30, 50, 60, 61]
     assert session.exp_items == [] and session.user == "--select--"
 
 
@@ -313,7 +312,7 @@ def test_register_calc_check_dispatch(session, monkeypatch, site):
     assert chk.calls == [((site, [40]), {"stop_on_error": False})]
 
 
-def test_register_refreshes_adata_list_even_on_error(session, monkeypatch, site):
+def test_adata_file_is_seen_after_an_error(session, monkeypatch, site):
     def failing(*a, **k):
         p = site.adata_path(20)
         save_mat(p, {"x": np.zeros(1)})
@@ -322,7 +321,8 @@ def test_register_refreshes_adata_list_even_on_error(session, monkeypatch, site)
     monkeypatch.setattr(kpkg, "register_exp", failing, raising=False)
     with pytest.raises(RuntimeError, match="absent"):
         session.register_data([20])
-    assert 20 in session.adata_list.tolist()
+    assert 20 in site.adata_exp_ids().tolist()
+    session.after_batch()
 
 
 def test_needs_channel_choice(session, site):
@@ -495,10 +495,10 @@ def test_selection_chain_on_test_site(pipeline):
     site = pipeline.ref
     s = CalliopySession(site)
     s.startup()
-    assert len(s.users) > 1 and s.adata_list.size > 0
+    assert len(s.users) > 1 and site.adata_exp_ids().size > 0
     el = site.exp_log()
     expid = np.asarray(el["expid"])
-    e = int(s.adata_list[0])
+    e = int(site.adata_exp_ids()[0])
     row = int(np.flatnonzero(expid == e)[0])
     user, project, mouse = (str(np.asarray(el[k], dtype=object)[row]) for k in ("pi", "project", "animalid"))
     s.user_changed(user)
