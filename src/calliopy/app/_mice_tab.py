@@ -251,7 +251,7 @@ class MiceTab:
             self.fill_list()
             self.win._error("Mice", err)
 
-        self.win.run_job("Checking the score sheets", lambda: list_mice(get_table(), self.site.adata_dir / user),
+        self.win.run_job("Checking the score sheets", lambda: list_mice(get_table(), self.site.mouse_dir / user),
                          done, failed)
 
     def fill_list(self) -> None:

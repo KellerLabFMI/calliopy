@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable
 from functools import wraps
 
-__all__ = ["ProtectedError", "check_write", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
+__all__ = ["ProtectedError", "check_write", "keep_changeable", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class _Existing:
 
     Each process writes a record of its own, one line for each state in which it left a file. A
     file counts as made by calliopy only in such a state: if another program has written it
-    since, it is protected.
+    since, it is protected, unless calliopy has opened it there (:func:`keep_changeable`).
     """
 
     def __init__(self, folder: str | os.PathLike):
@@ -111,6 +111,7 @@ class _Existing:
         self.made: dict[str, set[tuple[int, float]]] = {}  # by path in the folder
         self.open: dict[str, str] = {}  # written by this process since the last save_records
         self.folders: set[str] = set()
+        self.kept: set[str] = set()  # in whatever state they are
         self.file = os.path.join(self.records, f"{_who()}-{time.time_ns()}-{os.getpid()}.jsonl")
         self.read: dict[str, int] = {}
 
@@ -131,10 +132,13 @@ class _Existing:
                     self.read[entry.name] = f.tell()
                 for line in lines:
                     item = json.loads(line)
+                    if item.get("kept"):
+                        self.kept.add(item["file"])
+                        continue
                     self.made.setdefault(item["file"], set()).add((int(item["size"]), float(item["time"])))
 
     def ours(self, name: str, path: str) -> bool:
-        if name in self.open or name in self.folders:
+        if name in self.open or name in self.folders or name in self.kept:
             return True
         now = _stamp(path)
 
@@ -145,7 +149,12 @@ class _Existing:
         if known():
             return True
         self.read_records()
-        return known()
+        return name in self.kept or known()
+
+    def keep(self, name: str) -> None:
+        if name not in self.kept:
+            self.kept.add(name)
+            self.write([json.dumps({"file": name, "kept": True}) + "\n"])
 
     def save(self) -> None:
         """Write down the state in which this process has left its files."""
@@ -156,6 +165,9 @@ class _Existing:
                 self.made.setdefault(name, set()).add(now)
                 lines.append(json.dumps({"file": name, "size": now[0], "time": now[1]}) + "\n")
             del self.open[name]
+        self.write(lines)
+
+    def write(self, lines: list[str]) -> None:
         if lines:
             try:
                 os.makedirs(self.records, exist_ok=True)
@@ -343,6 +355,21 @@ def protect_existing(folder: str | os.PathLike) -> None:
 def check_write(path: str | os.PathLike) -> None:
     """Raise :class:`ProtectedError` if ``path`` cannot be written, before a long calculation for it."""
     _check(os.fspath(path), note=False)
+
+
+def keep_changeable(path: str | os.PathLike) -> None:
+    """Let another program change a file that calliopy has made, without protecting it afterwards.
+
+    Call it before the file is opened in that program, for example a score sheet in Excel. Raises
+    :class:`ProtectedError` if calliopy itself must not write ``path``.
+    """
+    check_write(path)
+    path = os.path.abspath(os.fspath(path))
+    with _lock:
+        for place in _existing:
+            name = place.below(_keys(path))
+            if name is not None:
+                place.keep(name)
 
 
 def mark_for_deletion(path: str | os.PathLike) -> str:

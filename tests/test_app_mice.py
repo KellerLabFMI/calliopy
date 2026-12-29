@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import datetime
 import math
+import subprocess
+import sys
 
 import pytest
 
@@ -67,7 +69,7 @@ class Client:
 
 @pytest.fixture
 def site(tmp_path):
-    folder = tmp_path / "adata" / "annasmit"
+    folder = tmp_path / "adata" / "mice" / "annasmit"
     for mouse, start, last in ((GOOD, 3, 0), (LATE, 9, 4)):
         path = score_sheet_path(folder, mouse)
         path.parent.mkdir(parents=True)
@@ -80,14 +82,14 @@ def site(tmp_path):
     client = Client([(GOOD, "annasmit", "wt", None), (LATE, "annasmit", "wt", None), (BROKEN, "annasmit", "wt", None),
                      (NO_SHEET, "annasmit", "wt", None), (name(20, 5), "annasmit", "wt", "2026-02-02T00:00:00"),
                      ("SA_261201_h0001", "annasmit", "human", None), (name(2, 6), "otheruse", "wt", None)])
-    return Site(tmp_path / "raw", tmp_path / "adata", connection=client)
+    return Site(tmp_path / "raw", tmp_path / "adata", connection=client, mouse_dir=tmp_path / "adata" / "mice")
 
 
 def mice_of(site):
     from calliopy.explog import get_mice_exp_log
 
     return {m.name: m for m in list_mice(get_mice_exp_log(site.connection, uname="annasmit"),
-                                         site.adata_dir / "annasmit")}
+                                         site.mouse_dir / "annasmit")}
 
 
 def cells(mouse, column):
@@ -448,7 +450,13 @@ def test_testing_version_keeps_existing_score_sheets(tab, site, monkeypatch):
     mice_module.open_file(t.mice[0].sheet)
     assert opened and mice_module.Path(opened[0]).read_bytes() == before and str(opened[0]) != str(t.mice[0].sheet)
 
-    new = score_sheet_path(site.adata_dir / "annasmit", name(3, 7))  # a mouse that was made with calliopy
+    new = score_sheet_path(site.mouse_dir / "annasmit", name(3, 7))  # a mouse that was made with calliopy
     new.parent.mkdir()
     make_sheet(new, start=f"{TODAY - datetime.timedelta(days=3):%d.%m.%Y}", obs=[], mouse=name(3, 7))
     write_score_sheet_cells(new, {"B1": "x"})
+    mice_module.open_file(new)
+    assert str(opened[-1]) == str(new)  # not a copy, and calliopy can write to it after the other program did
+    monkeypatch.undo()
+    code = "import os, sys; open(sys.argv[1] + 'x', 'wb').write(open(sys.argv[1], 'rb').read() + b' '); os.replace(sys.argv[1] + 'x', sys.argv[1])"
+    subprocess.run([sys.executable, "-I", "-c", code, str(new)], check=True)
+    write_score_sheet_cells(new, {"B1": "y"})

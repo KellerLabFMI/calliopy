@@ -171,6 +171,19 @@ def test_a_file_that_another_program_has_changed_is_protected(file):
         update_mat(new, {"b": 3})
 
 
+def test_a_file_that_was_opened_in_another_program_can_still_be_changed(file):
+    protect_existing(file.parent)
+    new = file.with_name("new.mat")
+    save_mat(new, {"a": 1})
+    protect.keep_changeable(new)
+    subprocess.run([sys.executable, "-I", "-c", f"open({str(new)!r}, 'ab').write(b'x')"], check=True)
+    protect._existing.clear()  # calliopy is started again
+    protect_existing(file.parent)
+    check_write(new)
+    with pytest.raises(ProtectedError):
+        protect.keep_changeable(file)
+
+
 def test_files_of_another_calliopy(file):
     protect_existing(file.parent)
     code = ("import sys; from pathlib import Path; from calliopy.protect import protect_existing; from calliopy.io import save_mat\n"

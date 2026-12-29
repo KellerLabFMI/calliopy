@@ -148,6 +148,9 @@ class Site:
         For trying calliopy out on real data: files in ``adata_dir`` that calliopy has not made
         itself cannot be changed or deleted (:func:`calliopy.protect.protect_existing`), whatever
         is started from this Python process.
+    mouse_dir : path, optional
+        Root of the folders with the score sheets, holding ``<user>/<animal>/ScoreSheet_<animal>.xlsx``
+        (default: ``adata_dir``).
 
     Notes
     -----
@@ -169,17 +172,21 @@ class Site:
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
     issues: str = ""
     testing: bool = False
+    mouse_dir: Path | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.raw_data_dir = Path(self.raw_data_dir)
         self.adata_dir = Path(self.adata_dir)
+        self.mouse_dir = self.adata_dir if self.mouse_dir is None else Path(self.mouse_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
         protect_raw_data(self.raw_data_dir)
         if self.testing:
             protect_existing(self.adata_dir)
+            if not self.mouse_dir.is_relative_to(self.adata_dir):
+                protect_existing(self.mouse_dir)
 
     # ------------------------------------------------------------------ construction
     @classmethod
