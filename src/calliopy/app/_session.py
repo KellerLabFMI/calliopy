@@ -539,11 +539,12 @@ class CalliopySession:
         StackIDs are all ExpLog rows of that ExpID, in ExpLog order, shown as
         ``'<stackid> - <comment>'``. ``site_id`` is its site and ``exp_group`` the ExpIDs of
         the mouse at that site. The Files list is :meth:`Site.file_types` or
-        ``{'no data'}``; the selected file types are kept when present, else the first item.
+        ``{'no data'}``; the selected file types are kept when present, else the images of the
+        project's main channel and the aux file are selected.
 
         Differences from MATLAB
         -----------------------
-        When the raw data folder of the experiment cannot be listed, the Files list is
+        MATLAB selects the first item. When the raw data folder of the experiment cannot be listed, the Files list is
         ``{'no data'}`` and a warning is logged (MATLAB fails).
         """
         k = self.exp_selection[0]
@@ -562,6 +563,9 @@ class CalliopySession:
             ftypes = []
         self.file_types = ftypes if ftypes else ["no data"]
         keep = [i for i, t in enumerate(self.file_types) if t in old]
+        if not keep:
+            main = self.site.defaults(self.site.project(exp_id)).main_channel.removeprefix("ch")
+            keep = [i for i, t in enumerate(self.file_types) if t in (f"{main}.bin", f"{main}.wid", ".lvd")]
         self.file_selection = keep if keep else [0]
 
     # ------------------------------------------------------------------ selected things
@@ -648,6 +652,28 @@ class CalliopySession:
             wid_name_shutter=pdef.wid_name_shutter, wid_name_trig=pdef.wid_name_trig)
         self.loaded_exp_id = exp_id
         return self.loaded
+
+    def files_to_view(self) -> list[Path]:
+        """The files of the selected types of the first ExpID, for all its StackIDs (new in Python).
+
+        Raises
+        ------
+        ValueError
+            No file type is selected, or there is no file of the selected types.
+        """
+        exp_id = self._first_selected()
+        ftypes = set(self.selected_file_types)
+        if not ftypes:
+            raise ValueError("select the file types to load")
+        folder = self.site.raw_data_folder(exp_id)
+        names = sorted(p.name for p in folder.iterdir())
+        files = []
+        for stack in dict.fromkeys(self.site.stack_ids(exp_id).tolist()):
+            start = re.compile(rf"S1-T{stack}(?!\d)_?(?:ch)?")
+            files += [folder / n for n in names if (m := start.match(n)) and n[m.end():] in ftypes]
+        if not files:
+            raise ValueError(f"no files of the selected types for experiment {exp_id}")
+        return files
 
     def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1) -> list:
         """MATLAB ``RegisterdataButtonPushed`` after the question: register, then re-list adata.

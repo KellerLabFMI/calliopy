@@ -333,6 +333,26 @@ def test_needs_channel_choice(session, site):
     assert session.needs_channel_choice([30])
 
 
+def test_files_to_view(session, site):
+    session.user_changed("usera")
+    session.project_changed("PRA")
+    session.mice_changed("AA_1")
+    select(session, 30)
+    session.files_changed([0, 1])
+    assert [p.name for p in session.files_to_view()] == ["S1-T30.lvd", "S1-T30_ch525.bin", "S1-T31_ch525.bin"]
+    session.files_changed([1])
+    with raw_data_open():
+        (site.raw_data_dir / "usera" / "AA_1" / "S1-T300_ch525.bin").write_bytes(b"")  # another StackID
+    assert [p.name for p in session.files_to_view()] == ["S1-T30_ch525.bin", "S1-T31_ch525.bin"]
+    session.file_types = ["610.bin"]
+    session.files_changed([0])
+    with pytest.raises(ValueError, match="no files"):
+        session.files_to_view()
+    session.files_changed([])
+    with pytest.raises(ValueError, match="select the file types"):
+        session.files_to_view()
+
+
 def test_data_load(session, monkeypatch, site):
     rec = Recorder(MatStruct(data=np.zeros(2)))
     monkeypatch.setattr(cdata, "load_exp", rec)

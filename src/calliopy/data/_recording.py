@@ -18,7 +18,15 @@ from pathlib import Path
 
 import numpy as np
 
-from ..io import load_ach_chans, load_bin, load_eye_monitor_data, load_lvd, load_wid_data, read_ini
+from ..io import (
+    load_ach_chans,
+    load_bin,
+    load_eye_monitor_data,
+    load_lvd,
+    load_vid_data,
+    load_wid_data,
+    read_ini,
+)
 from ..preprocessing import get_frame_times
 from ..twophoton import get_iframe_times
 from ..widefield import frame_times_widefield
@@ -28,6 +36,7 @@ __all__ = ["FrameSeries", "Recording", "open_recording"]
 log = logging.getLogger(__name__)
 
 _EYE_ENDINGS = (".eye", ".eyeR", "sec.eye")
+_VIDEO_ENDINGS = (".run", ".vid", ".vid2")  # what load_exp reads with load_vid_data
 
 
 @dataclass
@@ -36,7 +45,7 @@ class FrameSeries:
 
     ``name``: what the file name says after the stack ID, for example ``'ch525'`` or ``'eye'``;
     with several piezo layers ``'ch525 layer 1'`` and so on (layers counted from 1). ``kind``:
-    ``'two-photon'``, ``'widefield'`` or ``'eye'``. ``data``: ``(rows, columns, frames)``, a
+    ``'two-photon'``, ``'widefield'``, ``'eye'`` or ``'video'``. ``data``: ``(rows, columns, frames)``, a
     read-only memory map where the file allows it. ``times``: float64 ``(frames,)``, the start of
     each frame in seconds from the first aux sample; NaN where it is not known. ``period``: median
     distance of the frames in seconds, NaN if unknown.
@@ -126,13 +135,13 @@ class Recording:
 
 
 def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Path], list[Path], list[Path]]:
-    """The ``.bin``, ``.wid`` and eye files with the stack ID of the aux file, sorted by name: all in
+    """The ``.bin``, ``.wid``, and eye and video files with the stack ID of the aux file, sorted by name: all in
     its folder, or those among ``files``."""
     stem = aux_file.stem
     beside = sorted(p for p in (aux_file.parent.iterdir() if files is None else files) if p.name.startswith(stem))
     image = re.compile(re.escape(stem) + r"_ch\d+\.(bin|wid)")
     images = [p for p in beside if image.fullmatch(p.name)]
-    eyes = [p for p in beside if p.name[len(stem):] in _EYE_ENDINGS]
+    eyes = [p for p in beside if p.name[len(stem):] in _EYE_ENDINGS + _VIDEO_ENDINGS]
     return [p for p in images if p.suffix == ".bin"], [p for p in images if p.suffix == ".wid"], eyes
 
 
@@ -174,7 +183,7 @@ def open_recording(
     ----------
     aux_file : path
         The ``S1-T<stack ID>.lvd`` file. Images are looked for beside it: ``_ch<n>.bin``,
-        ``_ch<n>.wid``, ``.eye``, ``.eyeR`` and ``sec.eye`` with the same stack ID.
+        ``_ch<n>.wid``, ``.eye``, ``.eyeR``, ``sec.eye``, ``.run``, ``.vid`` and ``.vid2`` with the same stack ID.
     files : sequence of paths, optional
         Open only the images among these files (those with the same stack ID). With them the aux file
         may be missing: the images open without times, and ``aux`` has no channels.
@@ -203,7 +212,7 @@ def open_recording(
     - Widefield: the camera's time stamps, from the first exposure after the shutter opened
       (:func:`calliopy.widefield.frame_times_widefield`). Each channel is placed by itself, so
       channels that take turns can be up to one frame early.
-    - Eye: the clock in the file, from the opening of the shutter
+    - Eye and video: the clock in the file, from the opening of the shutter
       (:func:`calliopy.twophoton.get_iframe_times`).
 
     Differences from MATLAB
@@ -302,18 +311,21 @@ def open_recording(
     for p in eyes:
         name = p.name[len(aux_file.stem):].replace(".", " ").strip()
         try:
-            eye = load_eye_monitor_data(p)
+            if p.suffix in _VIDEO_ENDINGS:
+                kind, (images, meta) = "video", load_vid_data(p)
+            else:
+                kind, (images, meta) = "eye", load_eye_monitor_data(p)
         except (OSError, ValueError) as err:
             problems.append(f"{p.name} cannot be opened: {err}")
             continue
 
-        def shutter(clock=eye.imeta_info[1]):
+        def shutter(clock=meta[1]):
             signal = channel(shutter_channel if shutter_channel in names else 0)
             opened = get_iframe_times(np.zeros((2, 1)), signal, 1)
             return (opened.shutter_open[0, 0] - 1) / rate + (clock - clock[0]) / 1000
 
         # the file has x first; as an image the lines go down
-        add(name, "eye", eye.idata.transpose(1, 0, 2), times_or_none(name, eye.imeta_info.shape[1], shutter))
+        add(name, kind, images.transpose(1, 0, 2), times_or_none(name, images.shape[2], shutter))
     for line in problems:
         log.warning("%s: %s", aux_file.stem, line)
     return rec

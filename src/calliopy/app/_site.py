@@ -334,6 +334,12 @@ class Site:
             secondary_channels=pdef.secondary_channels,
         ).exp_id_info
 
+    def raw_data_folder(self, exp_id: int) -> Path:
+        """``<raw_data_dir>/<user>/<animal>`` of an experiment."""
+        rows = self._rows(exp_id)
+        el = self.exp_log_of(exp_id)
+        return self.raw_data_dir / str(np.asarray(el["pi"])[rows][0]) / str(np.asarray(el["animalid"])[rows][0])
+
     def file_types(self, exp_id: int) -> list[str]:
         """File types recorded for an experiment (:func:`calliopy.data.list_file_types`)."""
         self._rows(exp_id)

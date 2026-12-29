@@ -22,6 +22,7 @@ dependencies = [
 [project.optional-dependencies]  # imported only by the functions that need them, see README
 xlsx = ["openpyxl>=3.1.5"]       # score sheets
 video = ["pillow"]               # Motion-JPEG videos
+gui = ["PySide6-Essentials>=6.8", "pyqtgraph"]  # the data viewer
 
 [dependency-groups]              # developer tools; installed by `uv sync`, never by users
 dev = ["pytest", "ruff"]
@@ -31,6 +32,9 @@ Repository = "https://github.com/KellerLabFMI/calliopy"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"calliopy.labstyle" = ["style.qss", "fonts/*", "icons/*"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0+unknown"  # used when git metadata is unavailable
@@ -45,3 +49,4 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["src/calliopy/labstyle"]  # a copy that is never changed here

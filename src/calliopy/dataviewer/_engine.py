@@ -1,0 +1,130 @@
+"""What the data viewer shows and where it stands, without a window."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from ..data import FrameSeries, Recording
+
+_TEXT = {".ini", ".ach", ".txt", ".csv", ".json", ".log", ".xml", ".yaml", ".yml", ".md"}
+_STACK = re.compile(r"(S\d+-T\d+)")
+_UNLINKED_RATE = 15.0  # frames per second of images without a time, when they are played
+
+
+@dataclass
+class RecordingFiles:
+    """The files of one stack ID: ``aux_file`` (it need not exist), ``images`` and ``texts``."""
+
+    name: str
+    aux_file: Path
+    images: list[Path] = field(default_factory=list)
+    texts: list[Path] = field(default_factory=list)
+
+
+def group_files(paths: Iterable[str | os.PathLike]) -> list[RecordingFiles]:
+    """The files by recording, in the order in which they come.
+
+    A recording is what has the same ``S1-T<stack ID>`` at the start of the name, in the same folder.
+    A file with another name is a recording of its own. Text files (``.ini``, ``.ach``, ``.csv``, ...)
+    are kept apart; every other file but the ``.lvd`` is taken for images.
+    """
+    groups: dict[tuple[Path, str], RecordingFiles] = {}
+    for path in map(Path, paths):
+        found = _STACK.match(path.name)
+        name = found[1] if found else path.stem
+        group = groups.setdefault((path.parent, name), RecordingFiles(name, path.parent / f"{name}.lvd"))
+        if path.suffix.lower() in _TEXT:
+            group.texts.append(path)
+        elif path.suffix.lower() != ".lvd":
+            group.images.append(path)
+    return list(groups.values())
+
+
+def mean_image(series: FrameSeries, frame: int, n: int = 1) -> np.ndarray:
+    """The 0-based ``frame``, or the average of ``n`` frames around it (fewer at the ends)."""
+    if n <= 1:
+        return series.image(frame)
+    if not 0 <= frame < series.n_frames:
+        raise IndexError(f"{series.name}: no frame {frame}, there are {series.n_frames}")
+    first = max(frame - n // 2, 0)
+    return np.mean(series.data[:, :, first : max(frame - n // 2 + n, 1)], axis=2, dtype=np.float32)
+
+
+def load_channels(rec: Recording, channels: Sequence[int], block: int = 1 << 20) -> np.ndarray:
+    """The 0-based aux ``channels`` as float32 ``(channels, samples)``, read in one pass."""
+    channels = list(channels)
+    n = rec.aux.shape[1]
+    out = np.empty((len(channels), n), dtype=np.float32)
+    for start in range(0, n, block):
+        out[:, start : start + block] = np.asarray(rec.aux[:, start : start + block])[channels]
+    return out
+
+
+class Position:
+    """Where the viewer stands in a recording.
+
+    ``time`` (seconds on the aux clock) holds for every linked series. Series without times have a
+    frame of their own in ``loose`` (0-based) and move together.
+    """
+
+    def __init__(self, rec: Recording):
+        self.rec = rec
+        self.linked = [n for n, s in rec.series.items() if s.linked]
+        self.loose = {n: 0 for n, s in rec.series.items() if not s.linked and s.n_frames}
+        known = [np.nanmin(rec.series[n].times) for n in self.linked]
+        self.time = float(min(known)) if known else 0.0
+        self._rest = 0.0
+
+    @property
+    def by_time(self) -> bool:
+        """False when there is nothing that a time could be matched with."""
+        return bool(self.linked) or self.rec.duration > 0
+
+    def go_to_time(self, time: float) -> None:
+        """Set the time, kept within the recording."""
+        last = max([self.rec.duration] + [float(np.nanmax(self.rec.series[n].times)) for n in self.linked])
+        self.time = float(np.clip(time, 0.0, last))
+
+    def go_to_frame(self, name: str, frame: int) -> None:
+        """Set the 0-based ``frame`` of one series, and with it the time if the frame has one."""
+        frame = int(np.clip(frame, 0, max(self.rec.series[name].n_frames - 1, 0)))
+        if name in self.loose:
+            self.loose[name] = frame
+        elif np.isfinite(at := self.rec.time_of(name, frame)):
+            self.go_to_time(at)
+
+    def go_to_loose(self, frame: int) -> None:
+        """Set the 0-based ``frame`` of every series without times."""
+        for name in self.loose:
+            self.go_to_frame(name, frame)
+
+    def step(self, n: int) -> None:
+        """Move by ``n`` frames of the first linked series; without one, of those without times."""
+        if not self.linked:
+            self.go_to_loose(next(iter(self.loose.values()), 0) + n)
+            return
+        times = self.rec.series[self.linked[0]].times
+        times = times[np.isfinite(times)]
+        k = int(np.searchsorted(times, self.time, side="right")) - 1
+        self.go_to_time(float(times[np.clip(k + n, 0, times.size - 1)]))
+
+    def play(self, seconds: float) -> bool:
+        """Move on by ``seconds`` of the recording. False at the end."""
+        if self.by_time:
+            before = self.time
+            self.go_to_time(self.time + seconds)
+            return self.time > before
+        self._rest += seconds * _UNLINKED_RATE
+        n, self._rest = int(self._rest), self._rest % 1
+        self.go_to_loose(next(iter(self.loose.values()), 0) + n)
+        return any(k < self.rec.series[name].n_frames - 1 for name, k in self.loose.items())
+
+    def frames(self) -> dict[str, int | None]:
+        """The 0-based frame of every series, None where there is no image at this time."""
+        return {**self.rec.frames_at(self.time), **self.loose}

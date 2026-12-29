@@ -17,17 +17,18 @@ This creates `.venv` with calliopy (editable) and the dev tools. To use it in an
 pip install git+https://github.com/KellerLabFMI/calliopy
 ```
 
-Two packages are needed only by some functions, and are installed as extras:
+Some packages are needed only by some functions, and are installed as extras:
 
 | Extra | Package | Needed for |
 |---|---|---|
 | `xlsx` | openpyxl | reading and writing score sheets (`calliopy.twophoton`, the Mice tab of `calliopy.kalliope`) |
 | `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`), for example from the kalliope window |
+| `gui` | PySide6-Essentials, pyqtgraph | the data viewer (`calliopy.dataviewer`), which Load on the Data tab opens |
 
-`uv sync --all-extras` installs both in a clone. In another environment:
+`uv sync --all-extras` installs all of them in a clone. In another environment:
 
 ```
-pip install "calliopy[xlsx,video] @ git+https://github.com/KellerLabFMI/calliopy"
+pip install "calliopy[xlsx,video,gui] @ git+https://github.com/KellerLabFMI/calliopy"
 ```
 
 ## Start the calliopy window
@@ -38,6 +39,17 @@ first start. `CALLIOPY_RAW_DATA_DIR`, `CALLIOPY_ADATA_DIR` and `CALLIOPY_EXPLOG`
 
 A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
 beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
+
+## Look at a recording
+
+Load on the Data tab opens the files of the selected types in the data viewer: the images and the aux traces move together,
+text files have a tab of their own. It also opens by itself, with any number of files:
+
+```
+uv run --all-extras python -m calliopy.dataviewer S1-T1234.lvd S1-T1234_ch525.bin S1-T1234.eye
+```
+
+The space bar plays, the arrow keys step by one frame, with Shift by ten. Nothing is written.
 
 ## Develop
 

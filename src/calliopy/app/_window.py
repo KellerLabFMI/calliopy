@@ -22,6 +22,7 @@ import datetime
 import logging
 import queue
 import re
+import subprocess
 import threading
 import tkinter as tk
 from collections import deque
@@ -29,6 +30,7 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
+from ..dataviewer import launch_viewer
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
 from . import _theme as theme
@@ -831,9 +833,23 @@ class CalliopyWindow:
         self.status_var.set("")
 
     def on_load(self) -> None:
-        """MATLAB ``DataLoadButtonPushed``."""
-        self.run_job("Load", self.session.data_load, lambda r: (self.refresh(), self.status_var.set(
-            f"Loaded exp {self.session.loaded_exp_id}: {', '.join(sorted(r.keys())) if hasattr(r, 'keys') else ''}")))
+        """Open the data viewer with the selected file types (MATLAB ``DataLoadButtonPushed`` loads
+        them into the workspace, here :meth:`CalliopySession.data_load`). It is a program of its own,
+        so it does not hold up this window and several can be open."""
+        exp = [int(e) for e in self.session.selected_exp_ids[:1]]
+
+        def view() -> int:
+            files = self.session.files_to_view()
+            viewer = launch_viewer(files)
+            try:
+                code = viewer.wait(2)
+            except subprocess.TimeoutExpired:
+                code = 0  # it is open
+            if code:
+                raise RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
+            return len(files)
+
+        self.run_job("Load", view, lambda n: self.status_var.set(f"Exp {exp[0]} opens in the viewer: {n} files"))
 
     def on_register(self) -> None:
         """MATLAB ``RegisterdataButtonPushed``."""
