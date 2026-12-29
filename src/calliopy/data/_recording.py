@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -124,10 +125,11 @@ class Recording:
         return float(s.times[frame])
 
 
-def _files_beside(aux_file: Path) -> tuple[list[Path], list[Path], list[Path]]:
-    """The ``.bin``, ``.wid`` and eye files with the stack ID of the aux file, sorted by name."""
+def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Path], list[Path], list[Path]]:
+    """The ``.bin``, ``.wid`` and eye files with the stack ID of the aux file, sorted by name: all in
+    its folder, or those among ``files``."""
     stem = aux_file.stem
-    beside = sorted(p for p in aux_file.parent.iterdir() if p.name.startswith(stem))
+    beside = sorted(p for p in (aux_file.parent.iterdir() if files is None else files) if p.name.startswith(stem))
     image = re.compile(re.escape(stem) + r"_ch\d+\.(bin|wid)")
     images = [p for p in beside if image.fullmatch(p.name)]
     eyes = [p for p in beside if p.name[len(stem):] in _EYE_ENDINGS]
@@ -157,6 +159,7 @@ def _match_scanner(starts: np.ndarray, n: int, name: str, problems: list[str]) -
 def open_recording(
     aux_file: str | os.PathLike,
     *,
+    files: Sequence[str | os.PathLike] | None = None,
     frame_channel: str | int = 1,
     shutter_channel: str = "Shutter",
     camera_channel: str = "CamExp",
@@ -172,6 +175,9 @@ def open_recording(
     aux_file : path
         The ``S1-T<stack ID>.lvd`` file. Images are looked for beside it: ``_ch<n>.bin``,
         ``_ch<n>.wid``, ``.eye``, ``.eyeR`` and ``sec.eye`` with the same stack ID.
+    files : sequence of paths, optional
+        Open only the images among these files (those with the same stack ID). With them the aux file
+        may be missing: the images open without times, and ``aux`` has no channels.
     frame_channel : str or int, default 1
         Aux channel with the frame galvo, as name or 0-based number (MATLAB reads the second one).
     shutter_channel, camera_channel : str
@@ -187,7 +193,7 @@ def open_recording(
     Raises
     ------
     FileNotFoundError
-        There is no such aux file. Whatever else is wrong with one of the image files is in
+        There is no such aux file, and ``files`` is not given. Whatever else is wrong with one of the image files is in
         ``Recording.problems``, and the others are opened.
 
     Notes
@@ -210,17 +216,21 @@ def open_recording(
       the images are kept and those that cannot be placed have no time.
     """
     aux_file = Path(aux_file)
-    lvd = load_lvd(aux_file, mmap=True)
-    aux, rate = lvd.data, lvd.scan_rate
     problems: list[str] = []
     names: list[str] = []
-    try:
-        names = [str(n) for n in load_ach_chans(aux_file.with_suffix(".ach"))]
-    except (OSError, ValueError) as err:
-        problems.append(f"no names of the aux channels: {err}")
+    if files is not None and not aux_file.is_file():
+        problems.append(f"there is no aux file {aux_file.name}")
+        aux, rate = np.empty((0, 0)), 1000.0
+    else:
+        lvd = load_lvd(aux_file, mmap=True)
+        aux, rate = lvd.data, lvd.scan_rate
+        try:
+            names = [str(n) for n in load_ach_chans(aux_file.with_suffix(".ach"))]
+        except (OSError, ValueError) as err:
+            problems.append(f"no names of the aux channels: {err}")
     names = names[: aux.shape[0]] + [f"Channel {k}" for k in range(len(names), aux.shape[0])]
     rec = Recording(aux_file, aux, names, rate, {}, problems)
-    bins, wids, eyes = _files_beside(aux_file)
+    bins, wids, eyes = _image_files(aux_file, None if files is None else [Path(f) for f in files])
 
     def channel(which: str | int) -> np.ndarray:
         if isinstance(which, str):

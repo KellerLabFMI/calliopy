@@ -101,7 +101,10 @@ def test_frames_that_do_not_fit_are_told(tmp_path):
     assert len(rec.problems) == 1 and "of the 90 frames" in rec.problems[0]
     assert s.n_frames == 90 and np.isnan(s.times[-1]) and s.frame_at(5.05) == 40
 
-    _bin(tmp_path / "S1-T7_ch525.bin", 60)
+    other = tmp_path / "other"  # Windows does not let a file change that is still open
+    other.mkdir()
+    path = _aux(other, 1000.0, **_signals(1000.0))
+    _bin(other / "S1-T7_ch525.bin", 60)
     rec = open_recording(path)
     assert "60 are in the file" in rec.problems[0] and rec.series["ch525"].linked
 
@@ -120,6 +123,18 @@ def test_without_a_signal_the_images_open_but_are_not_linked(tmp_path):
     assert set(rec.frames_at(0.5).values()) == {None}
     text = "\n".join(rec.problems)
     assert text.count("not linked") == 3 and "S1-T7_ch405.bin cannot be opened" in text
+
+
+def test_only_the_chosen_files(tmp_path):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    for name in ("S1-T7_ch525.bin", "S1-T7_ch610.bin"):
+        _bin(tmp_path / name, 80)
+    rec = open_recording(path, files=[tmp_path / "S1-T7_ch610.bin", tmp_path / "S1-T8_ch525.bin", path])
+    assert list(rec.series) == ["ch610"] and rec.series["ch610"].linked and not rec.problems
+    path.unlink()
+    rec = open_recording(path, files=[tmp_path / "S1-T7_ch610.bin"])
+    assert "no aux file" in rec.problems[0] and rec.aux.shape == (0, 0) and rec.duration == 0
+    assert rec.series["ch610"].n_frames == 80 and not rec.series["ch610"].linked
 
 
 def test_series_of_one_frame_and_wrong_calls():
