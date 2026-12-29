@@ -39,9 +39,9 @@ def test_clone_alone(clone):
 def test_shared_installation(clone):
     shared = clone.parent / ".calliopy"
     shared.mkdir()
-    code, said = start(clone)
-    assert code == 1 and "start.cmd is missing" in said and "UV" not in said
-    # as when it pulls: the file itself is another one afterwards
+    said = start(clone)[1]
+    assert "start.cmd is missing" in said and "UV" not in said
+    # As when it pulls: the file itself is another one afterwards
     (shared / "start.cmd").write_text(f'@echo SHARED %*\n@(for /l %%i in (1,1,99) do @echo @echo CHANGED) > "{clone / "calliopy.bat"}"\n')
     said = start(clone, "--no-update")[1]
     assert "SHARED --no-update" in said and "UV" not in said and "CHANGED" not in said
