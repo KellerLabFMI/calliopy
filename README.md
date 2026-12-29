@@ -22,7 +22,7 @@ Two packages are needed only by some functions, and are installed as extras:
 | Extra | Package | Needed for |
 |---|---|---|
 | `xlsx` | openpyxl | reading and writing score sheets (`calliopy.twophoton`, the Mice tab of `calliopy.kalliope`) |
-| `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`, `preprocess_owl_exp` in `calliopy.kalliope`) |
+| `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`), for example from the kalliope window |
 
 `uv sync --all-extras` installs both in a clone. In another environment:
 
