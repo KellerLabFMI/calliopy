@@ -7,8 +7,8 @@ Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn`
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
 are arguments here; :mod:`calliopy.app._window` asks them.
 
-The Mice tab is in :mod:`calliopy.app._mice`, the Project tab in ``_project_tab.py``; the Metafile
-tab is still empty (:data:`TAB_FUNCTIONS`). These tabs and the buttons of the Data tab that save in
+The Mice tab is in :mod:`calliopy.app._mice`, the Metafile tab in :mod:`calliopy.app._metafiles`, the
+Project tab in ``_project_tab.py``. These tabs (:data:`TAB_FUNCTIONS`) and the buttons of the Data tab that save in
 the ExpLog (:data:`DATA_FUNCTIONS`) call the functions of ``Site.saves``. The management and Spines
 tabs are not ported.
 """

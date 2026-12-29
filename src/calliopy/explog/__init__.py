@@ -30,6 +30,7 @@ from ._query import (
     list_projects_exp_log,
     qexp,
     remove_html,
+    undocumented_metafiles,
 )
 from ._sqlite import connect_exp_log_sqlite, exp_log_to_sqlite, load_exp_log_file
 
@@ -64,4 +65,5 @@ __all__ = [
     "qexp",
     "read_info_from_exp_log",
     "remove_html",
+    "undocumented_metafiles",
 ]

@@ -49,6 +49,7 @@ from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
 from ._dispatch import inspect_adata
+from ._metafile_tab import MetafileTab
 from ._mice_tab import MiceTab
 from ._project_tab import ProjectTab
 from ._report_window import ReportWindow
@@ -199,9 +200,10 @@ class CalliopyWindow(qt.Window):
         self.tabs.addTab(self._build_data(), "Data")
         self.mice_tab = MiceTab(self)
         self.project_tab = ProjectTab(self)
+        self.metafile_tab = MetafileTab(self)
         self.tab_frames: dict[str, QWidget] = {}
         for name in TAB_FUNCTIONS:
-            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": QWidget()}[name]
+            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
             self.tabs.addTab(self.tab_frames[name], name)
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
 
@@ -365,7 +367,7 @@ class CalliopyWindow(qt.Window):
         self._show_tabs()
 
     def _show_tabs(self) -> None:
-        for tab in (self.mice_tab, self.project_tab):
+        for tab in (self.mice_tab, self.project_tab, self.metafile_tab):
             tab.show_user()
 
     def _show_info(self) -> None:
@@ -403,6 +405,7 @@ class CalliopyWindow(qt.Window):
         self._update_tabs()
         self.mice_tab.update_state()
         self.project_tab.update_state()
+        self.metafile_tab.update_state()
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box, self.alumni_box):
             box.setEnabled(usable)
