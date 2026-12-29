@@ -153,8 +153,10 @@ def test_only_the_chosen_files(tmp_path):
         _bin(tmp_path / name, 80)
     rec = open_recording(path, files=[tmp_path / "S1-T7_ch610.bin", tmp_path / "S1-T8_ch525.bin", path])
     assert list(rec.series) == ["ch610"] and rec.series["ch610"].linked and not rec.problems
-    path.unlink()
-    rec = open_recording(path, files=[tmp_path / "S1-T7_ch610.bin"])
+    other = tmp_path / "other"  # without the aux file
+    other.mkdir()
+    _bin(other / "S1-T7_ch610.bin", 80)
+    rec = open_recording(other / "S1-T7.lvd", files=[other / "S1-T7_ch610.bin"])
     assert "no aux file" in rec.problems[0] and rec.aux.shape == (0, 0) and rec.duration == 0
     assert rec.series["ch610"].n_frames == 80 and not rec.series["ch610"].linked
 
