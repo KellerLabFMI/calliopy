@@ -31,7 +31,7 @@ from ..explog import (
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
 
-__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "Site"]
+__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
 
 ENV_RAW_DATA_DIR = "CALLIOPY_RAW_DATA_DIR"
 """Environment variable naming the raw data root (``<root>/<user>/<animal>/S1-T<stack>...``)."""
@@ -69,6 +69,29 @@ class Account:
 
     sign_in: Callable[[], str]
     sign_out: Callable[[], None] | None = None
+
+
+@dataclass(frozen=True)
+class SaveReport:
+    """Answer of a function that saves (``Site.saves``), as a check or after saving.
+
+    Such a function takes a form (a mapping) and the keyword ``dry_run``. With
+    ``dry_run=True`` it saves nothing and returns what it would change and what is wrong; the
+    window shows that and asks, then calls it again with ``dry_run=False``.
+
+    ``changes``: one line for each thing that is (or would be) saved. ``errors``: why nothing
+    can be saved, or what went wrong while saving. ``warnings``: what the person should know,
+    for example what is left out. ``saved``: everything in ``changes`` has been saved.
+    """
+
+    changes: tuple[str, ...] = ()
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    saved: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("changes", "errors", "warnings"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
 def _stack_tables(parts: list[MatStruct]) -> MatStruct:
@@ -113,7 +136,8 @@ class Site:
         names them). calliopy has none: how and where something is saved is known only to
         the installation. What needs a function that is missing is grayed out.
     menus : mapping, optional
-        ``{name: values}`` offered by the drop-down lists of the forms.
+        ``{name: values}`` offered by the drop-down lists of the forms: ``genotype``,
+        ``origin`` and ``licence`` for a new mouse.
 
     Notes
     -----

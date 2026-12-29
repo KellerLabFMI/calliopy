@@ -473,20 +473,20 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
     assert [win.tabs.tab(i, "text") for i in win.tabs.tabs()] == ["Data", "Mice", "Project", "Metafile"]
-    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal"] + ["disabled"] * 3
-    assert "create_mouse" in win._tab_problem("Mice") and win._tab_problem("Data") == ""
+    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal", "normal", "disabled", "disabled"]
+    assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
     class Saves:
-        def create_mouse(self, form):
+        def update_project(self, form):
             raise AssertionError("not called")
 
     site.saves = Saves()
     win = open_window()
-    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal", "normal", "disabled", "disabled"]
-    win.tabs.select(1)
+    assert [str(win.tabs.tab(i, "state")) for i in win.tabs.tabs()] == ["normal", "normal", "normal", "disabled"]
+    win.tabs.select(2)
     win.explog_problem = "gone"
     win._update_buttons()
-    assert win.tabs.tab("current", "text") == "Data" and win._tab_problem("Mice") == "gone"
+    assert win.tabs.tab("current", "text") == "Data" and win._tab_problem("Project") == win._tab_problem("Mice") == "gone"
 
 
 def test_notify_from_another_thread(open_window):

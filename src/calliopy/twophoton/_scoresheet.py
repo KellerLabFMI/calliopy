@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from .._matlab import mround
 
 __all__ = [
+    "ObservationScore",
     "body_weight_score",
     "excel_column_name",
+    "observation_score",
     "observation_too_late",
     "score_sheet_problem",
     "score_sheet_row_values",
@@ -144,6 +146,43 @@ def score_sheet_row_values(observations: Mapping[str, Any], initial_weight: floa
         21: float(mround((bw / initial_weight - 1) * 100)),
         22: float(mround((bw / last_weight - 1) * 100)),
     }
+
+
+class ObservationScore(NamedTuple):
+    """Result of :func:`observation_score`: the total score and the measures to take."""
+
+    total: float
+    measures: str
+
+
+def observation_score(observations: Mapping[str, Any], initial_weight: float,
+                      last_weight: float) -> ObservationScore:
+    """Total score of an observation and the measures to take (``updateScore`` of ``kalliope.mlapp``).
+
+    ``observations`` as in :func:`score_sheet_row_values`. A ``BodyWeight`` of 0 or NaN is a
+    weight that has not been entered yet: it does not count, and ``measures`` asks for it.
+
+    Differences from MATLAB
+    -----------------------
+    The termination criterion "total score above 5" uses the total of this observation. MATLAB
+    compared the total that was displayed before the last change of the form, so the warning
+    could appear one change late.
+    """
+    o = observations
+    weight = float(o["BodyWeight"])
+    entered = weight > 0
+    rows = score_sheet_row_values({**o, "BodyWeight": weight if entered else 1.0}, *(
+        (initial_weight, last_weight) if entered else (1.0, 1.0)))
+    appearance = rows[5] + rows[6] + rows[7] + rows[8]
+    wound = rows[12] + rows[13] + rows[14]
+    total = float(appearance + rows[10] + wound + rows[15])
+    if not entered:
+        return ObservationScore(total, "Enter the weight to see the score and the measures")
+    if rows[5] or rows[14] or rows[10] or rows[15] == 3 or total > 5:
+        return ObservationScore(total, "Termination criteria reached - euthanize mouse")
+    measures = [text for score, text in ((appearance, "Give painkillers"), (rows[15], "Give wet food"),
+                                         (wound, "Care for wound")) if score > 0]
+    return ObservationScore(total, " and ".join(measures) or "No measures necessary")
 
 
 def excel_column_name(col: int) -> str:

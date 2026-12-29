@@ -7,7 +7,8 @@ Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn`
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
 are arguments here; :mod:`calliopy.kalliope._window` asks them in tkinter.
 
-The other tabs of kalliope are still empty (:data:`TAB_FUNCTIONS`). The management tab and
+The Mice tab is in :mod:`calliopy.kalliope._mice`; the Project and Metafile tabs are still
+empty (:data:`TAB_FUNCTIONS`). The management tab and
 the Data-tab buttons that write to the ExpLog database (Set acode, inspect failed, mark for
 deletion, reset wid check, set wid adata check) and the Spines tab are not ported here.
 """
@@ -69,7 +70,7 @@ FIX_REG_UNAVAILABLE = {
 """Fix reg methods that have no ExpID-level shell in calliopy yet, with the reason."""
 
 TAB_FUNCTIONS = {
-    "Mice": ("create_mouse", "set_date_of_death"),
+    "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
     "Project": ("create_project", "update_project"),
     "Metafile": ("describe_metafile",),
 }
@@ -366,7 +367,11 @@ class KalliopeSession:
         """Whether tab ``name`` (a key of :data:`TAB_FUNCTIONS`) can be used, and if not, why.
 
         A tab needs at least one of its functions; the buttons of the others are grayed out.
+        The Mice tab also works without them, for the score sheets, but it needs the table of
+        the animals.
         """
+        if name == "Mice":
+            return (True, "") if self._has_sqlite() else (False, "this ExpLog source has no table of the animals")
         names = TAB_FUNCTIONS[name]
         if any(self.site.save_function(f) for f in names):
             return True, ""

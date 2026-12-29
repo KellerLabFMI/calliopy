@@ -224,6 +224,10 @@ def apply(root: tk.Misc, pal: Palette) -> dict[str, tuple]:
            bordercolor=[("focus", p.accent if not p.mono_ui else p.text), ("hover", p.muted)],
            lightcolor=[("focus", p.surface)], darkcolor=[("focus", p.surface)],
            arrowcolor=[("hover", p.text)])
+    st.configure("K.TEntry", fieldbackground=p.surface, foreground=p.text, bordercolor=p.border,
+                 lightcolor=p.surface, darkcolor=p.surface, padding=(6, 3), insertcolor=p.text)
+    st.map("K.TEntry", bordercolor=[("focus", p.accent if not p.mono_ui else p.text), ("hover", p.muted)],
+           lightcolor=[("focus", p.surface)], darkcolor=[("focus", p.surface)])
     for key, value in (("background", p.surface), ("foreground", p.text),
                        ("selectBackground", p.select), ("selectForeground", p.select_text),
                        ("font", f["body"]), ("relief", "flat"), ("borderWidth", 0)):
