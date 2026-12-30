@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QDate, QEventLoop, QPoint, QSettings, Qt, Signal, qInstallMessageHandler
-from PySide6.QtGui import QColor, QPalette, QTextCharFormat
+from PySide6.QtGui import QColor, QIcon, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -60,6 +61,11 @@ def application() -> QApplication:
     if not app.property("calliopy_style"):
         apply_style(app)
         app.setProperty("calliopy_style", True)
+        app.setWindowIcon(QIcon(str(Path(__file__).with_name("calliopy.ico"))))
+        if sys.platform == "win32":  # without a name of its own calliopy has the icon of Python in the taskbar
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KellerLabFMI.calliopy")
         qInstallMessageHandler(_qt_message)
     return app
 

@@ -52,6 +52,7 @@ from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..projmeta._struct import as_cell_list
 from ..protect import ProtectedError, check_write, save_records
 from ..twophoton import plot_check_registration, plot_shift_outliers
+from . import _bird
 from . import _report as report
 from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
@@ -148,6 +149,7 @@ class CalliopyWindow(qt.Window):
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
+        self.animation = False  # the bird folds its wings at the end
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, QFrame] = {}
@@ -1338,6 +1340,8 @@ class CalliopyWindow(qt.Window):
 
         matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
         super().mainloop()
+        if self.animation:
+            _bird.play(closing=True)
 
     def closeEvent(self, event) -> None:
         """Close the figure windows too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
@@ -1370,7 +1374,8 @@ class CalliopyWindow(qt.Window):
 
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
-        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True) -> CalliopyWindow:
+        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True,
+        animation: bool = False) -> CalliopyWindow:
     """Open the calliopy window, MATLAB ``kalliope``.
 
     Parameters
@@ -1388,6 +1393,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         Replacement dialog object (tests).
     threaded : bool, default True
         Run long steps in a worker thread.
+    animation : bool, default False
+        Show the bird that folds its wings after the last window was closed.
 
     Returns
     -------
@@ -1410,6 +1417,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         session.startup()
     qt.application()
     win = CalliopyWindow(session, dialogs=dialogs, threaded=threaded)
+    win.animation = animation
     win.show()
     if site.account is not None:
         win.sign_in()

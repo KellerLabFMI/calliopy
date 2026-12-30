@@ -40,14 +40,14 @@ def main(argv=None) -> int:
     if site.explog is not None and not site.explog.is_file():
         p.error(f"the ExpLog file does not exist: {site.explog}")
 
+    from .app import run
+
     try:
-        from .app._window import run
+        run(site, missing="skip" if args.present_stacks_only else "error", block=True)
     except ModuleNotFoundError as err:
         if (err.name or "").partition(".")[0] not in ("PySide6", "shiboken6", "pyqtgraph"):
             raise
         p.error(f"the window needs the extra 'gui' (README.md): {err}")
-
-    run(site, missing="skip" if args.present_stacks_only else "error", block=True)
     return 0
 
 
