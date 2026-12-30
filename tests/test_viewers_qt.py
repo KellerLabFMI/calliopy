@@ -212,3 +212,14 @@ def test_tpi_decision_window_no(windows, tmp_path):
     assert not w.exists()
     assert w.result == 0 and w.session.update == 0
     assert load_mat(p)["check_raw"]["passed"] == 0.0
+
+
+def test_only_the_message_about_the_timer_is_left_out(capfd):
+    from PySide6.QtCore import qWarning
+
+    from calliopy import _qt as qt
+
+    qt.application()
+    qWarning("registerTimer: Failed to create a precise timer with interval 20 ms, downgrading to a coarse one...")
+    qWarning("something else")
+    assert capfd.readouterr().err.strip() == "something else"

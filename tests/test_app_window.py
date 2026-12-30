@@ -56,8 +56,10 @@ def open_window(site):  # noqa: F811
 def choose(win, user="usera", project="PRA", mouse="AA_1", exp=None):
     win.user_box.set_text(user)
     win.on_user()
+    win.wait()
     win.project_box.set_text(project)
     win.on_project()
+    win.wait()
     win.mouse_box.set_text(mouse)
     win.on_mouse()
     if exp is not None:

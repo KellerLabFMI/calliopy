@@ -5,6 +5,7 @@ skipped without PySide6.
 """
 
 import datetime
+import threading
 
 import numpy as np
 import pytest
@@ -257,3 +258,114 @@ def test_inspect_failed(open_window, site, monkeypatch, yes):
     assert win.session.raw_data_status([40]) == {40: 1 if yes else 0} and not win.busy
     assert int(np.ravel(load_mat(path).check_raw.passed)[0]) == int(yes)
     assert ("raw data status 1" in info_text(win)) == yes
+
+
+# ---------------------------------------------------------------- recordings that are added while the window is open
+def add_mouse(client, mouse="AA_9", project="PRA"):
+    """As from another program."""
+    row = next(r for r in client.rows if r["project"] == project)
+    client.rows.append({**row, "animalid": mouse, "stackid": 990001, "expid": 990000})
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_explog_is_read_again_with_the_button(open_window, site, threaded):
+    win = open_window()
+    win.threaded = threaded
+    assert not win.read_again_button.isEnabled()
+    choose(win, "usera", "PRA", "AA_1")
+    before = win.session.mice
+    add_mouse(site.connection)
+    win.refresh()
+    assert win.session.mice == before  # not by itself
+    win.read_again_button.click()
+    win.wait()
+    assert win.mouse_box.items() == sorted([*before, "AA_9"]) and not errors(win)
+    assert win.session.mouse == win.mouse_box.text() == "AA_1"  # the choice stays
+    assert "PRA: new: AA_9" in info_text(win)
+    win.read_again_button.click()
+    win.wait()
+    assert "PRA: no new mice" in info_text(win)
+
+
+@pytest.mark.parametrize("what", ["project", "user"])
+def test_choosing_the_same_project_or_user_reads_explog_again(open_window, site, what):
+    win = open_window()
+    choose(win, "usera", "PRA", "AA_1")
+    add_mouse(site.connection)
+    win.on_project() if what == "project" else win.on_user()
+    assert "AA_9" in win.mouse_box.items()
+
+
+class Slow:
+    """The client's ``get_exp_log`` waits until ``go`` is set."""
+
+    def __init__(self, client, monkeypatch):
+        self.go, self.asked, real = threading.Event(), set(), client.get_exp_log
+
+        def get_exp_log(*args, **kwargs):
+            self.asked.add(threading.current_thread())
+            assert threading.current_thread() is not threading.main_thread(), "ExpLog was read in the thread of the window"
+            assert self.go.wait(20)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(client, "get_exp_log", get_exp_log)
+
+
+def test_window_does_not_wait_for_explog(open_window, site, monkeypatch):
+    win = open_window()
+    choose(win, "usera", "PRA", "AA_1")
+    win.threaded = True
+    slow = Slow(site.connection, monkeypatch)
+    add_mouse(site.connection)
+
+    win.project_box.set_text("PRA")  # read before: shown at once, and usable
+    win.on_project()
+    assert win.mouse_box.items() and "AA_9" not in win.mouse_box.items() and not win.busy and win.mouse_box.isEnabled()
+    win.mouse_box.set_text("AA_1")
+    win.on_mouse()
+    win.on_project()  # not a second time while it is being read
+    win.mouse_box.set_text("AA_1")
+    win.on_mouse()
+    slow.go.set()
+    win.wait()
+    assert len(slow.asked) == 1 and "AA_9" in win.mouse_box.items() and win.session.mouse == "AA_1" and "new: AA_9" in info_text(win)
+
+    slow.go.clear()
+    win.user_box.set_text("userb")  # not read before: "Working" until it is there
+    win.on_user()
+    assert win.busy and win.session.user == "usera"
+    slow.go.set()
+    win.wait()
+    assert win.session.user == "userb" and win.session.mice and not errors(win)
+
+
+def test_what_was_saved_meanwhile_is_not_replaced_by_older_rows(open_window, site, monkeypatch):
+    win = open_window()
+    choose(win, "usera", "PRA", "AA_1")
+    win.threaded = True
+    slow = Slow(site.connection, monkeypatch)
+    win.on_project()
+    monkeypatch.undo()
+    site.forget()  # as after saving
+    win.session.after_batch()
+    new = site.kept_project("PRA", win.session.match == "contains")
+    slow.go.set()
+    win.wait()
+    assert site.kept_project("PRA", win.session.match == "contains") is new
+
+
+def test_explog_that_cannot_be_read_again(open_window, site, monkeypatch, caplog):
+    def fail(*args, **kwargs):
+        raise RuntimeError("HTTP 500")
+
+    win = open_window()
+    choose(win, "usera", "PRA", "AA_1")
+    shown = win.session.exp_items
+    monkeypatch.setattr(site.connection, "get_exp_log", fail)
+    win.on_project()
+    assert not errors(win) and "shown as it was read before" in caplog.text and win.session.exp_items
+    win.read_again_button.click()
+    assert "HTTP 500" in errors(win)[0] and win.read_again_button.isEnabled()
+    win.mouse_box.set_text("AA_1")
+    win.on_mouse()
+    assert win.session.exp_items == shown

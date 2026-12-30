@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from .. import _qt as qt
 from ..dataviewer import launch_viewer
+from ..explog._client import is_client
 from ..io import Adata
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..projmeta._struct import as_cell_list
@@ -137,6 +138,7 @@ class CalliopyWindow(qt.Window):
         self.session = session
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
+        self.reading: set[str] = set()  # projects that are read again while the window is used
         self.busy = False
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
@@ -250,6 +252,11 @@ class CalliopyWindow(qt.Window):
         filters.setSpacing(gap)
         filters.addLayout(qt.field("Project", self.project_box), 2)
         filters.addLayout(qt.field("Mouse", self.mouse_box), 3)
+        self.read_again_button = qt.button("Read ExpLog again", self.on_read_again)
+        self.read_again_button.setToolTip("Show mice and experiments that were added since the project was chosen")
+        if not is_client(session.site.connection):
+            self.read_again_button.hide()  # the whole ExpLog was read at the start
+        filters.addWidget(self.read_again_button, 0, Qt.AlignmentFlag.AlignBottom)
 
         self.exp_list = qt.TextList(several=True)
         self.exp_list.changed.connect(self.on_exp_ids)
@@ -405,6 +412,7 @@ class CalliopyWindow(qt.Window):
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box, self.alumni_box):
             box.setEnabled(usable)
+        self.read_again_button.setEnabled(usable and bool(self.session.project) and self.session.project != "none")
         if self.session.site.account is not None:
             self._update_sign_in()
         if not usable:
@@ -544,6 +552,9 @@ class CalliopyWindow(qt.Window):
                     else:
                         on_error(err)
                     changed = True
+                elif kind == "again":
+                    self._guard(lambda p=payload: self._show_again(*p), "ExpLog")
+                    changed = True
                 elif kind == "notice":
                     self._show_notice(*payload)
                 elif kind == "step":
@@ -615,9 +626,9 @@ class CalliopyWindow(qt.Window):
         self._poll()
 
     def wait(self, timeout: float = 60.0) -> None:
-        """Wait until the running job has finished and was processed (tests)."""
+        """Wait until the running job and quiet reading have finished and were processed (tests)."""
         end = time.monotonic() + timeout
-        while self.busy and time.monotonic() < end:
+        while (self.busy or self.reading) and time.monotonic() < end:
             qt.application().processEvents()
             time.sleep(0.02)
             self.drain()
@@ -628,9 +639,60 @@ class CalliopyWindow(qt.Window):
         uname = self.user_box.text()
         if not uname or uname == self.session.users[0]:
             return
+        session = self.session
+        if is_client(session.site.connection):
+            self._read(lambda: session.fetch(session.project, uname), lambda got: session.user_changed(uname, got))
+            return
         self.set_ready(False)
-        self._guard(lambda: self.session.user_changed(uname), "User")
+        self._guard(lambda: session.user_changed(uname), "User")
         self.set_ready(True)
+        self.refresh()
+
+    def _read(self, fetch: Callable[[], Any], show: Callable[[Any], None]) -> None:
+        """Read from an ExpLogClient in a worker thread, then ``show`` it. On an error the lists stay as they were."""
+        def done(got):
+            self.status.setText("")
+            self._guard(lambda: show(got), "ExpLog")
+            self.refresh()
+
+        def failed(err):
+            self.status.setText("")
+            self._error("ExpLog", err)
+            self.refresh()
+
+        self.run_job("Reading ExpLog", fetch, done, failed)
+
+    def _read_quietly(self) -> None:
+        """Read the shown project again while the window is used; what others have added appears when it is there."""
+        session, site = self.session, self.session.site
+        project, contains = session.project, session.match == "contains"
+        before = site.kept_project(project, contains)
+        if project in self.reading:
+            return
+        self.reading.add(project)
+
+        def work():
+            try:
+                got = session.fetch(project)
+            except Exception as err:  # noqa: BLE001 - what is shown was read before
+                log.warning("ExpLog could not be read again, %s is shown as it was read before: %s", project, err)
+                got = None
+            self._queue.put(("again", (project, got, before)))
+
+        if self.threaded:
+            threading.Thread(target=work, name="calliopy-explog", daemon=True).start()
+        else:
+            work()
+            self.drain()
+
+    def _show_again(self, project: str, got, before) -> None:
+        self.reading.discard(project)
+        session = self.session
+        if got is None or self.busy or session.project != project:
+            return  # it is read again the next time it is chosen
+        if session.site.kept_project(project, got.contains) is not before:
+            return  # read or saved meanwhile, that is newer
+        session.show_again(got, tell=False)
         self.refresh()
 
     def on_alumni(self) -> None:
@@ -640,11 +702,27 @@ class CalliopyWindow(qt.Window):
         self.user_box.set_text(self.session.user)
 
     def on_project(self) -> None:
-        """MATLAB ``DataProjectDropDownValueChanged``."""
+        """MATLAB ``DataProjectDropDownValueChanged``.
+
+        With an ExpLogClient the window never waits: a project that was read before is shown at once and
+        read again beside it, another one is read in a worker thread.
+        """
+        session, project = self.session, self.project_box.text()
+        client = is_client(session.site.connection)
+        if client and session.site.kept_project(project, session.match == "contains") is None:
+            self._read(lambda: session.fetch(project), lambda got: session.project_changed(project, got))
+            return
         self.set_ready(False)
-        self._guard(lambda: self.session.project_changed(self.project_box.text()), "Project")
+        self._guard(lambda: session.project_changed(project), "Project")
         self.set_ready(True)
         self.refresh()
+        if client:
+            self._read_quietly()
+
+    def on_read_again(self) -> None:
+        """Read the project from the ExpLog again, for mice and experiments that were added meanwhile."""
+        session = self.session
+        self._read(lambda: session.fetch(session.project, session.user if session.user_was_selected else ""), session.show_again)
 
     def on_mouse(self) -> None:
         """MATLAB ``DataMiceDropDownValueChanged``."""
