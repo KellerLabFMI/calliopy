@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
+from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
 from ..io import Adata
@@ -52,7 +53,6 @@ from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..projmeta._struct import as_cell_list
 from ..protect import ProtectedError, check_write, save_records
 from ..twophoton import plot_check_registration, plot_shift_outliers
-from . import _bird
 from . import _report as report
 from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
@@ -1341,7 +1341,7 @@ class CalliopyWindow(qt.Window):
         matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
         super().mainloop()
         if self.animation:
-            _bird.play(closing=True)
+            symbol.play(closing=True)
 
     def closeEvent(self, event) -> None:
         """Close the figure windows too. Jobs are not cut off: calliopy closes after them, or after the present experiment.

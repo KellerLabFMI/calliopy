@@ -5,11 +5,14 @@ rays, which the male spreads to be seen. As in the symbol of pyRIS everything th
 turns about a pin: the feathers of the wing about the shoulder, those of the tail about its root, the rays of
 the throat about the chin. Folded they lie along the body, open they are the symbol. The feathers of the wing
 get shorter as a calcium transient decays. Closing is the same film backwards.
+
+This module is not in :mod:`calliopy.app`, because it has to be there before that is loaded, which takes longest.
 """
 
 from __future__ import annotations
 
 import gc
+import importlib
 import math
 import struct
 import threading
@@ -20,9 +23,11 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import _qt as qt
-from ..labstyle import COLOR
-from ..labstyle.tokens import PLOT_LINES
+from . import _qt as qt
+from .labstyle import COLOR
+from .labstyle.tokens import PLOT_LINES
+
+__all__ = ["Film", "open_calliopy", "paint_symbol", "play", "save_icon"]
 
 TILE, CORNER = 256, 54  # the symbol is drawn on a tile of 256 x 256
 EDGE = 1.6  # dark line around each feather, by which one sees that they lie over each other
@@ -260,3 +265,18 @@ def play(closing: bool = False, load: Callable[[], object] | None = None) -> Non
     film.deleteLater()
     if errors:
         raise errors[0]
+
+
+_opened = False
+
+
+def open_calliopy() -> None:
+    """Show the bird opening while the modules of the calliopy window are loaded; only once in a process.
+
+    A program that starts calliopy calls this before it imports :mod:`calliopy.app`, otherwise
+    :func:`calliopy.app.run` does.
+    """
+    global _opened
+    if not _opened:
+        _opened = True
+        play(load=lambda: importlib.import_module("calliopy.app._window"))

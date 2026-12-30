@@ -7,8 +7,6 @@ calliopy's data buttons do. :class:`CalliopySession` is the state behind the Dat
 calliopy window; :func:`list_mice` and :func:`record_observations` are behind its Mice tab, :func:`run` opens the window (also ``python -m calliopy``).
 """
 
-import importlib
-
 from ._dispatch import (
     ExpResult,
     adata_check,
@@ -79,9 +77,9 @@ def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="e
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
     if animation:
-        from . import _bird
+        from ..symbol import open_calliopy
 
-        _bird.play(load=lambda: importlib.import_module("calliopy.app._window"))
+        open_calliopy()
     from ._window import run as _run
 
     return _run(site, missing=missing, block=block, dialogs=dialogs, threaded=threaded, animation=animation)

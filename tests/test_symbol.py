@@ -2,6 +2,7 @@
 
 import gc
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from test_app_session import site  # noqa: F401  (fixture)
 
 import calliopy
 from calliopy import _qt as qt
-from calliopy.app import _bird
+from calliopy import symbol
 
 
 def painted(opening, size=256, small=False):
@@ -22,8 +23,8 @@ def painted(opening, size=256, small=False):
     image = QtGui.QImage(size, size, QtGui.QImage.Format.Format_ARGB32)
     image.fill(0)
     p = QtGui.QPainter(image)
-    p.scale(size / _bird.TILE, size / _bird.TILE)
-    _bird.paint_symbol(p, opening, small)
+    p.scale(size / symbol.TILE, size / symbol.TILE)
+    symbol.paint_symbol(p, opening, small)
     p.end()
     return pixels(image)
 
@@ -56,23 +57,23 @@ def test_icon_file_is_the_symbol(tmp_path):
     file = Path(calliopy.__file__).with_name("calliopy.ico")
     data = file.read_bytes()
     zero, kind, n = struct.unpack_from("<3H", data)
-    assert (zero, kind, n) == (0, 1, len(_bird.SIZES))
-    for i, size in enumerate(_bird.SIZES):
+    assert (zero, kind, n) == (0, 1, len(symbol.SIZES))
+    for i, size in enumerate(symbol.SIZES):
         length, start = struct.unpack_from("<2I", data, 6 + 16 * i + 8)
         image = QtGui.QImage.fromData(data[start:start + length], "PNG")
         assert image.width() == size and data[6 + 16 * i] == size % 256
-        # When the symbol was changed: _bird.save_icon("src/calliopy/calliopy.ico")
+        # When the symbol was changed: symbol.save_icon("src/calliopy/calliopy.ico")
         assert np.abs(pixels(image) - painted(1, size, size <= 32)).mean() < 1
-    _bird.save_icon(tmp_path / "x.ico", (16, 256))
+    symbol.save_icon(tmp_path / "x.ico", (16, 256))
     assert not QtGui.QIcon(str(tmp_path / "x.ico")).isNull()
 
 
 def test_closing_is_opening_backwards():
-    opens, closes = _bird.Film(), _bird.Film(closing=True)
+    opens, closes = symbol.Film(), symbol.Film(closing=True)
     seen = []
-    for ms in range(0, _bird.Film.LASTS + 1, 20):
+    for ms in range(0, symbol.Film.LASTS + 1, 20):
         opens.show_at(ms)
-        closes.show_at(_bird.Film.LASTS - ms)
+        closes.show_at(symbol.Film.LASTS - ms)
         assert closes.picture == opens.picture
         seen.append(opens.picture)
     assert seen[0] == 0 and seen[-1] == len(opens.pictures) - 1 and seen == sorted(seen)
@@ -80,8 +81,8 @@ def test_closing_is_opening_backwards():
 
 def test_it_ends_by_itself():
     start = time.monotonic()
-    _bird.play(closing=True)
-    assert _bird.Film.LASTS / 1000 - 0.05 <= time.monotonic() - start < _bird.Film.LASTS / 1000 + 2
+    symbol.play(closing=True)
+    assert symbol.Film.LASTS / 1000 - 0.05 <= time.monotonic() - start < symbol.Film.LASTS / 1000 + 2
 
 
 @pytest.mark.parametrize("click", [False, True])
@@ -93,7 +94,7 @@ def test_it_stays_open_until_loaded(click):
         done.append(time.monotonic())
 
     def look():
-        film = next(w for w in qt.application().topLevelWidgets() if isinstance(w, _bird.Film) and w.isVisible())
+        film = next(w for w in qt.application().topLevelWidgets() if isinstance(w, symbol.Film) and w.isVisible())
         assert film.picture == len(film.pictures) - 1 and film.windowOpacity() == 1
         seen.append(film)
         if click:
@@ -102,7 +103,7 @@ def test_it_stays_open_until_loaded(click):
     seen = []
     qt.application()
     QtCore.QTimer.singleShot(1600, look)
-    _bird.play(load=load)
+    symbol.play(load=load)
     assert seen and done and gc.isenabled()  # also after a click everything is loaded
 
 
@@ -111,7 +112,7 @@ def test_error_while_loading_is_raised():
         raise ModuleNotFoundError("no", name="pyqtgraph")
 
     with pytest.raises(ModuleNotFoundError) as err:
-        _bird.play(load=load)
+        symbol.play(load=load)
     assert err.value.name == "pyqtgraph" and gc.isenabled()
 
 
@@ -119,10 +120,11 @@ def test_run_shows_it_before_and_after_the_window(site, monkeypatch):  # noqa: F
     from calliopy.app import run
 
     played = []
-    monkeypatch.setattr(_bird, "play", lambda closing=False, load=None: played.append(closing) or (load and load()))
+    monkeypatch.setattr(symbol, "play", lambda closing=False, load=None: played.append(closing) or (load and load()))
     monkeypatch.setattr("matplotlib.use", lambda backend: None)  # for the other tests
     for animation in (True, False):
         played.clear()
+        monkeypatch.setattr(symbol, "_opened", False)
         win = run(site, block=False, dialogs=FakeDialogs(), threaded=False, animation=animation)
         assert played == [False] * animation and "calliopy.app._window" in sys.modules
         assert not qt.application().windowIcon().isNull()
@@ -130,3 +132,13 @@ def test_run_shows_it_before_and_after_the_window(site, monkeypatch):  # noqa: F
         win.mainloop()
         process()
         assert played == [False, True] * animation
+    symbol._opened = True  # as when the program that starts calliopy has shown it already
+    played.clear()
+    run(site, block=False, dialogs=FakeDialogs(), threaded=False).close()
+    assert played == []
+
+
+def test_it_needs_nothing_that_takes_long():
+    """Otherwise it would come too late."""
+    code = "import sys, calliopy.symbol; print([m for m in ('scipy', 'matplotlib', 'numpy', 'calliopy.app') if m in sys.modules])"
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=60).stdout.strip() == "[]"
