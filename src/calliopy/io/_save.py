@@ -52,6 +52,7 @@ from typing import Any
 import h5py
 import numpy as np
 
+from ._guard import changing
 from ._mat import MatlabObject
 
 __all__ = ["save_mat"]
@@ -367,18 +368,19 @@ def save_mat(
     path = Path(path)
     if path.suffix == "":
         path = path.with_name(path.name + ".mat")
-    fd, tmp_name = tempfile.mkstemp(suffix=".tmp", prefix=f".{path.stem}_", dir=path.parent)
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        with h5py.File(tmp, "w", userblock_size=_USERBLOCK, libver="earliest") as f:
-            writer = _Writer(f, oned_as)
-            for name in names:
-                writer.write(f, name, variables[name])
-        with tmp.open("r+b") as fh:
-            fh.write(_header())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    with changing():
+        fd, tmp_name = tempfile.mkstemp(suffix=".tmp", prefix=f".{path.stem}_", dir=path.parent)
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            with h5py.File(tmp, "w", userblock_size=_USERBLOCK, libver="earliest") as f:
+                writer = _Writer(f, oned_as)
+                for name in names:
+                    writer.write(f, name, variables[name])
+            with tmp.open("r+b") as fh:
+                fh.write(_header())
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     logger.debug("saved %d variable(s) to %s", len(names), path.name)

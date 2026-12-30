@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..io._guard import is_writing, stop_writing
 from ._dispatch import ExpResult
 
 __all__ = ["Job", "JobList", "duration_text"]
@@ -97,6 +98,7 @@ class JobList:
         self.jobs: list[Job] = []  # in the order in which they were added
         self._lock = threading.Lock()
         self._works = False
+        self._thread: threading.Thread | None = None  # in which the jobs run
 
     # ------------------------------------------------------------------ list
     def active(self) -> list[Job]:
@@ -126,7 +128,8 @@ class JobList:
             return
         threading.Thread(target=self._measure, args=(job,), name="calliopy-sizes", daemon=True).start()
         if start:
-            threading.Thread(target=self._work, name="calliopy-jobs", daemon=True).start()
+            self._thread = threading.Thread(target=self._work, name="calliopy-jobs", daemon=True)
+            self._thread.start()
 
     def remove(self, job: Job) -> None:
         """Take a job off the list. One that runs stops after the present experiment and stays in the list."""
@@ -135,6 +138,18 @@ class JobList:
                 job.stopping = True
             elif job in self.jobs:
                 self.jobs.remove(job)
+
+    def stop(self) -> None:
+        """Take all jobs off the list, before calliopy ends. A file that is being saved is finished (:meth:`saving`);
+        after that the running job saves nothing more, also not the present experiment."""
+        for job in reversed(self.active()):
+            self.remove(job)
+        if self._thread is not None:
+            stop_writing(self._thread)
+
+    def saving(self) -> bool:
+        """The running job is changing a file now."""
+        return self._thread is not None and is_writing(self._thread)
 
     def forget_ended(self, keep: int) -> None:
         """Leave only the last ``keep`` jobs that have ended."""
