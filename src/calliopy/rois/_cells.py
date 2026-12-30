@@ -1,9 +1,8 @@
 """Find cells in the images of a two-photon layer: all of them, or the one at a place. New in Python.
 
-Replaces Cellpose and the box with a threshold of RoiQuest. A cell is a closed outline around a center, on which the image
-gets darker towards the outside. The best outline is found by dynamic programming over directions and radii, so cells with a
-dark nucleus are filled as well. To find all cells, places where a disk is brighter than its surround are the candidates;
-a small logistic model, fitted as `_cell_model` says, says how likely each one is a cell.
+Replaces Cellpose and the box with a threshold of RoiQuest. A small network (:mod:`calliopy.rois._cell_net`), trained with cells that
+people have drawn, finds all cells. For the one at a place, the best closed outline around it is searched, on which the image
+gets darker towards the outside, by dynamic programming over directions and radii, so cells with a dark nucleus are filled as well.
 
 All positions are 0-based ``(row, column)`` pixels. ``pixel`` is the width of a pixel divided by its height: two-photon images
 are scanned as squares, whatever their number of rows and columns, so it is ``rows / columns`` (:func:`pixel_shape`).
@@ -17,13 +16,15 @@ from typing import NamedTuple
 import numpy as np
 import scipy.ndimage as ndi
 
-from ._cell_model import CENTER, SCALE, WEIGHTS
+from ._cell_net import CELL, RAYS, network
 
 __all__ = ["CellCandidates", "find_cells", "outline_at", "pick_cells", "pixel_shape", "typical_diameter"]
 
-_DIRECTIONS = 32
+_DIRECTIONS = 2 * RAYS
 _ANGLES = np.arange(_DIRECTIONS) * 2 * np.pi / _DIRECTIONS
 _SIN, _COS = np.sin(_ANGLES), np.cos(_ANGLES)
+_ROWS = 400
+"""Rows of the images that the network was trained with."""
 
 
 class CellCandidates(NamedTuple):
@@ -64,27 +65,8 @@ def _prepared(image: np.ndarray, diameter: float, pixel: float) -> np.ndarray:
     return normalise(ndi.gaussian_filter(_even(image, pixel), 0.07 * diameter), diameter)
 
 
-def _blobs(n: np.ndarray, diameter: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Places where a disk is brighter than the ring around it: rows, columns, radii, contrast."""
-    radii = np.linspace(0.32, 0.68, 6) * diameter
-    responses = []
-    for r in radii:
-        m = int(np.ceil(1.7 * r))
-        y, x = np.mgrid[-m : m + 1, -m : m + 1]
-        q = np.hypot(y, x)
-        inside = np.clip(r - q + 0.5, 0, 1)
-        around = np.clip(1.6 * r - q + 0.5, 0, 1) - np.clip(1.05 * r - q + 0.5, 0, 1)
-        kernel = inside / inside.sum() - around / around.sum()
-        responses.append(ndi.convolve(n, kernel, mode="nearest") * np.sqrt(inside.sum()) / diameter)
-    stack = np.array(responses)
-    best, which = stack.max(0), stack.argmax(0)
-    y, x = np.nonzero((best == ndi.maximum_filter(best, size=int(0.45 * diameter) | 1)) & (best > 0))
-    return y.astype(float), x.astype(float), radii[which[y, x]], best[y, x]
-
-
-def _outlines(n: np.ndarray, y: np.ndarray, x: np.ndarray, diameter: float,
-              radius: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Radius in each direction of the best closed outline around each place, and how much darker it is outside."""
+def _outlines(n: np.ndarray, y: np.ndarray, x: np.ndarray, diameter: float) -> np.ndarray:
+    """Radius in each direction of the best closed outline around each place."""
     count = len(y)
     radii = np.arange(0.2, 0.85, 0.05) * diameter
     step = 0.09 * diameter
@@ -93,15 +75,9 @@ def _outlines(n: np.ndarray, y: np.ndarray, x: np.ndarray, diameter: float,
         at = np.broadcast_arrays(y[:, None, None] + _SIN[None, :, None] * r, x[:, None, None] + _COS[None, :, None] * r)
         return ndi.map_coordinates(n, at, order=1, mode="nearest")
 
-    if count == 0:
-        return np.zeros((0, _DIRECTIONS)), np.zeros((0, _DIRECTIONS))
     drop = sample(radii - step) - sample(radii + step)
     drop /= np.abs(drop).max((1, 2), keepdims=True) + 1e-9
-    if radius is None:
-        expected = np.broadcast_to(-0.25 * ((radii / diameter - 0.5) / 0.25) ** 2, (count, 1, len(radii)))
-    else:
-        expected = (-0.35 * ((radii[None] - radius[:, None]) / (0.3 * radius[:, None])) ** 2)[:, None]
-    gain = drop + expected
+    gain = drop - 0.25 * ((radii / diameter - 0.5) / 0.25) ** 2
     # three laps, of which the middle one is closed
     total = np.zeros((count, len(radii)))
     back = np.zeros((3 * _DIRECTIONS, count, len(radii)), np.int8)
@@ -110,14 +86,13 @@ def _outlines(n: np.ndarray, y: np.ndarray, x: np.ndarray, diameter: float,
         options = np.stack([pad[:, :-2] - 0.12, pad[:, 1:-1], pad[:, 2:] - 0.12])
         back[t] = options.argmax(0) - 1
         total = options.max(0) + gain[:, t % _DIRECTIONS]
-    out, edge = np.zeros((count, _DIRECTIONS)), np.zeros((count, _DIRECTIONS))
+    out = np.zeros((count, _DIRECTIONS))
     each, k = np.arange(count), total.argmax(1)
     for t in range(len(back) - 1, _DIRECTIONS - 1, -1):
         if t < 2 * _DIRECTIONS:
             out[:, t % _DIRECTIONS] = radii[k]
-            edge[:, t % _DIRECTIONS] = drop[each, t % _DIRECTIONS, k]
         k = k + back[t][each, k]
-    return out, edge
+    return out
 
 
 def _fill(y: float, x: float, outline: np.ndarray, shape: tuple[int, ...], pixel: float) -> np.ndarray:
@@ -134,37 +109,6 @@ def _fill(y: float, x: float, outline: np.ndarray, shape: tuple[int, ...], pixel
     inside = np.hypot(dy, dx) <= outline[i % _DIRECTIONS] * (1 - part) + outline[(i + 1) % _DIRECTIONS] * part
     r, c = np.nonzero(inside)
     return np.column_stack([rows[r], columns[c]])
-
-
-def _features(n: np.ndarray, active: np.ndarray, y: np.ndarray, x: np.ndarray, outline: np.ndarray, edge: np.ndarray,
-              contrast: np.ndarray, diameter: float) -> np.ndarray:
-    def ring(image, part):
-        at = np.broadcast_arrays(y[:, None] + _SIN * outline * part, x[:, None] + _COS * outline * part)
-        return ndi.map_coordinates(image, at, order=1, mode="nearest")
-
-    inner, outer = ring(n, 0.75), ring(n, 1.3)
-    act = [ring(active, part).mean(1) for part in (0.5, 0.9, 1.4)]
-    return np.stack([
-        contrast, edge.mean(1), np.percentile(edge, 20, 1), outline.mean(1) / diameter, outline.std(1) / outline.mean(1),
-        *(ring(n, part).mean(1) for part in (0, 0.35, 0.7, 0.95, 1.25, 1.6)),
-        inner.std(1), outer.std(1), (inner - outer).min(1), np.percentile(inner - outer, 20, 1), *act, act[0] - act[2]], 1)
-
-
-def _candidates(template: np.ndarray, act_map: np.ndarray | None, diameter: float, pixel: float):
-    n = _prepared(template, diameter, pixel)
-    active = n if act_map is None else _prepared(act_map, diameter, pixel)
-    parts = []
-    for source, image in enumerate((n,) if act_map is None else (n, active)):
-        y, x, radius, contrast = _blobs(image, diameter)
-        outline, edge = _outlines(image, y, x, diameter, radius)
-        features = np.column_stack([_features(n, active, y, x, outline, edge, contrast, diameter), np.full(len(y), float(source))])
-        parts.append((y, x, outline, features))
-    return tuple(np.concatenate(p) for p in zip(*parts, strict=True))
-
-
-def _likely(features: np.ndarray) -> np.ndarray:
-    z = np.clip((features - CENTER) / SCALE, -4, 4)
-    return 1 / (1 + np.exp(-(WEIGHTS[0] + np.hstack([z, z**2]) @ WEIGHTS[1:])))
 
 
 def pick_cells(pixels: list[np.ndarray], likely: np.ndarray, shape: tuple[int, ...], *, taken: np.ndarray | None = None,
@@ -188,17 +132,33 @@ def pick_cells(pixels: list[np.ndarray], likely: np.ndarray, shape: tuple[int, .
     return CellCandidates(out, np.array(p))
 
 
-def find_cells(template: np.ndarray, act_map: np.ndarray | None = None, *, diameter: float, pixel: float = 1.0,
-               taken: np.ndarray | None = None, valid: np.ndarray | None = None, min_likely: float = 0.02,
+def _network_images(template: np.ndarray, act_map: np.ndarray | None, diameter: float | None,
+                    pixel: float) -> tuple[np.ndarray, float]:
+    """Both images as the network knows them, and how many times larger they are."""
+    scale = CELL / diameter if diameter else _ROWS / np.shape(template)[0]
+    out = []
+    for image in (template, template if act_map is None else act_map):
+        im = _even(image, pixel)
+        if abs(scale - 1) > 0.02:
+            if scale < 1:
+                im = ndi.gaussian_filter(im, 0.4 * np.sqrt(1 / scale**2 - 1))
+            im = ndi.zoom(im, scale, order=1, mode="nearest", grid_mode=True)
+        out.append(np.clip(normalise(im, CELL), -4, 6))
+    return np.array(out), scale
+
+
+def find_cells(template: np.ndarray, act_map: np.ndarray | None = None, *, diameter: float | None = None, pixel: float = 1.0,
+               taken: np.ndarray | None = None, valid: np.ndarray | None = None, min_likely: float = 0.05,
                min_pixels: int = 20) -> CellCandidates:
     """Suggest cells in a layer.
 
     Parameters
     ----------
     template, act_map
-        ``(H, W)`` mean image and activity map of the layer. Cells are looked for in both.
+        ``(H, W)`` mean image and activity map of the layer.
     diameter
-        Diameter of a typical cell, in heights of a pixel; see :func:`typical_diameter`.
+        Diameter of a typical cell, in heights of a pixel. Only needed for images with another magnification than usual:
+        without it the network expects cells of about the size that they have in the lab's images, 3 to 4 % of its height.
     pixel
         Width of a pixel by its height (:func:`pixel_shape`).
     taken, valid
@@ -208,12 +168,18 @@ def find_cells(template: np.ndarray, act_map: np.ndarray | None = None, *, diame
     min_pixels
         Smallest size of a cell.
     """
-    y, x, outline, features = _candidates(template, act_map, diameter, pixel)
-    likely = _likely(features)
-    keep = np.flatnonzero(likely >= min_likely)
+    if np.ptp(_even(template, 1.0)) == 0:
+        return CellCandidates([], np.zeros(0))
+    images, scale = _network_images(template, act_map, diameter, pixel)
+    likely, edge = network(images)
+    likely = ndi.gaussian_filter(likely, 0.7)
+    y, x = np.nonzero((likely == ndi.maximum_filter(likely, 3)) & (likely >= min_likely))
+    edge = edge[:, y, x].repeat(2, 0) / scale  # to the 32 directions of _fill
+    edge[1::2] = (edge[1::2] + np.roll(edge[::2], -1, 0)) / 2
     shape = np.shape(template)
-    pixels = [_fill(y[i], x[i], outline[i], shape, pixel) for i in keep]
-    return pick_cells(pixels, likely[keep], shape, taken=taken, valid=valid, min_likely=min_likely, min_pixels=min_pixels)
+    # pixel (0, 0) of the network is the middle of the first 2 x 2 pixels
+    pixels = [_fill((2 * i + 1) / scale - 0.5, (2 * j + 1) / scale - 0.5, e, shape, pixel) for i, j, e in zip(y, x, edge.T, strict=True)]
+    return pick_cells(pixels, likely[y, x], shape, taken=taken, valid=valid, min_likely=min_likely, min_pixels=min_pixels)
 
 
 def outline_at(image: np.ndarray, row: float, column: float, *, diameter: float, pixel: float = 1.0,
@@ -228,9 +194,9 @@ def outline_at(image: np.ndarray, row: float, column: float, *, diameter: float,
     n = _prepared(part, diameter, pixel)
     y, x = np.array([row - r0], float), np.array([(column - c0) * pixel], float)
     for _ in range(2):
-        outline, _edge = _outlines(n, y, x, diameter)
+        outline = _outlines(n, y, x, diameter)
         y, x = y + (outline * _SIN).mean(1), x + (outline * _COS).mean(1)
-    outline, _edge = _outlines(n, y, x, diameter)
+    outline = _outlines(n, y, x, diameter)
     px = _fill(y[0], x[0], outline[0], part.shape, pixel) + (r0, c0)
     good = np.ones(len(px), bool)
     if taken is not None:

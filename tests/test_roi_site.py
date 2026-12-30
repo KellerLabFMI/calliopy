@@ -131,6 +131,14 @@ def test_taken_and_invalid_pixels_are_left_out():
     assert all((p[:, 1] >= W // 2).all() for p in found.pixels)
 
 
+def test_cells_are_found_at_another_magnification_and_size_of_the_image():
+    small = ndi.zoom(image(0), 0.8, order=1)[:-3, :-5]  # an odd number of rows and columns
+    found = find_cells(small, diameter=2 * RADIUS * 0.8, pixel=PIXEL)
+    likely = np.array([p.mean(0) for p, v in zip(found.pixels, found.likely) if v > 0.4])
+    there = np.delete(centers(), NEW_FROM, 0) * 0.8
+    assert np.mean([np.hypot(*((likely - c) * (1, PIXEL)).T).min() < 0.5 * RADIUS for c in there]) > 0.9
+
+
 def test_an_image_without_anything_or_with_nan():
     assert not find_cells(np.ones((60, 60)), diameter=12).pixels
     im = image(0)

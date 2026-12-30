@@ -47,7 +47,7 @@ from .. import _qt as qt
 from ..dataviewer._panels import ImageView
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, SliderWithBox, StatusDot, set_kind
 from . import _persist, _site
-from ._site import SiteCells
+from ._site import LIKELY, SiteCells
 
 __all__ = ["SiteWindow"]
 
@@ -291,7 +291,7 @@ class SiteWindow(qt.Window):
         self.picture.body.addLayout(qt.row(qt.label("Image"), self.kind, self.outlines_box, contrast))
 
         find = Panel("Suggested cells")
-        self.amount = SliderWithBox(0, 100, 50, 1)
+        self.amount = SliderWithBox(0, 100, round(100 * (1 - LIKELY)), 1)
         self.amount.value_changed.connect(lambda _: self.draw_cells())
         self.take_button = qt.button("Take the suggested cells", self.take_suggested, "primary")
         self.suggest_state = StatusDot("idle", "")

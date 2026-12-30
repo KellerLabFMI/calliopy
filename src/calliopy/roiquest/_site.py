@@ -41,14 +41,16 @@ __all__ = ["Cell", "Experiment", "SiteCells", "SiteProblem", "read_site", "selec
 
 log = logging.getLogger("calliopy.roiquest")
 
-LEAST_SIMILAR = 0.7
+LEAST_SIMILAR = 0.6
 """Correlation of the surround of a cell with that on the first day, below which a person should look."""
-LEAST_CONTRAST = 0.5
+LEAST_CONTRAST = 0.15
 """The same for its brightness against the ring around it, as a part of that on the first day."""
-MOST_STEP = 0.25
+MOST_STEP = 0.1
 """The same for its movement against the tissue around it, in diameters: above this."""
-GONE = 0.3
+GONE = 0.15
 """With less than this part of its contrast, a cell is proposed as not there."""
+LIKELY = 0.3
+"""Suggested cells that are at least this likely are taken when nobody chooses."""
 USUAL_DIAMETER = 0.033
 """Diameter of a cell by the height of the image, until there are cells to measure."""
 MIN_PIXELS = 20
@@ -262,7 +264,7 @@ class SiteCells:
         """Cells that are not in the list yet, the most likely first. Nothing is changed, so this can run in a thread."""
         k = self.first if e is None else e
         exp = self.experiments[k]
-        return find_cells(exp.template[z], exp.act_map[z] if exp.act_map else None, diameter=self.diameter, pixel=self.pixel,
+        return find_cells(exp.template[z], exp.act_map[z] if exp.act_map else None, pixel=self.pixel,
                           taken=self.taken(k, z), valid=exp.valid[:, :, z], min_pixels=MIN_PIXELS)
 
     def delete(self, z: int, which: Iterable[int]) -> None:
@@ -517,7 +519,7 @@ def read_site(files: Sequence[tuple[int, Path]], diameter: float = 0.0) -> SiteC
     return site
 
 
-def select_automatically(site: SiteCells, min_likely: float = 0.5) -> int:
+def select_automatically(site: SiteCells, min_likely: float = LIKELY) -> int:
     """Find the cells of all layers that have none yet, and follow them to all days; the number of new cells.
 
     Then each later day is searched for cells that could not be seen before. What is doubtful is marked, so that a person can look at it later.
