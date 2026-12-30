@@ -55,7 +55,8 @@ from ..twophoton import (
     tpi_adata_check,
     tpi_adata_incomplete,
 )
-from ..twophoton._registration import _ini_layer_settings
+from ..twophoton._registration import _ini_layer_settings, register_bin_frames
+from ..twophoton._streaming import BinFrames, open_bin_frames
 from ..widefield._frames import shift_data
 from ._site import Site, check_unchanged, file_state
 
@@ -146,14 +147,25 @@ def _read_channel(names: Sequence[str], present: Sequence[int], n_layers: int,
     layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
     nbr = np.zeros(len(names))
     for i in present:
-        n_file = int(np.ravel(load_bin(names[i], n_layers).nbr_frames)[0])
-        n_read = _frames_to_read(n_file, n_layers, max_frames)
-        lay, _ = _read_layers(names[i], n_layers, n_read)
+        b = load_bin(names[i], n_layers)
+        n_read = _frames_to_read(int(np.ravel(b.nbr_frames)[0]), n_layers, max_frames)
         for k in range(n_layers):
-            layers[k].append(lay[k])
+            layers[k].append(np.array(b.data[k][:, :, : n_read // n_layers]))
         nbr[i] = n_read
     out = [np.concatenate(x, axis=2) if len(x) > 1 else x[0] for x in layers]
     return _rotate_layers(out, names), nbr
+
+
+def _open_channel(names: Sequence[str], present: Sequence[int], n_layers: int,
+                  max_frames: int | None = None) -> tuple[BinFrames, np.ndarray]:
+    """As :func:`_read_channel`, for files that are read later, while they are registered."""
+    if max_frames is not None:
+        _frames_to_read(max_frames, n_layers, max_frames)  # refuses less than one frame per layer
+    source = open_bin_frames([names[i] for i in present], n_layers, max_frames=max_frames,
+                             order=_rotate_layers(list(range(n_layers)), names))
+    nbr = np.zeros(len(names))
+    nbr[list(present)] = source.counts
+    return source, nbr
 
 
 def _cells(value: Any) -> list:
@@ -350,17 +362,25 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
         reg_on_ch = 1
     n_layers, zstep, flayer = _ini_layer_settings(fnames[present[0]][:-3] + "ini")
 
-    data, nbr_frames = _read_channel(fnames, present, n_layers, max_frames)
-    sec_data = _read_channel(sec_fnames, present, n_layers, max_frames)[0] if sec_fnames else None
-    if zstep <= 0 and data[0].shape[2] < _TEMPLATE_FRAMES[-1] + 1:
-        raise ValueError(f"at least {_TEMPLATE_FRAMES[-1] + 1} frames per layer are needed "
-                         f"for the registration template, {data[0].shape[2]} were read")
-    log.info("registering experiment %d: %d layer(s), %d frame(s) per layer",
-             exp_id, n_layers, data[0].shape[2])
-    result = register_bin(data, nbr_frames.reshape(1, -1), sec_data=sec_data, reg_on_ch=reg_on_ch,
-                          template_frames=_TEMPLATE_FRAMES, fpga_frames_zstep=zstep,
-                          fpga_frames_layer=flayer)
-    del data, sec_data
+    if zstep > 0:
+        data, nbr_frames = _read_channel(fnames, present, n_layers, max_frames)
+        sec_data = _read_channel(sec_fnames, present, n_layers, max_frames)[0] if sec_fnames else None
+        log.info("registering experiment %d: z-stack of %d frame(s)", exp_id, data[0].shape[2])
+        result = register_bin(data, nbr_frames.reshape(1, -1), sec_data=sec_data, reg_on_ch=reg_on_ch,
+                              template_frames=_TEMPLATE_FRAMES, fpga_frames_zstep=zstep,
+                              fpga_frames_layer=flayer)
+        del data, sec_data
+    else:
+        # the files are read while they are registered, a few frames at a time
+        source, nbr_frames = _open_channel(fnames, present, n_layers, max_frames)
+        sec = _open_channel(sec_fnames, present, n_layers, max_frames)[0] if sec_fnames else None
+        if source.n_frames < _TEMPLATE_FRAMES[-1] + 1:
+            raise ValueError(f"at least {_TEMPLATE_FRAMES[-1] + 1} frames per layer are needed "
+                             f"for the registration template, {source.n_frames} were read")
+        log.info("registering experiment %d: %d layer(s), %d frame(s) per layer",
+                 exp_id, n_layers, source.n_frames)
+        result = register_bin_frames(source, nbr_frames.reshape(1, -1), sec=sec, reg_on_ch=reg_on_ch,
+                                     template_frames=_TEMPLATE_FRAMES)
     check_unchanged(path, before)
     save_register_bin_results(path, result, aux_files=_paths(info, "aux_files"), fnames=fnames,
                               mouse_id=str(info["mouse_id"]), user_id=str(info["userID"]))

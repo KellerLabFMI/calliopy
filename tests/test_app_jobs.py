@@ -18,6 +18,7 @@ from calliopy.app import _twophoton
 from calliopy.app._dispatch import ExpResult
 from calliopy.app._jobs import Job, JobList, duration_text
 from calliopy.app._site import check_unchanged, file_state
+from calliopy.twophoton._streaming import ArrayFrames
 
 
 def wait_for(what, timeout=20):
@@ -138,17 +139,17 @@ def test_check_unchanged(tmp_path):
 
 def test_registration_does_not_replace_what_someone_else_has_made(site, monkeypatch):  # noqa: F811
     path = site.adata_path(40)
-    data = [np.zeros((4, 4, 2000), np.int16)]
+    frames = ArrayFrames([np.zeros((4, 4, 2000), np.int16)])
     monkeypatch.setattr(_twophoton, "_present", lambda fnames, *a: list(range(len(fnames))))
     monkeypatch.setattr(_twophoton, "_ini_layer_settings", lambda *a: (1, 0, 0))
-    monkeypatch.setattr(_twophoton, "_read_channel", lambda *a: (data, np.array([2000])))
+    monkeypatch.setattr(_twophoton, "_open_channel", lambda *a: (frames, np.array([2000])))
 
     def register(*args, **kwargs):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"with ROIs")
         return {}
 
-    monkeypatch.setattr(_twophoton, "register_bin", register)
+    monkeypatch.setattr(_twophoton, "register_bin_frames", register)
     monkeypatch.setattr(type(site), "exp_info", lambda self, e: {"fnames": ["S1-T40_ch525.bin"]})
     with pytest.raises(RuntimeError, match="made by someone else"):
         _twophoton.register_bin_exp(site, 40)

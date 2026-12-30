@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 import pytest
 import scipy.ndimage
 
 from calliopy._matlab import matlab_cast
-from calliopy.widefield._frames import fftreg, register_frames, shift_data
+from calliopy.widefield._frames import (
+    FrameRegistration,
+    _clip_and_filter,
+    fftreg,
+    register_frames,
+    shift_data,
+)
 
 # displacement (rows, cols) of each frame relative to the first; 72 frames, so the template
 # is renewed once (frame 50)
@@ -151,3 +159,67 @@ def test_register_frames_boundary_and_errors():
         register_frames(flat, np.zeros((10, 199)))
     with pytest.raises(ValueError):
         register_frames(flat[:, :, 0])
+
+
+# --- the fast route gives the shifts of fftreg ----------------------------------------------
+
+
+def _by_fftreg(stack, template):
+    """register_frames written out as in MATLAB: every frame with fftreg on the full transforms."""
+    template = np.asarray(template)
+    tclass = template.dtype if template.dtype.kind in "iu" else np.dtype(np.float64)
+    t = matlab_cast(template.astype(np.float64) - np.mean(template, dtype=np.float64), tclass)
+    h, w, n = stack.shape
+    b = int(np.floor(0.1 * max(h, w) + 0.5))
+    crop = stack[b : h - b, b : w - b]
+    t, ft = _clip_and_filter(t[b : h - b, b : w - b])
+    original = t.astype(np.float64)
+    out = np.zeros((n, 2))
+    for i in range(n):
+        if (i + 1) % 50 == 0:
+            prev = slice(i - 10, i)
+            aligned = shift_data(np.asarray(crop[:, :, prev], dtype=np.float64), out[prev, 0], out[prev, 1])
+            t = matlab_cast(matlab_cast(aligned.mean(axis=2) + original, tclass).astype(np.float64) / 2, tclass)
+            ft = _clip_and_filter(t)[1]
+        out[i] = fftreg(np.fft.fft2(crop[:, :, i].astype(np.float64)), ft)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.uint16, np.uint8, np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(120, 131), (151, 90), (40, 33)])
+def test_register_frames_equals_fftreg_of_every_frame(dtype, shape):
+    rng = np.random.default_rng(3)
+    scene = _scene(4, (shape[0] + 40, shape[1] + 40))
+    scene = (scene - scene.min()) / np.ptp(scene) * 150
+    d = rng.integers(-9, 10, size=(120, 2))
+    stack = np.stack([scene[20 - r : 20 - r + shape[0], 20 - c : 20 - c + shape[1]] for r, c in d], axis=2)
+    stack = np.clip(stack + rng.normal(0, 60, stack.shape), 0, 255).astype(dtype)
+    stack[:, :, 7] = 0  # an empty frame and one of a single value have no peak
+    stack[:, :, 60] = 3
+    template = stack[:, :, 10:30].astype(np.float64).mean(axis=2)
+    for t in (template, stack[:, :, 0]) if np.dtype(dtype).kind in "iu" else (template,):
+        got = np.hstack(register_frames(stack, t))
+        np.testing.assert_array_equal(got, _by_fftreg(stack, t))
+
+
+def test_register_frames_equal_peaks_and_nan():
+    """A pattern that repeats has several equal peaks; NaN has none: fftreg decides, as before."""
+    r, c = np.mgrid[:100, :100]
+    pattern = (np.sin(2 * np.pi * r / 8) + np.sin(2 * np.pi * c / 10)) * 100
+    stack = np.stack([np.roll(pattern, k % 3, axis=0) for k in range(12)], axis=2)
+    np.testing.assert_array_equal(np.hstack(register_frames(stack, pattern)), _by_fftreg(stack, pattern))
+    ints = np.round(stack).astype(np.int16)
+    np.testing.assert_array_equal(np.hstack(register_frames(ints, pattern)), _by_fftreg(ints, pattern))
+    stack[50, 50, 3] = np.nan
+    np.testing.assert_array_equal(np.hstack(register_frames(stack, pattern)), _by_fftreg(stack, pattern))
+
+
+def test_frame_registration_does_not_depend_on_the_parts():
+    d = np.random.default_rng(5).integers(-9, 10, size=(160, 2))
+    stack = np.round(_shifted_stack(d)).astype(np.int16)
+    template = stack[:, :, 10:30].astype(np.float64).mean(axis=2)
+    whole = np.hstack(register_frames(stack, template))
+    for edges in ([0, 49, 99, 160], [0, 3, 5, 48, 50, 51, 52, 160], [*range(0, 161, 4)]):
+        reg = FrameRegistration(template)
+        parts = [reg.add(stack[:, :, a:b]) for a, b in pairwise(edges)]
+        np.testing.assert_array_equal(np.concatenate(parts), whole)
