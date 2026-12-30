@@ -267,6 +267,7 @@ def test_opens_where_the_person_was(open_window, person, tmp_path):  # noqa: F81
 
 
 def test_bar_and_panels_are_as_the_person_left_them(open_window, person, tmp_path):  # noqa: F811
+    open_window().close()  # from now on the window fits the screen
     win = open_window()
     win.show()
     process()
@@ -296,6 +297,56 @@ def test_bar_and_panels_are_as_the_person_left_them(open_window, person, tmp_pat
     win.show()
     process()
     assert win.panels["log"].sizes() == usual
+
+
+def test_window_opens_where_the_person_left_it(open_window, person, tmp_path):  # noqa: F811
+    def opened():
+        win = open_window()
+        process()
+        return win
+
+    opened().close()  # from now on the window fits the screen, as far as it can
+    win = opened()
+    usual = win.geometry()
+    win.resize(win.width(), win.minimumSizeHint().height())
+    win.move(win.x(), win.y() + 20)
+    process()
+    at, panels = win.geometry(), win.panels["log"].sizes()
+    assert at != usual
+    win.close()
+    kept = json.loads((tmp_path / "server/usera/settings.json").read_text())
+    assert isinstance(kept[f"window_{HERE}"], str) and kept["panels"]["log"] == panels
+
+    win = opened()
+    at = win.geometry()  # Qt may have moved it to fit the screen of the tests
+    assert at.size() != usual.size() and win.panels["log"].sizes() == panels
+    person[0] = "userb@lab"  # has no place yet: the window stays where it is
+    win.on_sign_in()
+    process()
+    assert win.geometry() == at
+    win.showMaximized()
+    process()
+    win.close()
+
+    win = opened()
+    assert win.isMaximized()
+    person[0] = "usera@lab"
+    win.on_sign_in()
+    process()
+    assert not win.isMaximized() and win.geometry() == at
+    win.close()
+
+
+def test_a_place_that_cannot_be_used_is_ignored(open_window, person, tmp_path):  # noqa: F811
+    file = tmp_path / "server/usera/settings.json"
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({f"window_{HERE}": "no place", "window_pc9": "of another computer", "saved": "2099"}))
+    win = open_window()
+    process()
+    assert win.isVisible() and win.width() > 400
+    win.close()
+    file.write_text(json.dumps({f"window_{HERE}": 3, "saved": "2099"}))
+    open_window().close()
 
 
 def test_calliopy_works_when_the_folder_cannot_be_reached(open_window, person, tmp_path):  # noqa: F811
