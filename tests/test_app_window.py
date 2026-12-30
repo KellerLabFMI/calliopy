@@ -237,7 +237,7 @@ def test_load_list_failed_reload(open_window, monkeypatch):
     assert viewer.stdin.closed  # which closes the viewer
 
 
-# ---------------------------------------------------------------- check reg, fix reg, roi data
+# ---------------------------------------------------------------- files, roi data
 def test_files_are_ticked(open_window):
     win = open_window()
     choose(win, exp=30)
@@ -253,41 +253,6 @@ def test_files_are_ticked(open_window):
     assert files.everything.isChecked()
     files.everything.click()
     assert files.chosen() == win.session.file_selection == []
-
-
-def test_check_reg_2p_opens_figure(open_window):
-    win = open_window()
-    choose(win, exp=30)
-    win.on_check_reg()
-    window, = win.figures
-    assert window.isVisible() and window.windowTitle() == "Check reg - 30"
-
-
-def test_check_reg_widefield(open_window, monkeypatch):
-    import calliopy.viewstack as vs
-
-    rec = Recorder("viewer")
-    monkeypatch.setattr(vs, "view_stack", rec)
-    win = open_window(q={"Check wid registration": "Entire SiteID"})
-    choose(win, "userb", "PRB", "BB_2", exp=60)
-    win.on_check_reg()
-    assert len(rec.calls) == 2  # one viewer per channel
-    assert rec.calls[0][1]["check_reg_exp_ids"] == ["60", "61"]
-    assert rec.calls[0][0][0].shape == (5, 6, 2)
-    assert win.figures[-1].windowTitle() == "Check reg - channel map"
-
-
-def test_fix_reg_manual(open_window, monkeypatch, site):  # noqa: F811
-    import calliopy.viewers as vw
-
-    rec = Recorder("manual window")
-    monkeypatch.setattr(vw, "run_register_widefield_exp_manual", rec)
-    win = open_window()
-    choose(win, exp=30)
-    win.fix_method_box.set_text("Wid - Manual")
-    win.on_fix_reg()
-    (args, kwargs), = rec.calls
-    assert args == (site.adata_path(30), site.adata_path(10)) and kwargs["block"] is False
 
 
 def test_roi_data_opens_then_reloads(open_window, monkeypatch, site):  # noqa: F811

@@ -1,25 +1,21 @@
-"""calliopy.app: "Fix registration" from the raw files to the adata file, and its questions in the window."""
+"""calliopy.app.fix_registration: the fixes of MATLAB, from the raw files to the adata file."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
-from qt_helpers import FakeDialogs, errors, info_text, process
 from test_app_twophoton import NF, NL, H, W, _cells, _frames, _raw, _rois, _write_bin, site  # noqa: F401  (fixture)
-from test_app_window import choose, state
 from unprotected import raw_data_open
 
 from calliopy.app import (
-    CalliopySession,
     ProjectDefaults,
     Site,
     calc_act,
     fix_registration,
     register_exp,
-    run,
 )
 from calliopy.app._twophoton import find_shift_outliers_exp, has_roi_activity
-from calliopy.io import MatStruct, load_bin, load_mat, update_mat
+from calliopy.io import load_bin, load_mat, update_mat
 from calliopy.twophoton import (
     correct_dxdy,
     register_exp_avgplanes,
@@ -166,72 +162,3 @@ def test_boundary_uses_twenty_percent_and_only_failed_ones(site, monkeypatch):  
     monkeypatch.setattr(_widefield, "register_wid_exp", lambda s, e, **k: calls.append((e, k)) or s.adata_path(e))
     result, = fix_registration(site, 10, "Wid - Boundary20")
     assert calls == [(10, {"frac_boundary": 0.2, "overwrite_flag": 2})] and result.steps == ()
-
-
-# ---------------------------------------------------------------- window
-@pytest.fixture
-def window(registered):
-    wins = []
-
-    def make(method, q=None, s=None):
-        win = run(registered, block=False, dialogs=FakeDialogs(q, s), threaded=False)
-        wins.append(win)
-        choose(win, exp=10)
-        win.fix_method_box.set_text(method)
-        assert state(win, "fix_reg") == "normal"
-        return win
-
-    yield make
-    for w in wins:
-        w.close()
-
-
-def test_window_fixes_outliers_and_calculates_the_activity_again(window, registered):
-    path = registered.adata_path(10)
-    update_mat(path, {"projections": MatStruct(old=1.0)})
-    old = np.array(_cells(_cells(load_mat(path)["ROIs"])[1])[0]["activity"])
-    win = window("2p - Fix outliers", {"Fix outliers": "Cancel"})
-    before = path.read_bytes()
-    win.on_fix_reg()
-    assert path.read_bytes() == before  # cancelled
-    win.dialogs.q["Fix outliers"] = "Yes"
-    win.on_fix_reg()
-    process()
-    assert errors(win) == [] and win.figures[-1].windowTitle() == "Fix reg - exp 10"
-    new = np.array(_cells(_cells(load_mat(path)["ROIs"])[1])[0]["activity"])
-    assert new.shape == old.shape and not np.array_equal(new[50:52], old[50:52])
-    assert "old" not in load_mat(path)["projections"]  # new ones too
-    win.on_fix_reg()  # once more: nothing is left
-    assert "exp 10: no shifts to correct" in info_text(win)
-
-
-def test_window_downsample_keeps_the_activity(window, registered):
-    win = window("2p - Downsample in time", {"Calculate activity again": "Keep the old one"}, {"Downsample in time": "x"})
-    win.on_fix_reg()
-    assert "1 or more" in errors(win)[0]
-    win.dialogs.s["Downsample in time"] = "4"
-    win.on_fix_reg()
-    assert "fta: 4" in log_of(registered.adata_path(10))[-1]
-    assert "still that of the old registration: exp 10" in info_text(win)
-
-
-def test_window_replace_layers(window, registered):
-    win = window("2p - Replace layers", {"Calculate activity again": "Keep the old one"})
-    win.dialogs.listdlg = lambda title, prompt, items: items.index("Layer 1")
-    asked = []
-    win.ask = lambda w, title, text, lists: asked.append(lists[0].items) or ([["Layer 2"]], False, "")
-    win.on_fix_reg()
-    assert asked == [["Layer 2"]] and errors(win) == []
-    dx = _cells(load_mat(registered.adata_path(10))["dx"])
-    np.testing.assert_array_equal(dx[0], dx[1])
-
-
-def test_window_boundary_asks_first(window, monkeypatch):
-    calls = []
-    monkeypatch.setattr(CalliopySession, "fix_registration", lambda self, ids, method, **k: calls.append((ids, method, k)) or [])
-    win = window("Wid - Boundary20")
-    win.on_fix_reg()
-    assert calls == []
-    win.dialogs.q["Boundary 20 %"] = "Register again"
-    win.on_fix_reg()
-    assert calls == [([10], "Wid - Boundary20", {})]

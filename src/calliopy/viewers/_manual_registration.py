@@ -354,7 +354,7 @@ def manual_registration_matlab_code(adata_path: str | PathLike, tform, *, simila
 
 
 def save_manual_registration(adata_path: str | PathLike, tform, *, similarity: float, frac_boundary: float,
-                             rp_string: str = "") -> list[str]:
+                             rp_string: str = "", registration_type: str = "manual") -> list[str]:
     """Write a manual registration into an adata file (``save_to_adata`` of the MATLAB tool).
 
     Writes ``tform<rp_string>`` as the numeric 3x3 matrix ``tform.A`` (as the other calliopy
@@ -374,6 +374,8 @@ def save_manual_registration(adata_path: str | PathLike, tform, *, similarity: f
         Values set by the ``t`` key (MATLAB stores them in the same struct).
     rp_string
         ``''``, ``'_ch_map'``, ``'_ch525'`` or ``'_ch610'``.
+    registration_type
+        ``'manual'``, or ``'automatic'`` for a calculated transform that a person has looked at.
 
     Returns
     -------
@@ -407,7 +409,7 @@ def save_manual_registration(adata_path: str | PathLike, tform, *, similarity: f
     params.similarity = float(similarity)
     params.fraction_boundary = float(frac_boundary)
     params.status = "SUCCESS"
-    params.registration_type = "manual"
+    params.registration_type = registration_type
     update_mat(path, {t_name: a, p_name: params})
     written = [t_name, p_name]
     if "ROIs" in ad:

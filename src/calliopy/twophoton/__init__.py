@@ -28,6 +28,8 @@ from ._activity import (
     tile_piezo_layers,
 )
 from ._adata_save import (
+    read_registration,
+    restore_registration,
     save_calc_act_results,
     save_check_raw_passed,
     save_correct_dxdy_results,
@@ -88,6 +90,7 @@ from ._registration import (
     register_multilayer,
     save_check_registration_figure,
 )
+from ._robust import Averaging, RobustPlan, RobustShifts, plan_robust_registration, robust_shifts
 from ._scoresheet import (
     ObservationScore,
     body_weight_score,
@@ -139,6 +142,7 @@ __all__ = [
     "TPI_ACT_THRESHOLD",
     "TPI_ROI_THRESHOLD",
     "ApplyRegistrationResult",
+    "Averaging",
     "CalcActResult",
     "CheckScoreSheetsResult",
     "FixShiftOutliersResult",
@@ -150,6 +154,8 @@ __all__ = [
     "ObservationScore",
     "OnlineResponse",
     "RegisterMultilayerResult",
+    "RobustPlan",
+    "RobustShifts",
     "ScoreSheetAlert",
     "ScoreSheetUpdate",
     "ScoreSheetWeights",
@@ -183,6 +189,7 @@ __all__ = [
     "observation_score",
     "observation_too_late",
     "online_response",
+    "plan_robust_registration",
     "plot_check_registration",
     "plot_compare_stacks",
     "plot_online_response",
@@ -191,6 +198,7 @@ __all__ = [
     "plot_tpi_activity_similarity",
     "preceding_expid_in_site",
     "propagate_spiny_regions",
+    "read_registration",
     "read_score_sheet",
     "register_bin",
     "register_bin_files",
@@ -199,6 +207,8 @@ __all__ = [
     "register_exp_fixoutliers",
     "register_multilayer",
     "registration_failed",
+    "restore_registration",
+    "robust_shifts",
     "roi_activity",
     "roi_perimeter_image",
     "roi_positions",
