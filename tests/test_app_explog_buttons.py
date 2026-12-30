@@ -239,10 +239,10 @@ def test_failed_experiments(site):
     s.user_changed("usera")
     s.project_changed("PRA")
     s.mice_changed("AA_1")
-    assert s.failed_exp_ids("All in this animal") == [40]  # "AA_1" also finds AA_10, as in MATLAB and in the list
+    assert s.failed_exp_ids("Only this animal") == [40]  # "AA_1" also finds AA_10, as in MATLAB and in the list
     ids = s.exp_ids.tolist()
     s.exp_ids_changed([ids.index(e) for e in (10, 20, 30)])
-    assert s.failed_exp_ids("Just selected") == [20, 30]  # 10 is marked for deletion
+    assert s.failed_exp_ids("Only selected") == [20, 30]  # 10 is marked for deletion
 
 
 @pytest.mark.parametrize("yes", [True, False])
@@ -251,7 +251,7 @@ def test_inspect_failed(open_window, site, monkeypatch, yes):
     path.parent.mkdir(parents=True)
     save_mat(path, {"check_raw": MatStruct(passed=0)})
     monkeypatch.setattr(window_module, "inspect_adata", lambda _site, e: AlignmentDecision(site.adata_path(e), [], ["text"], e))
-    win = open_window(q={"Inspect failed": "All in this animal"})
+    win = open_window(q={"Inspect failed": "Only this animal (1)"})
     choose(win, mouse="AA_10", exp=40)
     monkeypatch.setattr("calliopy.viewers._qt_alignment.AlignmentDecisionWindow.wait", lambda w: w.answer(yes))
     win.on_inspect_failed()

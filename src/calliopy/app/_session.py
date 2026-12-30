@@ -35,7 +35,6 @@ __all__ = [
     "TAB_FUNCTIONS",
     "CalliopySession",
     "WidCheckFrames",
-    "parse_exp_ids",
 ]
 
 log = logging.getLogger("calliopy.app")
@@ -46,8 +45,8 @@ SELECT_USER = "--select--"
 SAVE, CANCEL = "Save", "Cancel"
 """Buttons of the question before something is saved."""
 
-BATCH_CHOICES = ("All project experiments", "Only this animal", "Manually select")
-"""The three answers of the batch questions of Register data, Calc act and check adata."""
+BATCH_CHOICES = ("Only selected", "Only this animal", "All project experiments")
+"""What Register data, Calc act, check adata and Inspect failed can run on."""
 
 CHECK_REG_CHOICES = ("Entire SiteID", "Just seletected ExpIDs")
 """Answers of Check reg for widefield data (MATLAB's spelling kept)."""
@@ -87,9 +86,6 @@ of experiments with status 1 and sets status 2 where every file has it. "Check a
 
 ACODES = tuple(str(k) for k in range(30))
 """Analysis codes offered by the window (MATLAB ``AcodeDropDown``); others can be typed."""
-
-INSPECT_CHOICES = ("All in this animal", "Just selected")
-"""The two answers of the question of "Inspect failed"."""
 
 WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
@@ -146,44 +142,6 @@ def _unique_stable(values: Sequence[Any]) -> tuple[list[Any], list[int]]:
         if v not in seen:
             seen[v] = i
     return list(seen), list(seen.values())
-
-
-def parse_exp_ids(text: str) -> np.ndarray:
-    """ExpIDs typed at kalliope's prompt (MATLAB ``input('Which ExpIDs? (e.g. [10001:10004]): ')``).
-
-    Accepts what MATLAB's prompt is used for: numbers and ranges ``a:b`` or ``a:step:b``,
-    separated by spaces, commas or semicolons, with or without square brackets.
-
-    Returns
-    -------
-    numpy.ndarray
-        int64, in the typed order (MATLAB's ``intersect`` sorts them afterwards).
-
-    Raises
-    ------
-    ValueError
-        The text is not of that form (MATLAB would evaluate any expression).
-    """
-    body = text.replace("[", " ").replace("]", " ")
-    out: list[int] = []
-    for tok in re.split(r"[\s,;]+", body.strip()):
-        if not tok:
-            continue
-        parts = tok.split(":")
-        try:
-            nums = [int(float(p)) for p in parts]
-        except ValueError as err:
-            raise ValueError(f"cannot read ExpIDs from {text!r}") from err
-        if len(nums) == 1:
-            out.append(nums[0])
-        elif len(nums) == 2:
-            out.extend(range(nums[0], nums[1] + 1))
-        elif len(nums) == 3 and nums[1] != 0:
-            stop = nums[2] + (1 if nums[1] > 0 else -1)
-            out.extend(range(nums[0], stop, nums[1]))
-        else:
-            raise ValueError(f"cannot read ExpIDs from {text!r}")
-    return np.asarray(out, dtype=np.int64)
 
 
 def _tform_matrix(value: Any) -> np.ndarray | None:
@@ -639,31 +597,31 @@ class CalliopySession:
         """Selected file types, without the ``'no data'`` placeholder."""
         return [self.file_types[i] for i in self.file_selection if self.file_types[i] != "no data"]
 
-    def batch_exp_ids(self, answer: str, manual: Sequence[int] | str | None = None) -> np.ndarray:
-        """ExpIDs of a batch question (Register data, Calc act, check adata).
+    def batch_exp_ids(self, answer: str) -> np.ndarray:
+        """ExpIDs of one of :data:`BATCH_CHOICES`.
 
-        ``'All project experiments'``: ``unique`` ExpIDs whose project contains the selected
-        project; ``'Only this animal'``: also the mouse; ``'Manually select'``:
-        ``intersect(manual, <all project ExpIDs>)``. ``manual`` is a sequence of ExpIDs or
-        the text typed at MATLAB's prompt (:func:`parse_exp_ids`).
+        ``'Only selected'``: those selected in the list; ``'Only this animal'``: ExpIDs whose
+        project and mouse contain the selected ones; ``'All project experiments'``: the same
+        for the project alone.
 
         Returns
         -------
         numpy.ndarray
-            int64, sorted (MATLAB ``unique`` and ``intersect`` sort).
+            int64, sorted, each once (MATLAB ``unique``).
+
+        Differences from MATLAB
+        -----------------------
+        MATLAB asks for ExpIDs in the Command Window ("Manually select") and has no answer for
+        the ones selected in the list.
         """
-        proj = self._sel("project", self.project)
-        expid = self._col("expid")
         if answer == BATCH_CHOICES[0]:
-            return np.unique(expid[proj]).astype(np.int64)
+            return np.unique(self.selected_exp_ids).astype(np.int64)
+        if answer not in BATCH_CHOICES:
+            raise ValueError(f"unknown answer {answer!r}")
+        rows = self._sel("project", self.project)
         if answer == BATCH_CHOICES[1]:
-            return np.unique(expid[proj & self._sel("animalid", self.mouse)]).astype(np.int64)
-        if answer == BATCH_CHOICES[2]:
-            if manual is None:
-                raise ValueError("'Manually select' needs the ExpIDs")
-            ids = parse_exp_ids(manual) if isinstance(manual, str) else np.asarray(manual, dtype=np.int64)
-            return np.intersect1d(ids, np.unique(expid[proj])).astype(np.int64)
-        raise ValueError(f"unknown answer {answer!r}")
+            rows = rows & self._sel("animalid", self.mouse)
+        return np.unique(self._col("expid")[rows]).astype(np.int64)
 
     def needs_channel_choice(self, exp_ids: Sequence[int]) -> bool:
         """True when an experiment of the batch has a secondary channel (``sec_fnames``).
@@ -826,16 +784,14 @@ class CalliopySession:
     def failed_exp_ids(self, answer: str) -> list[int]:
         """ExpIDs for "Inspect failed" (MATLAB ``inspectfailedButtonPushed``).
 
-        ``'All in this animal'``: those of the project and mouse with status 0. ``'Just
-        selected'``: the selected ones, without those whose raw data are marked for deletion
+        ``answer`` is one of :data:`BATCH_CHOICES`. Of the animal or the project: those with
+        status 0. Of the selected ones: all, without those whose raw data are marked for deletion
         (MATLAB would set these back to 1).
         """
-        if answer == INSPECT_CHOICES[0]:
-            ids = self.batch_exp_ids(BATCH_CHOICES[1]).tolist()
-            return [e for e, status in self.raw_data_status(ids).items() if status == 0]
-        if answer == INSPECT_CHOICES[1]:
-            return [e for e, status in self.raw_data_status(self.selected_exp_ids.tolist()).items() if status != 2]
-        raise ValueError(f"unknown answer {answer!r}")
+        status = self.raw_data_status(self.batch_exp_ids(answer).tolist())
+        if answer == BATCH_CHOICES[0]:
+            return [e for e, s in status.items() if s != 2]
+        return [e for e, s in status.items() if s == 0]
 
     def after_batch(self) -> None:
         """Refresh the ExpIDs list after a batch (MATLAB ``updateExpIDs`` after check adata)."""

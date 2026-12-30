@@ -22,7 +22,6 @@ from ._session import (
     TAB_FUNCTIONS,
     CalliopySession,
     WidCheckFrames,
-    parse_exp_ids,
 )
 from ._site import (
     ENV_ADATA_DIR,
@@ -56,7 +55,6 @@ __all__ = [
     "fix_registration",
     "inspect_adata",
     "list_mice",
-    "parse_exp_ids",
     "record_observations",
     "register_exp",
     "run",

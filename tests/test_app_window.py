@@ -111,7 +111,7 @@ def test_register_runs_in_worker_thread(open_window, monkeypatch):
     gate = threading.Event()
     rec = Recorder([ExpResult(30, ("register_bin",), None, None)], gate=gate, log_line="Now processing exp 30")
     monkeypatch.setattr(kpkg, "register_exp", rec, raising=False)
-    win = open_window(q={"Batch registration": "Only this animal"}, threaded=True)
+    win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
     assert win.busy and lamp(win) == "Working"
@@ -134,23 +134,25 @@ def test_register_runs_in_worker_thread(open_window, monkeypatch):
     assert "done: 1 ExpIDs, 0 failed" in info_text(win)
 
 
-def test_manual_select_and_present_only(open_window, monkeypatch):
+def test_only_selected_and_present_only(open_window, monkeypatch):
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "register_exp", rec, raising=False)
-    win = open_window(q={"Batch registration": "Manually select"}, s={"Batch registration": "[25:35] 80"})
+    win = open_window(q={"Register data": "Only selected (3)"})
     choose(win, exp=30)
+    win.exp_list.choose([win.session.exp_ids.tolist().index(e) for e in (50, 10, 30)])
+    win.on_exp_ids()
     win.present_box.setChecked(True)
     win.continue_box.setChecked(True)
     win.on_register()
     (args, kwargs), = rec.calls
-    assert args[1] == [30, 32, 80]
+    assert args[1] == [10, 30, 50]
     assert kwargs["missing"] == "skip" and kwargs["stop_on_error"] is False
 
 
 def test_cancelled_question_runs_nothing(open_window, monkeypatch):
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Batch registration": None})
+    win = open_window(q={"Calculate activity": None})
     choose(win, exp=30)
     win.on_calc_act()
     assert rec.calls == [] and not win.busy
@@ -159,7 +161,7 @@ def test_cancelled_question_runs_nothing(open_window, monkeypatch):
 def test_error_is_shown(open_window, monkeypatch):
     rec = Recorder(error=RuntimeError("raw files of stack 31 are absent"))
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Batch registration": "Only this animal"}, threaded=True)
+    win = open_window(q={"Calculate activity": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_calc_act()
     win.wait()
@@ -175,21 +177,27 @@ def test_channel_question(open_window, monkeypatch, site):  # noqa: F811
         (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Batch registration": "Manually select", "Channel": "2"},
-                      s={"Batch registration": "30"})
+    win = open_window(q={"Channel": "2"})
     choose(win, exp=30)
     win.on_calc_act()
     assert rec.calls[0][1]["calc_on_ch"] == 2
     assert win.dialogs.kinds("questdlg")[-1][1] == "Channel"
 
 
-def test_check_adata_default_answer(open_window, monkeypatch):
+def test_what_a_step_runs_on(open_window, monkeypatch):
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "adata_check", rec, raising=False)
     win = open_window()
     choose(win, exp=30)
     win.on_check_adata()
-    assert rec.calls[0][0][1] == [10, 20, 30, 32, 40, 50, 80]  # default: All project experiments
+    assert rec.calls[0][0][1] == [30]  # Enter takes the smallest
+    assert win.dialogs.kinds("questdlg")[-1][2] == ("Only selected (1)", "Only this animal (6)", "All project experiments (7)", "Cancel")
+    win.dialogs.q["Check adata"] = "All project experiments (7)"
+    win.on_check_adata()
+    assert rec.calls[1][0][1] == [10, 20, 30, 32, 40, 50, 80]
+    win.dialogs.q["Check adata"] = "Cancel"
+    win.on_check_adata()
+    assert len(rec.calls) == 2
 
 
 def test_load_list_failed_reload(open_window, monkeypatch):
@@ -467,7 +475,7 @@ def test_testing_version(open_window, site):  # noqa: F811
     site.__post_init__()
     path = site.adata_path(30)
     before = path.read_bytes()
-    win = open_window(q={"Batch registration": "Manually select"}, s={"Batch registration": "30"})
+    win = open_window(q={})
     win.drain()
     assert "Testing version" in texts(win._notices["testing"])[0]
     choose(win, exp=30)
