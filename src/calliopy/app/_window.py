@@ -172,6 +172,7 @@ class CalliopyWindow(qt.Window):
         self.registration = None  # the window of Check registration
         self.ask: Callable[..., Any] = ask_choices
         self.roiquest = None
+        self.rois = None
         self._handler = _QueueHandler(self._queue)
         self._handler.setFormatter(logging.Formatter("%(message)s"))
         self._logger = logging.getLogger("calliopy")
@@ -1381,11 +1382,30 @@ class CalliopyWindow(qt.Window):
             self.add_job("Calculate activity", "activity", old, lambda e: self.session.recalc_act([e], calc_on_ch=ch))
 
     def on_roi_data(self) -> None:
-        """MATLAB ``ROIdataButtonPushed``: open RoiQuest, or load the ExpID into the open one."""
-        if self.in_jobs("ROI data", self.session.selected_exp_ids[:1].tolist()):
+        """MATLAB ``ROIdataButtonPushed``: the cells of a two-photon site on all of its days, or RoiQuest for widefield data."""
+        files = self._guard(self.session.roi_site_files, "ROI data")
+        if files is None or self.in_jobs("ROI data", [e for e, _ in files] or self.session.selected_exp_ids[:1].tolist()):
             return
+        if not files:
+            self.open_roiquest()
+            return
+        from ..roiquest._site_window import SiteWindow
+
+        exp_id = int(self.session.selected_exp_ids[0])
+        self.note_action("ROI data", [e for e, _ in files], state="opened")
+        if self.rois is not None and self.rois.exists():
+            if self.rois.files == files:
+                self.rois.raise_window()
+                return
+            if not self.rois.close():  # it has changes that the person wants to keep
+                return
+        self.rois = SiteWindow(files, exp_id, dialogs=self.dialogs if self._fake_dialogs() else None, threaded=self.threaded,
+                               older=self.open_roiquest, may_save=lambda ids: not self.in_jobs("Save ROIs", ids))
+
+    def open_roiquest(self) -> None:
+        """Open RoiQuest, or load the ExpID into the open one."""
         res = self._guard(self.session.roi_data_target, "ROI data")
-        if res is None:
+        if res is None or self.in_jobs("ROI data", [res[0]]):
             return
         exp_id, path, orig = res
         self.note_action("ROI data", [exp_id], state="opened")
@@ -1476,6 +1496,9 @@ class CalliopyWindow(qt.Window):
             if not self.registration.close():  # a new registration is not saved, and the person wants to keep it
                 event.ignore()
                 return
+        if self.rois is not None and self.rois.exists() and not self.rois.close():
+            event.ignore()
+            return
         self.note_action("Closed calliopy")
         self._keep_place()
         if self.files is not None:

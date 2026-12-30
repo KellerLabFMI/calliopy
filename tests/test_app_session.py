@@ -454,6 +454,23 @@ def test_fix_reg_manual_paths(session, site):
     assert session.fix_reg_manual_paths() == (60, site.adata_path(60), None)  # 2ch origin
 
 
+def test_roi_site_files(session, site):
+    session.user_changed("usera")
+    session.project_changed("PRA")
+    session.mice_changed("AA_1")
+    select(session, 30)
+    assert session.roi_site_files() == []  # widefield
+    images = np.random.default_rng(0).random((6, 8))
+    for e in (10, 30):
+        save_mat(site.adata_path(e), {"template": images, "dx": np.zeros((3, 1)), "dy": np.zeros((3, 1))})
+    files = session.roi_site_files()
+    assert (30, site.adata_path(30)) in files and [e for e, _ in files] == sorted(e for e, _ in files)
+    assert all(p.is_file() for _, p in files)
+    select(session, 20)  # no adata
+    with pytest.raises(FileNotFoundError):
+        session.roi_site_files()
+
+
 def test_roi_data_target(session, site):
     session.user_changed("usera")
     session.project_changed("PRA")
