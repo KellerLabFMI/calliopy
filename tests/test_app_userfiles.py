@@ -283,7 +283,7 @@ def test_bar_and_panels_are_as_the_person_left_them(open_window, person, tmp_pat
     win = open_window()
     win.show()
     process()
-    assert win.panels["log"].sizes() == usual
+    assert win.panels["log"].sizes() == pytest.approx(usual, abs=1)  # fitted to the window, rounded
     win.tabs.names_button.click()  # shows the names
     person[0] = "usera@lab"
     win.on_sign_in()
@@ -296,7 +296,7 @@ def test_bar_and_panels_are_as_the_person_left_them(open_window, person, tmp_pat
     win = open_window()
     win.show()
     process()
-    assert win.panels["log"].sizes() == usual
+    assert win.panels["log"].sizes() == pytest.approx(usual, abs=1)  # fitted to the window, rounded
 
 
 def test_window_opens_where_the_person_left_it(open_window, person, tmp_path):  # noqa: F811
