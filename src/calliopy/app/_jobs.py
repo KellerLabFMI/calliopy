@@ -24,8 +24,10 @@ log = logging.getLogger(__name__)
 
 WAITING, RUNNING, DONE, STOPPED, FAILED = "waiting", "running", "done", "stopped", "failed"
 
-FIRST_GUESS = {"register": 600.0}
-"""Seconds per experiment before any was measured (kalliope: "roughly 10 min per exp")."""
+FIRST_GUESS = {"register": 120.0}
+"""Seconds per experiment before any was measured on this computer. A guess."""
+OTHER_SPEED = 2.0
+"""Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""
 
 
 def duration_text(seconds: float | None) -> str:
@@ -190,8 +192,10 @@ class JobList:
     def _learn(self, job: Job, exp_id: int, seconds: float) -> None:
         size = job.size_of.get(exp_id, 0)
         if size > 0:
-            old = self.speeds.get(job.kind)
-            self.speeds[job.kind] = seconds / size if old is None else (old + seconds / size) / 2
+            new = seconds / size
+            old = self.speeds.get(job.kind, new)
+            similar = old / OTHER_SPEED <= new <= old * OTHER_SPEED
+            self.speeds[job.kind] = (old + new) / 2 if similar else new
 
     def _expected(self, job: Job, exp_id: int) -> float | None:
         size, speed = job.size_of.get(exp_id), self.speeds.get(job.kind)
