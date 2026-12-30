@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from matplotlib.backend_bases import KeyEvent, MouseEvent
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 from qt_helpers import qt
 from test_roiquest_data import (
@@ -440,6 +441,13 @@ def test_real_dialogs():
     assert d.questdlg("Q", "closed", ["Yes", "No"], "Yes") is None
     QTimer.singleShot(100, lambda: QApplication.activeModalWidget().reject())
     assert d.questdlg("Q", "Escape", ["Yes", "No"], "Yes") is None
+
+    parts = [("Mouse", [("Name", "a"), ("Weight (g)", "20")]), ("Saved", [f"file {i}" for i in range(200)])]
+    for close, answer in ((lambda: _press("Create"), True), (lambda: _press("Cancel"), False),
+                          (lambda: QTest.keyClick(QApplication.activeModalWidget(), Qt.Key.Key_Return), False),
+                          (lambda: QApplication.activeModalWidget().reject(), False)):
+        QTimer.singleShot(100, close)
+        assert d.confirm("New", parts, "Create", notes=["the weight is empty"]) is answer
 
     def pick_second():
         QApplication.activeModalWidget().findChild(qt.TextList).choose([1])

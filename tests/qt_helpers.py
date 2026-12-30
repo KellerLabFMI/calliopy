@@ -15,7 +15,7 @@ from calliopy import _qt as qt
 
 
 class FakeDialogs:
-    """Records every dialog; ``q`` answers questdlg, ``s`` askstring (keyed by title)."""
+    """Records every dialog; ``q`` answers questdlg and confirm, ``s`` askstring (keyed by title)."""
 
     def __init__(self, q=None, s=None):
         self.q, self.s, self.calls = dict(q or {}), dict(s or {}), []
@@ -23,6 +23,10 @@ class FakeDialogs:
     def questdlg(self, title, message, buttons, default=None):
         self.calls.append(("questdlg", title, tuple(buttons), default))
         return self.q.get(title, default)
+
+    def confirm(self, title, parts, yes="Save", notes=()):
+        self.calls.append(("confirm", title, parts, yes, tuple(notes)))
+        return self.q.get(title) == yes
 
     def askstring(self, title, prompt, initial=""):
         self.calls.append(("askstring", title))

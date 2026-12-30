@@ -326,7 +326,7 @@ def fill(t):
 
 def test_new_mouse_is_checked_confirmed_and_saved(tab):
     saves = Saves()
-    t = tab(saves, {"New mouse": "Save"})
+    t = tab(saves, {"New mouse": "Create mouse"})
     assert form_states(t) == [True] * 3
     assert t.new_name.text() == f"SA_{TODAY:%y%m%d}_" and t.new["start_of_experiment"].text() == f"{TODAY:%d.%m.%Y}"
     t.on_create()  # no date of birth
@@ -339,6 +339,57 @@ def test_new_mouse_is_checked_confirmed_and_saved(tab):
         "date_of_birth": datetime.date(2026, 10, 2), "origin": "here", "pyrat_id": "X-7", "licence": "L1",
         "weight": 21.4, "start_of_experiment": TODAY, "registration_code": ""}
     assert t.new["pyrat_id"].text() == "" and "mouse it" in info_text(t.win)
+    (_, title, ((head, rows), (_, changes)), yes, _), = t.win.dialogs.kinds("confirm")
+    assert (title, head, yes) == ("New mouse", "New mouse", "Create mouse") and list(changes) == ["mouse it"]
+    assert dict(rows) == {
+        "Name": name(0, 7), "Gender": "F", "Genotype": "wt", "Date of birth": "02.10.2026", "Origin": "here", "PyRAT ID": "X-7",
+        "Licence": "L1", "Weight (g)": "21.4", "Start of experiment": f"{TODAY:%d.%m.%Y}", "Registration code": "-"}
+
+
+def test_registration_code_is_picked_from_the_list_or_typed(tab):
+    saves = Saves()
+    saves.registration_codes = lambda user: {"R260102A": f"first of {user}", "R260101B": ""}
+    t = tab(saves)
+    box = t.new["registration_code"]
+    assert box.items() == ["R260102A  first of annasmit", "R260101B"] and box.text() == ""
+    box.setCurrentIndex(0)
+    box.textActivated.emit(box.currentText())  # as a click in the list
+    assert box.text() == "R260102A"
+    t.reload()
+    t.win.wait()
+    assert box.text() == "R260102A"
+    t.new["date_of_birth"].set_text("01.10.2026")
+    for typed, code in (("R260102A  first of annasmit", "R260102A"), (" R260909C ", "R260909C"), ("", "")):
+        box.set_text(typed)
+        assert t.new_mouse_form()["registration_code"] == code
+
+
+def test_without_the_list_of_codes_the_mice_are_still_shown(tab, caplog):
+    def fail(user):
+        raise OSError("no answer")
+
+    saves = Saves()
+    saves.registration_codes = fail
+    t = tab(saves)
+    assert t.mice and not t.new["registration_code"].items() and "no answer" in caplog.text
+
+
+def test_days_are_picked_from_a_calendar(tab):
+    from PySide6.QtCore import QDate, Qt
+    from PySide6.QtTest import QTest
+
+    t = tab(Saves())
+    for line in (t.new["date_of_birth"], t.new["start_of_experiment"], t.obs_date, t.death_date):
+        line.set_text("02.10.2026")
+        QTest.mouseClick(line, Qt.MouseButton.LeftButton)
+        calendar = line._calendar
+        assert calendar.isVisible() and calendar.selectedDate() == QDate(2026, 10, 2)
+        calendar.clicked.emit(QDate(2026, 9, 7))
+        assert line.text() == "07.09.2026" and not calendar.isVisible()
+    line.set_text("")
+    assert line.open_calendar().selectedDate() == QDate.currentDate()
+    calendar.close()
+    assert line.text() == ""  # closed without a choice
 
 
 @pytest.mark.parametrize("answers, asked, saved", [
@@ -349,11 +400,11 @@ def test_new_mouse_is_checked_confirmed_and_saved(tab):
 def test_new_mouse_that_is_not_saved(tab, answers, asked, saved):
     saves = Saves()
     saves.answers = answers
-    t = tab(saves, {"New mouse": "Save"} if saved else {})
+    t = tab(saves, {"New mouse": "Create mouse"} if saved else {})
     fill(t)
     t.on_create()
     d = t.win.dialogs
-    assert len(d.kinds("questdlg")) == asked and [c[2] for c in saves.calls] == ([True, False] if saved else [True])
+    assert len(d.kinds("confirm")) == asked and [c[2] for c in saves.calls] == ([True, False] if saved else [True])
     assert [e.splitlines()[-1] for e in errors(t.win)] == [f"- {e}" for r in answers.values() for e in r.errors]
     assert t.new["pyrat_id"].text() == "X-7"  # what was entered stays
     assert "mouse it" not in info_text(t.win)
@@ -361,7 +412,7 @@ def test_new_mouse_that_is_not_saved(tab, answers, asked, saved):
 
 def test_human_subject(tab):
     saves = Saves()
-    t = tab(saves, {"New human subject": "Save"})
+    t = tab(saves, {"New human subject": "Create subject"})
     t.human_box.click()
     assert t.new_name.text() == "SA_261229_h0002"
     assert all(w.isHidden() for w in t._inputs["mouse"]) and not any(w.isHidden() for w in t._inputs["human"])
@@ -379,7 +430,7 @@ def test_date_of_death_of_several_mice(tab):
     assert GOOD in t.death_mice.text() and LATE in t.death_mice.text()
     t.on_death()
     assert saves.calls[-1] == ("death", {"user": "annasmit", "mice": [GOOD, LATE], "date": TODAY}, False)
-    assert len(t.win.dialogs.kinds("questdlg")) == 1
+    assert len(t.win.dialogs.kinds("confirm")) == 1
 
 
 def test_open_score_sheet(tab, monkeypatch):

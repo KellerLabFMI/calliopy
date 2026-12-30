@@ -26,7 +26,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
@@ -758,8 +758,11 @@ class CalliopyWindow(qt.Window):
 
     # ------------------------------------------------------------------ what saves
     def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None],
-                       failed: Callable[[], None] | None = None) -> None:
-        """Call the function ``name`` of ``Site.saves`` as a check, ask, and save on "Save".
+                       failed: Callable[[], None] | None = None, *, entered: Sequence[tuple[str, str]] = (),
+                       yes: str = SAVE) -> None:
+        """Call the function ``name`` of ``Site.saves`` as a check, ask, and save on ``yes``.
+
+        The question shows ``entered`` (what, value), then the changes and warnings of the check.
 
         ``done()`` runs after everything was saved, ``failed()`` (default: ``done``) when saving
         stopped with an error, because a part may have been saved. Errors are shown; nothing is
@@ -770,6 +773,11 @@ class CalliopyWindow(qt.Window):
         def bullets(lines, most=20):
             more = [f"... and {len(lines) - most} more, see the log"] if len(lines) > most else []
             return "\n".join(f"- {line}" for line in [*lines[:most], *more])
+
+        def in_columns(lines):
+            """Lines as "what: value" in two columns, when all are."""
+            pairs = [tuple(line.split(": ", 1)) for line in lines]
+            return pairs if all(len(p) == 2 and len(p[0]) <= 40 for p in pairs) else lines
 
         def refused(head, lines):
             if len(lines) > 20:
@@ -783,10 +791,8 @@ class CalliopyWindow(qt.Window):
             if answer.errors or not answer.changes:
                 refused("Nothing was saved.", [*answer.errors, *answer.warnings] or ["There is nothing to change."])
                 return
-            text = "This will be saved:\n" + bullets(answer.changes, len(answer.changes))
-            if answer.warnings:
-                text += "\n\nPlease note:\n" + bullets(answer.warnings, len(answer.warnings))
-            if self.dialogs.questdlg(title, text, [SAVE, CANCEL], CANCEL) == SAVE:
+            parts = [(title, entered), ("This will be saved", in_columns(answer.changes))]
+            if self.dialogs.confirm(title, [p for p in parts if p[1]], yes, notes=answer.warnings):
                 self.run_job(title, lambda: save(form, dry_run=False), saved, lost)
 
         def saved(answer: SaveReport):

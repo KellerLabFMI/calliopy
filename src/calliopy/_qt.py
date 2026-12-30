@@ -10,15 +10,17 @@ import sys
 from collections.abc import Callable, Sequence
 
 import shiboken6
-from PySide6.QtCore import QEventLoop, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCalendarWidget,
     QColorDialog,
     QComboBox,
     QDialog,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -28,13 +30,14 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .labstyle import COLOR, SIZE, apply_style, set_kind
+from .labstyle import COLOR, SIZE, Panel, apply_style, icon, set_kind
 
 __all__: list[str] = []
 
@@ -186,6 +189,7 @@ class Choice(QComboBox):
         self.textActivated.connect(self.picked)
 
     def set_items(self, items: Sequence[str]) -> None:
+        """Other items; the text that is shown stays."""
         items = [str(i) for i in items]
         if items == self.items():
             return
@@ -222,6 +226,62 @@ class Line(QLineEdit):
 
     def set_text(self, text: str) -> None:
         self.setText(text)
+
+
+class DateLine(Line):
+    """A day as ``dd.mm.yyyy``. A click opens a calendar to pick it from; it can also be typed."""
+
+    FORMAT = "dd.MM.yyyy"
+
+    def __init__(self):
+        super().__init__()
+        self.setPlaceholderText("dd.mm.yyyy")
+        self._calendar: QCalendarWidget | None = None
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled() and not self.hasSelectedText():
+            self.open_calendar()
+
+    def open_calendar(self) -> QCalendarWidget:
+        """Show the calendar below the field, or above it at the lower end of the screen, at the day that is entered."""
+        if self._calendar is None:
+            self._calendar = cal = QCalendarWidget(self)
+            cal.setWindowFlag(Qt.WindowType.Popup)
+            cal.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+            cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+            cal.setGridVisible(False)
+            for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):  # Qt shows them in red
+                cal.setWeekdayTextFormat(day, QTextCharFormat())
+            names = QTextCharFormat()
+            names.setForeground(QColor(COLOR["text_secondary"]))
+            names.setBackground(QColor(COLOR["panel"]))
+            cal.setHeaderTextFormat(names)
+            top = cal.findChild(QWidget, "qt_calendar_navigationbar")
+            if top is not None:  # Qt fills it with the colour of a selection, on which its text is hard to read
+                palette = top.palette()
+                palette.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["control"]))
+                top.setPalette(palette)
+            cal.setMinimumSize(cal.sizeHint().width() + 7 * SIZE["gap"], cal.sizeHint().height() + 2 * SIZE["gap"])
+            cal.clicked.connect(self._pick)
+            cal.activated.connect(self._pick)  # Enter
+        cal = self._calendar
+        day = QDate.fromString(self.text().strip(), self.FORMAT)
+        cal.setSelectedDate(day if day.isValid() else QDate.currentDate())
+        cal.showSelectedDate()
+        size, screen = cal.sizeHint().expandedTo(cal.minimumSize()), self.screen().availableGeometry()
+        place = self.mapToGlobal(QPoint(0, self.height()))
+        if place.y() + size.height() > screen.bottom():
+            place = self.mapToGlobal(QPoint(0, -size.height()))
+        place.setX(max(screen.left(), min(place.x(), screen.right() - size.width())))
+        cal.move(place)
+        cal.show()
+        cal.setFocus()
+        return cal
+
+    def _pick(self, day: QDate) -> None:
+        self.set_text(day.toString(self.FORMAT))
+        self._calendar.close()
 
 
 def button(text: str, command: Callable[[], object], kind: str = "") -> QPushButton:
@@ -318,6 +378,70 @@ class Dialogs:
         box.setEscapeButton(away)
         box.exec()
         return next((text for text, b in made.items() if b is box.clickedButton()), None)
+
+    def confirm(self, title: str, parts: Sequence[tuple[str, Sequence[str | tuple[str, str]]]], yes: str = "Save",
+                notes: Sequence[str] = ()) -> bool:
+        """Show what is about to be done and ask; True after ``yes``. Enter and Esc cancel.
+
+        ``notes``: what the person should know, at the top. ``parts``: panels with their titles. A row is a pair (what, value), shown in two columns, or one text.
+        """
+        top = QDialog(self.parent)
+        top.setWindowTitle(title)
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(SIZE["gap"])
+        if notes:
+            panel = Panel("Please note")
+            for note in notes:
+                mark, text = QLabel(), label(note, "", wrap=True)
+                mark.setPixmap(icon("warning", "warning").pixmap(SIZE["icon"]))
+                line = row(mark, text, stretch=False)
+                line.setAlignment(mark, Qt.AlignmentFlag.AlignTop)
+                line.setStretch(1, 1)
+                panel.body.addLayout(line)
+            column.addWidget(panel)
+        for heading, rows in parts:
+            panel, grid = Panel(heading), QGridLayout()
+            grid.setHorizontalSpacing(2 * SIZE["padding"])
+            grid.setVerticalSpacing(SIZE["gap"] // 2)
+            grid.setColumnStretch(1, 1)
+            for i, item in enumerate(rows):
+                what, value = ("", item) if isinstance(item, str) else item
+                text = label(value, "", wrap=True)
+                text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                if what:
+                    grid.addWidget(label(what), i, 0, Qt.AlignmentFlag.AlignTop)
+                    grid.addWidget(text, i, 1)
+                else:
+                    grid.addWidget(text, i, 0, 1, 2)
+            panel.body.addLayout(grid)
+            column.addWidget(panel)
+        column.addStretch(1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(page)
+        cancel, go = button("Cancel", top.reject, "quiet"), button(yes, top.accept, "primary")
+        line = QHBoxLayout()
+        line.addStretch(1)
+        line.addWidget(cancel)
+        line.addWidget(go)
+        layout = QVBoxLayout(top)
+        layout.setContentsMargins(*[SIZE["padding"]] * 4)
+        layout.setSpacing(SIZE["padding"])
+        layout.addWidget(area, 1)
+        layout.addLayout(line)
+        go.setAutoDefault(False)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        width = 680
+        page.ensurePolished()
+        tall = page.layout().totalHeightForWidth(width - 2 * SIZE["padding"])
+        room = top.screen().availableGeometry().height() * 9 // 10
+        top.resize(width, min(tall + cancel.sizeHint().height() + 4 * SIZE["padding"], room))  # longer lists scroll
+        return top.exec() == QDialog.DialogCode.Accepted
 
     def msgbox(self, title: str, message: str | Sequence[str], icon: str = "info") -> None:
         """MATLAB ``msgbox`` (icon ``'info'``/``'help'``, ``'warn'``, ``'error'``)."""

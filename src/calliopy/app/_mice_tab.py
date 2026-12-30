@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("calliopy.app")
 
 DATE_FORMAT = "%d.%m.%Y"
+DAY = "day"  # a field for a day, in the list of the fields of a new mouse
 MAX_WEIGHTS = 12
 """Mice that can be observed at once (one line for the weight of each)."""
 
@@ -92,6 +93,7 @@ class MiceTab(QWidget):
         self.user = ""  # user whose mice are in the list
         self.weights: dict[str, qt.Line] = {}  # field for the new weight of each selected mouse
         self.scores: dict[str, QLabel] = {}  # and its total score
+        self.codes: dict[str, str] = {}  # registration code of each entry of its list
         self._inputs: dict[str, list[QWidget]] = {"mouse": [], "human": []}
         gap = SIZE["gap"]
         left = Panel("Mice")
@@ -156,7 +158,7 @@ class MiceTab(QWidget):
         form.addWidget(qt.label("Measures"))
         self.measures = qt.label("", "", wrap=True)
         form.addWidget(self.measures)
-        self.obs_date = qt.Line()
+        self.obs_date = qt.DateLine()
         self.obs_date.setFixedWidth(120)
         form.addLayout(qt.row(qt.field("Day of the observation", self.obs_date)))
         self.record_button = qt.button("Record observation", self.on_record, "primary")
@@ -185,18 +187,22 @@ class MiceTab(QWidget):
 
         self.new_name = add(0, "Name", qt.Line())
         self.new: dict[str, qt.Line | qt.Choice] = {}
+        self.names: dict[str, str] = {}  # of these fields, as the form shows them
         for i, (key, text, values, free) in enumerate((
                 ("genotype", "Genotype", menus.get("genotype", ()), True),
                 ("gender", "Gender", ("F", "M"), False),
-                ("date_of_birth", "Date of birth (dd.mm.yyyy)", None, True),
+                ("date_of_birth", "Date of birth", DAY, True),
                 ("origin", "Origin", menus.get("origin", ()), True),
                 ("pyrat_id", "PyRAT ID", None, True),
                 ("licence", "Licence", menus.get("licence", ()), False),
                 ("weight", "Weight (g)", None, True),
-                ("start_of_experiment", "Start of experiment (dd.mm.yyyy)", None, True),
-                ("registration_code", "Registration code", None, True)), start=1):
-            box = qt.Line() if values is None else qt.Choice(values, free=free or not values)
-            self.new[key] = add(i, text, box, "mouse")
+                ("start_of_experiment", "Start of experiment", DAY, True),
+                ("registration_code", "Registration code", (), True)), start=1):
+            box = qt.DateLine() if values is DAY else qt.Line() if values is None else qt.Choice(values, free=free or not values)
+            self.new[key], self.names[key] = add(i, text, box, "mouse"), text
+        code = self.new["registration_code"]
+        code.setSizeAdjustPolicy(qt.Choice.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # long titles
+        code.picked.connect(lambda text: code.set_text(self._only_code(text)))
         self.comment = add(1, "Comment", qt.Line(), "human")
         self.create_button = qt.button("Create", self.on_create, "primary")
         form.addLayout(qt.row(self.create_button))
@@ -205,7 +211,7 @@ class MiceTab(QWidget):
 
     def _build_death(self, form: QVBoxLayout) -> None:
         self.death_mice = qt.label("", "", wrap=True)
-        self.death_date = qt.Line()
+        self.death_date = qt.DateLine()
         self.death_date.setFixedWidth(120)
         self.death_button = qt.button("Set date of death", self.on_death, "primary")
         form.addWidget(self.death_mice)
@@ -243,8 +249,11 @@ class MiceTab(QWidget):
         else:
             get_table = read_table
 
-        def done(mice):
+        def done(result):
+            mice, codes = result
             self.win.status.setText("")
+            self.codes = {f"{code}  {title}".strip(): code for code, title in codes.items()}
+            self.new["registration_code"].set_items(self.codes)
             self.mice, self.user = mice, user
             if new_user:
                 self.set_defaults()
@@ -260,8 +269,21 @@ class MiceTab(QWidget):
             self.fill_list()
             self.win._error("Mice", err)
 
-        self.win.run_job("Checking the score sheets", lambda: list_mice(get_table(), self.site.mouse_dir / user),
-                         done, failed)
+        self.win.run_job("Checking the score sheets",
+                         lambda: (list_mice(get_table(), self.site.mouse_dir / user), self._read_codes(user)), done, failed)
+
+    def _read_codes(self, user: str) -> dict[str, str]:
+        """Registration codes to choose from, with their titles. A code can be typed as well, so a failure is only logged."""
+        read = self.site.save_function("registration_codes")
+        try:
+            return dict(read(user)) if read else {}
+        except Exception as err:  # noqa: BLE001 - whatever the installation raises
+            log.warning("No list of registration codes: %s", err)
+            return {}
+
+    def _only_code(self, text: str) -> str:
+        """The code without the title that the list shows behind it."""
+        return self.codes.get(text.strip(), text.strip())
 
     def fill_list(self) -> None:
         self.list.fill([m.text for m in self.mice], [("problem", "error") if m.problem else ("", "") for m in self.mice])
@@ -424,8 +446,8 @@ class MiceTab(QWidget):
             self.win._guard(lambda: open_file(mice[0].sheet), "Open score sheet")
 
     # ------------------------------------------------------------------ what saves in the ExpLog
-    def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None]) -> None:
-        self.win.check_and_save(title, name, form, done, self.reload)
+    def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None], **question) -> None:
+        self.win.check_and_save(title, name, form, done, self.reload, **question)
 
     def _show_new_form(self) -> None:
         human = self.human_box.isChecked()
@@ -455,6 +477,7 @@ class MiceTab(QWidget):
         if self.human_box.isChecked():
             return {"user": user, "name": name, "comment": self.comment.text().strip()}
         form: dict[str, Any] = {k: box.text().strip() for k, box in self.new.items()}
+        form["registration_code"] = self._only_code(form["registration_code"])
         form["date_of_birth"] = parse_date(form["date_of_birth"], "Date of birth")
         form["start_of_experiment"] = parse_date(form["start_of_experiment"], "Start of experiment")
         weight = parse_weight(form["weight"], "Weight")
@@ -473,9 +496,17 @@ class MiceTab(QWidget):
             self.set_defaults()
             self.reload()
 
+        def shown(value):
+            if isinstance(value, datetime.date):
+                return value.strftime(DATE_FORMAT)
+            return "-" if value in (None, "") else str(value)
+
         human = self.human_box.isChecked()
+        fields = {"name": "Name", "comment": "Comment"} if human else {"name": "Name", **self.names}
         self.check_and_save("New human subject" if human else "New mouse",
-                            "create_human_subject" if human else "create_mouse", form, done)
+                            "create_human_subject" if human else "create_mouse", form, done,
+                            entered=[(text, shown(form[key])) for key, text in fields.items()],
+                            yes="Create subject" if human else "Create mouse")
 
     def on_death(self) -> None:
         """MATLAB ``EuthanizemouseButtonPushed``."""
