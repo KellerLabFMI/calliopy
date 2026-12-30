@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import warnings
 
 import numpy as np
@@ -10,12 +9,13 @@ import pytest
 
 from calliopy.behavior import preprocess_owl, save_preprocess_owl_results
 from calliopy.io import (
-    MODIFICATION_LOG_VARIABLE,
+    HISTORY_VARIABLE,
     MatFile,
     MatStruct,
     adata_file_path,
     load_adata,
     load_mat,
+    read_history,
     save_mat,
 )
 from calliopy.oii import save_analyze_oii_fourier_results
@@ -43,8 +43,7 @@ from calliopy.widefield import (
 )
 from calliopy.widefield import save_check_raw_passed as wf_save_check_raw_passed
 
-LOG = MODIFICATION_LOG_VARIABLE
-LOG_RE = re.compile(r"\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d - SVN revision nbr: calliopy-\S+ : ")
+LOG = HISTORY_VARIABLE
 
 
 def info(path):
@@ -77,7 +76,7 @@ def test_register_bin_saver_real_result(tmp_path):
     assert i["nbr_frames"] == ("double", (1, 1))
     assert i["template_sec"] == ("cell", (0, 0)) and i["act_map_sec"] == ("cell", (0, 0))
     assert i["mouse_id"] == ("char", (1, 2)) and i["userID"] == ("char", (1, 2))
-    assert i[LOG] == ("struct", (1, 1))
+    assert i[LOG][0] == "char"
     ad = load_adata(path)
     assert ad.type == "2p" and ad.exp_id == 321
     assert isinstance(ad.ROIs[0, 0], MatStruct) and len(ad.ROIs[0, 0]) == 0
@@ -131,8 +130,8 @@ def test_calc_act_saver(tmp_path):
     proj = d["projections"]
     assert info(path)["projections"] == ("struct", (1, 1))
     assert proj["median"][0, 0].dtype == np.uint16 and proj["std"][0, 0].dtype == np.float64
-    log = d[LOG][0, 0]
-    assert sorted(log.modified_variables[:, 0]) == ["ROIs", "np", "projections"]
+    log, = read_history(path)
+    assert log.step == "Calculate activity" and log.variables == ["ROIs", "np", "projections"]
     # projections exist now: MATLAB's add_variable skips them with a warning
     with pytest.warns(UserWarning, match='"projections" already exists'):
         assert save_calc_act_results(path, calc_act([x * 2 for x in data],
@@ -144,8 +143,8 @@ def test_calc_act_saver_skip_act_calc_writes_np_only(tmp_path):
     path, rois = _calc_act_file(tmp_path)
     res = calc_act(stacks(), [rois[0, 0], rois[0, 1]], recalc_rois=False)
     save_calc_act_results(path, res, rois_recalculated=False)
-    log = load_mat(path)[LOG][0, 0]
-    assert sorted(log.modified_variables[:, 0]) == ["np", "projections"]
+    log, = read_history(path)
+    assert log.variables == ["np", "projections"]
 
 
 # =======================================================================================
@@ -194,13 +193,13 @@ def test_downsample_saver_existing_file(tmp_path):
     save_mat(path, {"ROIs": [MatStruct(a=1.0)], "registration_log": old_log, "dx": 0.0})
     save_register_exp_downsample_results(path, _reg_result(), fta=3, template_frames=range(10, 30))
     d = load_mat(path)
-    assert d["registration_log"].shape == (1, 2) and d["registration_log"][0, 0] == "earlier entry"
-    entry = d["registration_log"][0, 1]
-    assert LOG_RE.match(entry)
-    assert entry.endswith(" : register_exp_downsample - fta: 3, template_frames: 11:30 EOL")
+    assert d["registration_log"].tolist() == [["earlier entry"]]  # stays, and nothing is added
+    earlier, entry = read_history(path)
+    assert earlier.step == "earlier entry" and entry.step == "Fix registration, average frames"
+    assert entry.settings == {"frames_averaged": 3, "template_frames": "11:30"}
     assert info(path)["nbr_frames"] == ("double", (1, 1))
     assert info(path)["template_sec"] == ("cell", (0, 0)) and info(path)["dx"] == ("cell", (1, 2))
-    assert d["ROIs"][0, 0].a == 1.0 and LOG not in d  # plain save: no modification log
+    assert d["ROIs"][0, 0].a == 1.0
     with pytest.raises(ValueError, match="nbr_frames"):
         save_register_exp_downsample_results(path, _reg_result(with_frames=False))
 
@@ -214,12 +213,12 @@ def test_avgplanes_saver_new_file(tmp_path, n_layers):
                                         fnames=["S1-T9_ch525.bin"], aux_files=["S1-T9.lvd"],
                                         mouse_id="M", user_id="U")
     i = info(path)
-    assert set(i) == {"fnames", "aux_files", "mouse_id", "userID", "registration_log",
+    assert set(i) == {"fnames", "aux_files", "mouse_id", "userID", LOG,
                       "nbr_frames", "ROIs", "bv", "np", "dx", "dy", "act_map", "template",
                       "template_sec"}
     assert i["ROIs"] == (("struct", (1, 1)) if n_layers == 1 else ("cell", (1, 2)))
-    entry = load_mat(path)["registration_log"][0, 0]
-    assert entry.endswith(" : register_exp_avgplanes - template_frames: 11:30 fta: 2 EOL")
+    (entry,) = read_history(path)
+    assert entry.step == "Fix registration, average layers" and entry.settings["frames_averaged"] == 2
 
 
 def test_fixoutliers_saver(tmp_path):
@@ -231,8 +230,8 @@ def test_fixoutliers_saver(tmp_path):
                     template=np.ones((4, 4)))
     assert save_register_exp_fixoutliers_results(path, res) is True
     i = info(path)
-    assert i["dx"] == ("double", (6, 1)) and i["registration_log"] == ("cell", (1, 1))
-    assert load_mat(path)["registration_log"][0, 0].endswith(" : register_exp_fixoutliers - EOL")
+    assert i["dx"] == ("double", (6, 1))
+    assert [e.step for e in read_history(path)] == ["Fix registration, outliers"]
 
 
 def test_correct_dxdy_saver_merges_layers(tmp_path):
@@ -246,9 +245,9 @@ def test_correct_dxdy_saver_merges_layers(tmp_path):
     save_correct_dxdy_results(path, res, z_plane=0, z_to_correct=[1, 2])
     d = load_mat(path)
     assert [d["act_map"][0, k][0, 0] for k in range(3)] == [1.0, 9.0, 8.0]
-    assert d["registration_log"][0, 0].endswith(" : correct_dxdy - z_plane, 1, 2  3, : EOL")
+    assert read_history(path)[0].settings == {"from_layer": 1, "layers": [2, 3]}
     save_correct_dxdy_results(path, MatStruct(dx=[np.ones((5, 1))] * 3, dy=[np.ones((5, 1))] * 3))
-    assert load_mat(path)["registration_log"][0, 1].endswith(" : correct_dxdy - man_corr, : EOL")
+    assert len(read_history(path)) == 2
 
 
 # =======================================================================================
@@ -333,7 +332,7 @@ def test_propagate_calc_and_check_savers(tmp_path):
     save_mat(path, {"first_frame": np.ones((4, 5), np.uint16), "keep": 3.0})
     params = MatStruct(status="SUCCESS", similarity=0.4, registration_type="Copied from 20")
     save_propagate_tform_results(path, PropagateTformResult(np.eye(3), params, None))
-    assert set(info(path)) == {"first_frame", "keep", "tform", "registration_parameters"}
+    assert set(info(path)) == {"first_frame", "keep", "tform", "registration_parameters", LOG}
     rois = np.empty((1, 1), dtype=object)
     rois[0, 0] = MatStruct(indices=np.array([[1.0]]), name="a")
     save_propagate_tform_results(path, PropagateTformResult(np.eye(3), params, rois))

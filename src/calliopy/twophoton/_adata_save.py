@@ -11,10 +11,11 @@ classes and cell/struct layout:
 
 - functions that use MATLAB's ``Adata`` class (``register_bin``, ``calc_act``,
   ``tpi_adata_check``, SpineQuest) go through :class:`calliopy.io.WritableAdata`, which
-  also appends to its modification log;
+  also adds an entry to the history of the file;
 - functions that load the whole file and ``save`` it again (the registration fixes) or
   use ``save(..., '-append')`` change only their variables with
-  :func:`calliopy.io.update_mat`.
+  :func:`calliopy.io.write_adata`, which does the same. MATLAB's ``registration_log`` is not
+  written any more; entries that a file has stay.
 
 Finding the adata file of an ExpID, the ExpLog metadata and the database updates
 (``update_raw_data_status``) are not ported: the path and the metadata are arguments.
@@ -22,7 +23,6 @@ Finding the adata file of an ExpID, the ExpLog metadata and the database updates
 
 from __future__ import annotations
 
-import datetime
 import logging
 import re
 import warnings
@@ -33,16 +33,13 @@ from typing import Any
 
 import numpy as np
 
-from ..io import MatStruct, WritableAdata, delete_mat_variables, save_mat, update_mat
+from ..io import MatStruct, WritableAdata, write_adata
 from ..io._adata_write import (
-    _calliopy_version,
     _cell_row,
     _cells,
-    _datestr,
     _empty_struct,
     _existing_v73,
     _float_row,
-    _num2str_int,
     _read_variables,
     _set_check_raw_passed,
     _struct_array,
@@ -141,7 +138,7 @@ def save_register_bin_results(
         ad.add_variable(mean_data=result["mean_data"])
         if "mean_data_sec" in result:
             ad.add_variable(mean_data_sec=result["mean_data_sec"])
-        ad.save_changes()
+        ad.save_changes(caller="Register two-photon data")
         return ad.path
     missing = [n for n, v in (("aux_files", aux_files), ("fnames", fnames),
                               ("mouse_id", mouse_id), ("user_id", user_id)) if v is None]
@@ -163,7 +160,7 @@ def save_register_bin_results(
         "template_sec": _layers_cell(result["template_sec"]),
         "act_map_sec": _layers_cell(result["act_map_sec"]),
     })
-    ad.save_changes()
+    ad.save_changes(caller="Register two-photon data")
     return ad.path
 
 
@@ -247,7 +244,7 @@ def save_calc_act_results(
     if not ad.modified:
         warnings.warn("No variables have been modified. Nothing to save.", stacklevel=2)
         return False
-    return ad.save_changes(raw_data_status=raw_data_status)
+    return ad.save_changes(raw_data_status=raw_data_status, caller="Calculate activity")
 
 
 # =======================================================================================
@@ -288,7 +285,8 @@ def save_tpi_adata_check_results(
         warnings.warn("No variables have been modified. Nothing to save.", stacklevel=2)
         return False
     ad.add_variable(check_raw=MatStruct(result["check_raw"]))
-    return ad.save_changes(raw_data_status=raw_data_status)
+    return ad.save_changes(raw_data_status=raw_data_status, caller="Check adata",
+                           settings={"passed": bool(result["check_raw"].get("passed"))})
 
 
 def save_check_raw_passed(adata_path: str | PathLike) -> bool:
@@ -319,38 +317,13 @@ def save_check_raw_passed(adata_path: str | PathLike) -> bool:
 # =======================================================================================
 
 
-def _registration_log_entry(tail: str, now: datetime.datetime | None = None) -> str:
-    """``[datestr(now) ' - SVN revision nbr: ' rev ' : ' tail]`` of the registration fixes.
-
-    MATLAB writes the SVN revision of its own file; calliopy writes
-    ``calliopy-<version>`` there.
-    """
-    return f"{_datestr(now)} - SVN revision nbr: calliopy-{_calliopy_version()} : {tail}"
-
-
-def _append_log(existing: Any, entry: str) -> np.ndarray:
-    """MATLAB ``registration_log{end+1} = entry`` (``registration_log{1}`` when absent)."""
-    if existing is None:
-        return _cell_row([entry])
-    if isinstance(existing, np.ndarray) and existing.dtype == object and existing.ndim == 2:
-        items = list(existing.ravel(order="F"))
-        if existing.shape[1] == 1 and existing.shape[0] > 1:
-            out = np.empty((len(items) + 1, 1), dtype=object)
-            for i, v in enumerate([*items, entry]):
-                out[i, 0] = v
-            return out
-        if existing.shape[0] <= 1:
-            return _cell_row([*items, entry])
-    if isinstance(existing, np.ndarray) and existing.size == 0:
-        return _cell_row([entry])
-    raise ValueError("registration_log in this file is not a cell vector; MATLAB fails as well")
-
-
 def _save_registration_fix(
     adata_path: str | PathLike,
     variables: dict[str, Any],
-    log_tail: str,
+    step: str,
+    settings: Mapping[str, Any] | None = None,
     *,
+    remove: Sequence[str] = (),
     new_file: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write the variables of a registration fix into an existing or new adata file.
@@ -359,16 +332,13 @@ def _save_registration_fix(
     replacing only those variables gives the same variables.
     """
     path = Path(adata_path)
-    entry = _registration_log_entry(log_tail)
     if path.is_file():
-        old = _read_variables(path, ["registration_log"])
-        out = {"registration_log": _append_log(old.get("registration_log"), entry), **variables}
-        update_mat(path, out)
+        write_adata(path, variables, step, settings=settings, remove=remove)
         logger.info("----Done fixing your registration...----")
         return path
     if new_file is None:
         raise FileNotFoundError(f"adata file not found: {path}")
-    out = {**new_file, "registration_log": _cell_row([entry])}
+    out = dict(new_file)
     n_layers = int(new_file.get("_n_layers", 1))
     out.pop("_n_layers", None)
     out["nbr_frames"] = variables.pop("nbr_frames")
@@ -379,7 +349,7 @@ def _save_registration_fix(
             out[name] = _cell_row([_empty_struct() for _ in range(n_layers)])
     out.update(variables)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_mat(path, out)
+    write_adata(path, out, step, settings=settings)
     logger.info("---- NO AData file was found. Generated new one. ----")
     return path
 
@@ -426,14 +396,12 @@ def save_register_exp_downsample_results(
 ) -> Path:
     """Save a downsampled re-registration (``21_Analysis/register_exp_downsample.m``).
 
-    Existing file: ``registration_log`` gets the entry ``'<date> - SVN revision nbr:
-    calliopy-<version> : register_exp_downsample - fta: <fta>, template_frames: <a>:<b>
-    EOL'`` (frames 1-based, as MATLAB writes them) and ``nbr_frames``, ``dx``, ``dy``,
-    ``act_map``, ``template``, ``template_sec`` are replaced; all other variables stay.
+    Existing file: ``nbr_frames``, ``dx``, ``dy``, ``act_map``, ``template``, ``template_sec`` are
+    replaced and the ``history`` gets an entry; all other variables stay.
 
     No file at ``adata_path``: a new one is written (MATLAB names it with
     :func:`calliopy.io.adata_file_path_from_fnames`) with ``fnames``, ``aux_files``,
-    ``mouse_id``, ``userID``, ``registration_log``, ``nbr_frames``, empty ``ROIs``,
+    ``mouse_id``, ``userID``, ``history``, ``nbr_frames``, empty ``ROIs``,
     ``bv``, ``np`` (a ``struct`` for one layer, otherwise a cell of structs) and the
     registration variables.
 
@@ -450,11 +418,10 @@ def save_register_exp_downsample_results(
         ExpLog metadata, needed only when the file does not exist.
     """
     variables = _registration_variables(result)
-    tail = (f"register_exp_downsample - fta: {_num2str_int(fta)}, template_frames: "
-            f"{_template_range(template_frames)} EOL")
     n_layers = len(result["dx"]) if isinstance(result["dx"], (list, tuple)) else 1
     return _save_registration_fix(
-        adata_path, variables, tail,
+        adata_path, variables, "Fix registration, average frames",
+        {"frames_averaged": int(fta), "template_frames": _template_range(template_frames)},
         new_file=_new_file_vars(fnames, aux_files, mouse_id, user_id, n_layers),
     )
 
@@ -472,16 +439,14 @@ def save_register_exp_avgplanes_results(
 ) -> Path:
     """Save a layer-average re-registration (``21_Analysis/register_exp_avgplanes.m``).
 
-    As :func:`save_register_exp_downsample_results`; the log entry is
-    ``'... : register_exp_avgplanes - template_frames: <a>:<b> fta: <fta> EOL'``. MATLAB's
+    As :func:`save_register_exp_downsample_results`. MATLAB's
     ``manual_check`` runs do not save: do not call this function for them.
     """
     variables = _registration_variables(result)
-    tail = (f"register_exp_avgplanes - template_frames: {_template_range(template_frames)} "
-            f"fta: {_num2str_int(fta)} EOL")
     n_layers = len(result["dx"]) if isinstance(result["dx"], (list, tuple)) else 1
     return _save_registration_fix(
-        adata_path, variables, tail,
+        adata_path, variables, "Fix registration, average layers",
+        {"frames_averaged": int(fta), "template_frames": _template_range(template_frames)},
         new_file=_new_file_vars(fnames, aux_files, mouse_id, user_id, n_layers),
     )
 
@@ -493,7 +458,7 @@ def save_register_exp_fixoutliers_results(
 
     When :func:`calliopy.twophoton.register_exp_fixoutliers` corrected something, the
     fields it returns are replaced (one layer: arrays; several: ``1 x nLayers`` cells) and
-    ``registration_log`` gets ``'... : register_exp_fixoutliers - EOL'``. An empty result
+    the ``history`` gets an entry. An empty result
     (nothing corrected) writes nothing, as MATLAB.
 
     Returns
@@ -505,7 +470,7 @@ def save_register_exp_fixoutliers_results(
         logger.info("----Done - no fixing necessary...----")
         return False
     variables = {k: _layers_cell(v) for k, v in result.items()}
-    _save_registration_fix(_existing_v73(adata_path), variables, "register_exp_fixoutliers - EOL")
+    _save_registration_fix(_existing_v73(adata_path), variables, "Fix registration, outliers")
     return True
 
 
@@ -526,7 +491,7 @@ def _merge_layers(file_value: Any, new: Any) -> Any:
 
 
 REGISTRATION_VARIABLES = ("nbr_frames", "dx", "dy", "act_map", "template", "act_map_sec", "template_sec")
-"""What a fix of a two-photon registration can change, besides ``registration_log``."""
+"""What a fix of a two-photon registration can change, besides the ``history``."""
 
 
 def read_registration(adata_path: str | PathLike) -> dict[str, Any]:
@@ -535,13 +500,10 @@ def read_registration(adata_path: str | PathLike) -> dict[str, Any]:
 
 
 def restore_registration(adata_path: str | PathLike, before: Mapping[str, Any]) -> Path:
-    """Put back what :func:`read_registration` read before a fix; ``registration_log`` gets an entry. New in Python."""
+    """Put back what :func:`read_registration` read before a fix. New entries of the history stay. New in Python."""
     path = _existing_v73(adata_path)
     added = [n for n in _read_variables(path, list(REGISTRATION_VARIABLES)) if n not in before]
-    _save_registration_fix(path, dict(before), "undo of the last fix EOL")
-    if added:
-        delete_mat_variables(path, added)
-    return path
+    return _save_registration_fix(path, dict(before), "Undo the last registration fix", remove=added)
 
 
 def save_correct_dxdy_results(
@@ -550,16 +512,15 @@ def save_correct_dxdy_results(
     *,
     z_plane: int | None = None,
     z_to_correct: Sequence[int] = (),
-    note: str | None = None,
+    step: str = "Fix registration, shifts of another layer",
+    settings: Mapping[str, Any] | None = None,
 ) -> Path:
     """Save corrected registration shifts (``21_Analysis/correct_dxdy.m``).
 
     ``dx``, ``dy`` and, when recomputed, ``act_map``, ``template``, ``act_map_sec``,
     ``template_sec`` from :func:`calliopy.twophoton.correct_dxdy` replace the file's
     variables; layers the result leaves ``None`` (``z_plane`` mode) keep the file's value.
-    ``registration_log`` gets the MATLAB entry:
-    ``'... : correct_dxdy - z_plane, <z>, <layers>, : EOL'`` (1-based layer numbers, MATLAB
-    ``num2str``) or ``'... : correct_dxdy - man_corr, : EOL'``.
+    The ``history`` gets an entry.
 
     Parameters
     ----------
@@ -570,28 +531,17 @@ def save_correct_dxdy_results(
     z_plane, z_to_correct
         The **0-based** arguments given to ``correct_dxdy`` in ``z_plane`` mode; ``None``
         for ``man_corr`` mode.
-    note
-        Text for ``registration_log`` instead of MATLAB's, for corrections that MATLAB does not have.
-
-    Notes
-    -----
-    Differences from MATLAB: in ``man_corr`` mode with numeric (one-layer) shifts MATLAB
-    writes the shift values into the log through ``num2str`` of a column vector, which
-    comes out as a column-major character dump; the log holds ``'man_corr, '`` only.
+    step, settings
+        For the history, when the shifts come from another correction. Default: the layers, counted from 1.
     """
     path = _existing_v73(adata_path)
-    if note is not None:
-        tail = f"{note} EOL"
-    elif z_plane is None:
-        tail = "correct_dxdy - man_corr, : EOL"
-    else:
-        layers = [int(z) + 1 for z in z_to_correct]
-        tail = f"correct_dxdy - z_plane, {int(z_plane) + 1}, {_num2str_int(layers)}, : EOL"
+    if settings is None and z_plane is not None:
+        settings = {"from_layer": int(z_plane) + 1, "layers": [int(z) + 1 for z in z_to_correct]}
     names = [n for n in ("act_map", "template", "template_sec", "act_map_sec", "dx", "dy")
              if n in result]
     old = _read_variables(path, names)
     variables = {n: _merge_layers(old.get(n), result[n]) for n in names}
-    return _save_registration_fix(path, variables, tail)
+    return _save_registration_fix(path, variables, step, settings)
 
 
 # =======================================================================================
@@ -641,7 +591,7 @@ def save_detected_spines(
     _set_or_add(ad, "spines", _cell_row([_struct_array(s) for s in spines]))
     _set_or_add(ad, "dendrite", _cell_row(
         [np.asarray(d, dtype=np.float64).reshape(-1, 1) for d in dendrite]))
-    return ad.save_changes(raw_data_status=raw_data_status)
+    return ad.save_changes(raw_data_status=raw_data_status, caller="Detect spines")
 
 
 _OLD_NAME = re.compile(r"mean_data-S1-T(\d+)\.mat")
@@ -699,7 +649,7 @@ def save_spiny_regions(
         return ad.path
     value = _cell_row([np.asarray(r, dtype=np.float64) for r in spiny_regions])
     _set_or_add(ad, "spiny_regions", value)
-    ad.save_changes(raw_data_status=raw_data_status)
+    ad.save_changes(raw_data_status=raw_data_status, caller="Select spiny regions")
     path = ad.path
     if rename_old_name and "mean_data" in path.name:
         m = _OLD_NAME.fullmatch(path.name)
@@ -753,4 +703,4 @@ def save_spine_tracking(
         regions.append(_struct_array(items))
     ad = WritableAdata(_existing_v73(adata_path))
     _set_or_add(ad, "spine_tracking", _cell_row(regions))
-    return ad.save_changes(raw_data_status=raw_data_status)
+    return ad.save_changes(raw_data_status=raw_data_status, caller="Track spines")

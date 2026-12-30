@@ -15,7 +15,7 @@ from calliopy.app import (
     register_exp,
 )
 from calliopy.app._twophoton import find_shift_outliers_exp, has_roi_activity
-from calliopy.io import load_bin, load_mat, update_mat
+from calliopy.io import history_line, load_bin, load_mat, read_history, update_mat
 from calliopy.twophoton import (
     correct_dxdy,
     register_exp_avgplanes,
@@ -60,7 +60,7 @@ def same(path, expected, names=FIELDS):
 
 
 def log_of(path):
-    return [str(v) for v in _cells(load_mat(path)["registration_log"])]
+    return [history_line(e) for e in read_history(path)]
 
 
 def test_average_z_planes(registered):
@@ -68,7 +68,7 @@ def test_average_z_planes(registered):
     result, = fix_registration(registered, 10, "2p - Average z-planes")
     assert result.steps == ("2p - Average z-planes",) and result.error is None
     same(result.adata_path, register_exp_avgplanes(data, nbr_frames=nbr))
-    assert "register_exp_avgplanes - template_frames: 11:30 fta: 1 EOL" in log_of(result.adata_path)[-1]
+    assert "average layers (method: 2p - Average z-planes, frames_averaged: 1, template_frames: 11:30)" in log_of(result.adata_path)[-1]
     assert has_roi_activity(result.adata_path)  # the ROIs stay, as in MATLAB
 
 
@@ -105,7 +105,7 @@ def test_replace_layers(registered):
     for name in FIELDS:
         np.testing.assert_array_equal(_cells(after[name])[1], expected[name][1])
         np.testing.assert_array_equal(_cells(after[name])[0], _cells(before[name])[0])
-    assert "correct_dxdy - z_plane, 1, 2, : EOL" in log_of(path)[-1]
+    assert "shifts of another layer (method: 2p - Replace layers, from_layer: 1, layers: [2])" in log_of(path)[-1]
     for wrong in ({"z_plane": 0, "z_to_correct": [0]}, {"z_plane": 2, "z_to_correct": [0]}, {"z_plane": 0, "z_to_correct": []}):
         with pytest.raises(ValueError, match="from 1 to 2"):
             fix_registration(registered, 10, "2p - Replace layers", **wrong)

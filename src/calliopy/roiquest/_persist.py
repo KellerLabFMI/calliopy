@@ -6,7 +6,7 @@ Port of the file-writing parts of calliope ``08_RoiQuest/+clbk/saveToAdata.m``,
 :mod:`calliopy.rois` cores (:func:`~calliopy.rois.save_rois_acute`,
 :func:`~calliopy.rois.save_rois_chronic`, :func:`~calliopy.rois.wf_save_rois`); this module
 reads the other files of a series, makes the backup copies and writes with
-:func:`calliopy.io.update_mat`.
+:func:`calliopy.io.write_adata`.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from calliopy.io import MatStruct, load_adata, load_mat
+from calliopy.io import MatStruct, load_adata, load_mat, write_adata
 from calliopy.protect import check_write
 from calliopy.rois import (
     ChronicRoiSave,
@@ -45,17 +45,6 @@ BACKUP_INFIX = ".roiquest_backup_"
 """Backup copies are named ``<adata file name>.roiquest_backup_<YYYYmmdd-HHMMSS>`` and sit
 next to the adata file. The name does not end in ``.mat``, so lab code that lists adata files
 does not pick them up; MATLAB reads them with ``load(file, '-mat')``."""
-
-
-def _update_mat(path: Path, variables: Mapping[str, Any]) -> None:
-    """Write variables into an existing v7.3 adata file (lazy import of
-    :func:`calliopy.io.update_mat`)."""
-    try:
-        from calliopy.io import update_mat
-    except ImportError as err:  # pragma: no cover - depends on the calliopy version
-        raise ImportError("calliopy.io.update_mat is not available in this version of "
-                          "calliopy; RoiQuest needs it to write ROIs into adata files") from err
-    update_mat(path, variables)
 
 
 def backup(s: RoiQuestSession, path: Path) -> Path | None:
@@ -83,12 +72,12 @@ def backup(s: RoiQuestSession, path: Path) -> Path | None:
 
 
 def write(s: RoiQuestSession, path: Path, variables: Mapping[str, Any],
-          written: dict | None = None) -> None:
+          written: dict | None = None, step: str = "Save ROIs") -> None:
     """Back up ``path`` (first time only) and write ``variables`` into it."""
     path = Path(path)
     check_write(path)  # before the backup: it would be left behind
     backup(s, path)
-    _update_mat(path, variables)
+    write_adata(path, variables, step)
     if written is not None:
         written[path] = tuple(written.get(path, ())) + tuple(variables)
 
@@ -320,7 +309,7 @@ def delete_tracked(s: RoiQuestSession, selected_idx: list[int], add_new_rois) ->
         flat[z] = arr
         for k, c in enumerate(flat):
             new[np.unravel_index(k, shape, order="F")] = c
-        write(s, p, {"ROIs": new}, written)
+        write(s, p, {"ROIs": new}, written, "Delete ROIs")
         log.info("\t- Updated ROIs in %s.", p)
     log.info("Done deleting ROIs! Now will reload ROIs from current AData file.")
     from ._load import load_rois

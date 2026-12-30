@@ -9,7 +9,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any
 
-from ..io import MatStruct, save_mat, update_mat
+from ..io import MatStruct, write_adata
 
 __all__ = ["save_analyze_oii_fourier_results"]
 
@@ -45,9 +45,6 @@ def save_analyze_oii_fourier_results(adata_path: str | PathLike, result: Any) ->
     res = result.result if hasattr(result, "result") and not isinstance(result, Mapping) else result
     path = Path(adata_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        update_mat(path, {"result": MatStruct(res)})
-    else:
-        save_mat(path, {"result": MatStruct(res)})
+    write_adata(path, {"result": MatStruct(res)}, "Calculate intrinsic imaging maps")
     logger.info(" * Saved maps!")
     return path

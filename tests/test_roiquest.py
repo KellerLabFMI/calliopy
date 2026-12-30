@@ -243,16 +243,16 @@ def test_save_refuses_activity_overwrite(tmp_path):
 
 
 def test_save_with_fake_writer(two_p, monkeypatch):
-    """Save dispatch without calliopy.io.update_mat: a writer built on load_mat/save_mat."""
+    """Save dispatch without calliopy.io.write_adata: a writer built on load_mat/save_mat."""
     calls = []
 
-    def fake(path, variables):
+    def fake(path, variables, step):
         calls.append((path, tuple(variables)))
         d = load_mat(path)
         d.update(variables)
         save_mat(path, d)
 
-    monkeypatch.setattr("calliopy.roiquest._persist._update_mat", fake)
+    monkeypatch.setattr("calliopy.roiquest._persist.write_adata", fake)
     s = RoiQuestSession.from_adata(two_p)
     s.rois[0][0].type = 4.0
     s.save()

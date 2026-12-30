@@ -42,6 +42,14 @@ from ._eeg import (
     load_heeg,
     load_heyetracking,
 )
+from ._history import (
+    HISTORY_VARIABLE,
+    history_line,
+    read_history,
+    recording,
+    set_person,
+    write_adata,
+)
 from ._imaging import (
     AuxVidData,
     BinData,
@@ -77,6 +85,7 @@ from ._update import delete_mat_variables, update_mat
 __all__ = [
     "EEG_CHANNEL_ORDER",
     "EEG_SYNC_CHANNEL",
+    "HISTORY_VARIABLE",
     "MODIFICATION_LOG_VARIABLE",
     "Adata",
     "AuxVidData",
@@ -99,6 +108,7 @@ __all__ = [
     "adata_file_path",
     "adata_file_path_from_fnames",
     "delete_mat_variables",
+    "history_line",
     "load_ach_chans",
     "load_adata",
     "load_aux_vid_data",
@@ -120,10 +130,14 @@ __all__ = [
     "metafile_info",
     "parse_ach",
     "parse_vrd",
+    "read_history",
     "read_ini",
     "read_sidecar_csv",
     "read_tif",
+    "recording",
     "save_adata",
     "save_mat",
+    "set_person",
     "update_mat",
+    "write_adata",
 ]

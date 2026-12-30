@@ -16,6 +16,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .. import __version__
+from ..io import recording
 from ..projmeta._struct import as_cell_list
 from ..protect import check_write, save_records
 from ._site import Site
@@ -47,6 +48,11 @@ def _ids(exp_ids) -> list[int]:
     if isinstance(exp_ids, Iterable):
         return [int(e) for e in exp_ids]
     return [int(exp_ids)]
+
+
+def _stacks(missing: str) -> dict[str, str]:
+    """For the history of the adata file: that it does not hold the whole experiment."""
+    return {"stacks": "only those present"} if missing == "skip" else {}
 
 
 def _changed_at(path: Path) -> int | None:
@@ -97,7 +103,7 @@ def register_exp(
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
             ftypes = site.file_types(exp_id)
-            with Usage() as used:
+            with Usage() as used, recording(channel=reg_on_ch, **_stacks(missing)):
                 if "525.bin" in ftypes or "610.bin" in ftypes:
                     path = register_bin_exp(site, exp_id, reg_on_ch=reg_on_ch, missing=missing)
                     steps.append("register_bin")
@@ -161,7 +167,8 @@ def fix_registration(site: Site, exp_ids, method: str, *, stop_on_error: bool = 
         try:
             before = _changed_at(site.adata_path(exp_id))
             check_write(site.adata_path(exp_id))  # before the long calculation
-            path = todo[method](exp_id)
+            with recording(method=method):
+                path = todo[method](exp_id)
             changed = _changed_at(path) != before
         except Exception as err:
             if stop_on_error:
@@ -214,10 +221,12 @@ def calc_act(
             check_write(site.adata_path(exp_id))  # before the long calculation
             info = site.exp_info(exp_id)
             if any(k in info for k in _WID_FIELDS):
-                path = calc_widefield_act_exp(site, exp_id, missing=missing)
+                with recording(**_stacks(missing)):
+                    path = calc_widefield_act_exp(site, exp_id, missing=missing)
                 steps.append("calc_widefield_act")
             else:
-                path = calc_act_exp(site, exp_id, calc_on_ch=calc_on_ch, missing=missing, override=override)
+                with recording(channel=calc_on_ch, recalculate=override, **_stacks(missing)):
+                    path = calc_act_exp(site, exp_id, calc_on_ch=calc_on_ch, missing=missing, override=override)
                 steps.append("calc_act")
         except Exception as err:
             if stop_on_error:
