@@ -30,7 +30,7 @@ def _half(m: int, name: str, option: str) -> np.ndarray:
         return np.empty((0, 3))
     xq = np.linspace(0.0, 1.0, m) if m > 1 else np.array([1.0])
     xp = np.linspace(0.0, 1.0, half.shape[0])
-    return np.column_stack([np.interp(xq, xp, half[:, j] / 256.0) for j in range(3)])
+    return np.column_stack([np.interp(xq, xp, half[:, j] / 255.0) for j in range(3)])
 
 
 def _current_clim():
@@ -76,7 +76,7 @@ def cmap_centered(name: str = "RdBu", m: int | None = None, center: float | None
     Returns
     -------
     numpy.ndarray, shape (m, 3)
-        RGB rows in [0, 1); wrap with ``matplotlib.colors.ListedColormap``.
+        RGB rows in [0, 1]; wrap with ``matplotlib.colors.ListedColormap``.
 
     Differences from MATLAB
     -----------------------
@@ -85,8 +85,10 @@ def cmap_centered(name: str = "RdBu", m: int | None = None, center: float | None
     - Default ``m`` is 256 rather than the row count of the current figure's colormap.
     - An unknown ``name`` raises ``ValueError`` (MATLAB fails on an undefined variable).
 
-    Kept from MATLAB (suspected quirks): the table is divided by 256, so white is
-    (255/256, 255/256, 255/256); the centre row appears in both halves.
+    - White is (1, 1, 1): MATLAB divided the table by 256 instead of 255 (an error,
+      corrected).
+
+    Kept from MATLAB: the centre row appears in both halves.
     """
     if name not in _TABLES:
         raise ValueError(f"unknown colormap {name!r}; one of {sorted(_TABLES)}")

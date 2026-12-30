@@ -77,13 +77,16 @@ def test_cortex_grid_small_hand_checked():
     assert all((1 - m, a) in pairs for m, a in pairs)
 
 
-def test_cortex_grid_kept_shift_bug_gives_empty_ap_index():
-    # lambda at y = 40, ticks 28, 39, 50, ...: shift = 1 moves them to 27, 38, ... (away from
-    # lambda), no tick equals lambda and AP_index becomes MATLAB's 1x0 empty
+def test_cortex_grid_tick_on_lambda():
+    # lambda at y = 40, ticks 28, 39, 50, ...: shifted by 1 so that the second is on lambda
     rois = tp.cortex_grid((200, 200), (40, 100), (100, 100), w_hem=0.9, l_back=0.2,
                           l_front=0.6, n_w=10, tan_ant=1.35, tan_post=0.5, l_corner=0.18,
                           d_border=3)
-    assert rois and all(np.asarray(r["AP_index"]).shape == (1, 0) for r in rois)
+    ap = [float(r["AP_index"]) for r in rois]
+    assert 0 in ap and max(ap) > 3
+    k = ap.index(0)
+    _, cc = tp._ind2sub((200, 200), _flat(rois[k]["indices"]))
+    assert cc.min() == 40
     assert all(np.asarray(r["ML_index"]).ndim == 0 for r in rois)
 
 
@@ -350,12 +353,12 @@ def test_grid_plus_eeg_order():
     assert rois[2]["name"] == "right hemisphere" and rois[122]["name"] == ""
 
 
-def test_only_eeg_type_bug_kept():
+def test_only_eeg_electrode_rois():
     flat, onto = _const_allen()
     s = tb.generate_template_only_eeg_electrode_positions_lambda_bregma(flat, onto)
     rois = _rois(s)
     assert len(rois) == 32
-    assert rois[2]["type"] == 0.0 and np.asarray(rois[3]["type"]).shape == (0, 0)
+    assert all(r["type"] == 0.0 for r in rois[2:])
     assert all(np.asarray(r["AP_index"]).size == 0 for r in rois)
 
 
@@ -489,9 +492,10 @@ def _same(a, b):
     return np.array_equal(_flat(a), _flat(b))
 
 
-def _assert_template_equal(gen, st):
+def _assert_template_equal(gen, st, corrected=()):
+    """``corrected``: fields that MATLAB writes wrongly (docs/matlab_errors.md)."""
     for k in ("name", "description", "comments", "code_to_generate"):
-        assert gen[k] == st[k], k
+        assert gen[k] == st[k] or k in corrected, k
     assert set(gen["parameters"]) == set(st["parameters"])
     for k in st["parameters"]:
         assert _same(gen["parameters"][k], st["parameters"][k]), k
@@ -500,7 +504,7 @@ def _assert_template_equal(gen, st):
     for i, (a, b) in enumerate(zip(g, s), start=1):
         assert list(a.keys()) == list(b.keys()), i
         for f in b:
-            assert _same(a[f], b[f]), (i, f)
+            assert _same(a[f], b[f]) or f in corrected, (i, f)
 
 
 _ALLEN_GENERATORS = {
@@ -521,7 +525,8 @@ _ALLEN_GENERATORS = {
 def test_reference_allen_generators(tdir, allen, name):
     st = _stored(tdir, name)
     gen = _ALLEN_GENERATORS[name](*allen, rng=np.random.default_rng(0))
-    _assert_template_equal(gen, st)
+    corrected = {"EEG_el": ("type",), "Grid_whole_cortex_plus": ("description", "code_to_generate")}
+    _assert_template_equal(gen, st, next((v for k, v in corrected.items() if name.startswith(k)), ()))
     assert np.array_equal(gen["img_ROIs"].any(axis=2), np.asarray(st["img_ROIs"]).any(axis=2))
 
 
@@ -535,7 +540,7 @@ def test_reference_cranial_window(tdir):
 def test_reference_14rois_cortex(tdir):
     st = _stored(tdir, "14_cortical_regions_of_interest_based_on_lambda-bregma.mat")
     gen = tb.generate_template_14rois_cortex_lambda_bregma()
-    _assert_template_equal(gen, st)
+    _assert_template_equal(gen, st, ("code_to_generate", "Allen_desc"))
     np.testing.assert_array_equal(gen["img_ROIs"], st["img_ROIs"])
 
 

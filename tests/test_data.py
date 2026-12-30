@@ -97,7 +97,7 @@ def _experiment(tmp_path, n_frames=8):
     dx[0, 0] = np.zeros((1, 2 * n_frames))
     save_mat(adir / "userA" / "M1" / "Adata-S1-T501.mat",
              {"template": template, "nbr_frames": np.array([[n_frames, n_frames]], dtype=float),
-              "dx": dx, "dy": dx, "act_map": np.ones((6, 5))})
+              "dx": dx, "dy": dx, "act_map": np.ones((6, 5)), "ROIs": dx})
     return raw, adir, frames
 
 
@@ -136,6 +136,7 @@ def test_load_exp_registration_and_errors(tmp_path, exp_log):
     raw, adir, _ = _experiment(tmp_path)
     ws = load_exp(501, [".bin"], exp_log, raw_data_dir=raw, adata_dir=adir)
     assert ws.data[0].shape == (6, 5, 16)
+    assert "ROIs" in ws  # MATLAB: not together with images
     with pytest.raises(NotImplementedError, match="EEG.dat"):
         load_exp(501, ["EEG.dat"], exp_log, raw_data_dir=raw, adata_dir=adir)
     with pytest.raises(ValueError, match="adata_dir"):

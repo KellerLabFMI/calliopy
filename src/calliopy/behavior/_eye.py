@@ -159,18 +159,20 @@ def find_saccades(idata) -> FindSaccadesResult:
         - ``blink``: float64 column ``(L, 1)``.
         - ``facial_mov``: float64 column ``(n_frames, 1)``.
 
-        ``L = max(idata.shape)`` (MATLAB ``length(idata)``), which equals ``n_frames`` for
-        recordings with more frames than pixels per side; frames 1-3 and the last two keep
-        the initial values (0 / image centre).
+        ``L = n_frames``; frames 1-3 and the last two keep the initial values (0 / image
+        centre).
 
     Notes
     -----
-    Suspected MATLAB quirks that are kept: ``length(idata)`` is the longest dimension, not
-    the number of frames; for integer stacks ``diff`` saturates, so ``facial_mov`` only
-    counts intensity increases (negative differences become 0 for unsigned classes).
+    Kept from MATLAB (error or intended? see ``docs/matlab_errors.md``): for integer stacks
+    ``diff`` saturates, so ``facial_mov`` only counts intensity increases (negative
+    differences become 0 for unsigned classes).
 
     Differences from MATLAB
     -----------------------
+    - In a video with fewer frames than pixels per side MATLAB returned one value per pixel
+      (``length(idata)``, the longest dimension), with 0 after the last frame (an error,
+      corrected).
     - Computation is in float64 also for ``single`` stacks (MATLAB's ``mean`` keeps
       ``single``).
     - A stack smaller than 50 x 50 pixels raises ``ValueError`` (MATLAB fails with an
@@ -185,12 +187,11 @@ def find_saccades(idata) -> FindSaccadesResult:
     h, w, t = st.shape
     if h < 50 or w < 50:
         raise ValueError("idata must be at least 50 x 50 pixels (facial movement corners)")
-    big_l = max(st.shape)
     c0 = np.array([mround(h / 2), mround(w / 2)], dtype=np.float64)
-    pupil_diam = np.zeros(big_l)
-    pupil_pos = np.ones((2, big_l)) * c0[:, None]
-    blink = np.zeros(big_l)
-    thresh_mem = np.ones(big_l)
+    pupil_diam = np.zeros(t)
+    pupil_pos = np.ones((2, t)) * c0[:, None]
+    blink = np.zeros(t)
+    thresh_mem = np.ones(t)
 
     nothing_yet = True
     for ind in range(4, t - 1):  # MATLAB ind = 4 : T-2 (1-based)

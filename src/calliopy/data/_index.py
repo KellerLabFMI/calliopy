@@ -41,13 +41,6 @@ log = logging.getLogger(__name__)
 _STACKID_RX = re.compile(r"(?<=S1-[PT])\d+", re.IGNORECASE)
 
 
-def _sscanf_i(s: str) -> float:
-    """MATLAB ``sscanf(s, '%i')``: a leading 0 means octal (when the digits allow it)."""
-    if len(s) > 1 and s[0] == "0" and all(c in "01234567" for c in s):
-        return float(int(s, 8))
-    return float(int(s))
-
-
 def get_stackid(x):
     """Stack IDs in file names (calliope ``06_Library/get_stackid.m``).
 
@@ -66,20 +59,18 @@ def get_stackid(x):
 
     Differences from MATLAB
     -----------------------
-    A single string is accepted (MATLAB needs a cell array). Kept from MATLAB: the number
-    is read with ``sscanf('%i')``, so digits with a leading zero are read as octal
-    (``S1-T0123`` gives 83); a leading zero followed by 8 or 9, where MATLAB fails, is
-    read as decimal.
+    A single string is accepted (MATLAB needs a cell array). A number with a leading zero is
+    read as decimal; MATLAB read it as octal (``S1-T0123`` gave 83; an error, corrected).
     """
     if isinstance(x, (str, os.PathLike)):
         m = _STACKID_RX.search(os.fspath(x))
-        return _sscanf_i(m.group(0)) if m else float("nan")
+        return float(int(m.group(0))) if m else float("nan")
     arr = np.asarray(x, dtype=object)
     out = np.full(arr.shape, np.nan)
     for i, s in np.ndenumerate(arr):
         m = _STACKID_RX.search(os.fspath(s)) if isinstance(s, (str, os.PathLike)) else None
         if m:
-            out[i] = _sscanf_i(m.group(0))
+            out[i] = float(int(m.group(0)))
     return out
 
 
@@ -220,8 +211,8 @@ def get_files(
       earlier filters (MATLAB uses the unfiltered path list and fails or misaligns).
     - ``newest``/``oldest`` larger than the number of files keep all files (MATLAB fails).
     - Dates are ``datetime`` (MATLAB datenums); ``folder_info`` leaves out '.' and '..'.
-    - Kept from MATLAB: with both ``newest`` and ``oldest``, ``newest`` files are kept at
-      each end.
+    - With both ``newest`` and ``oldest`` each has its own number (MATLAB used that of
+      ``newest`` for both; an error, corrected); a file in both groups is listed once.
     """
     if isinstance(dirs, (list, tuple)):
         parts = []
@@ -294,7 +285,7 @@ def get_files(
         elif oldest and not newest:
             sel = order[: min(od, len(order))]
         else:
-            sel = order[: min(nw, len(order))] + order[len(order) - min(nw, len(order)):]
+            sel = order[:od] + order[max(od, len(order) - nw):]
         file_info = [file_info[i] for i in sel]
     if file_info and (olderthan or newerthan or dayeq):
         if dayeq:

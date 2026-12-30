@@ -522,6 +522,12 @@ def test_m1_snippet_means(rd):
     assert by["14"].axes[3].get_title() == f"cell mean, number of onsets: {len(ons)}"
 
 
+def test_m1_field_with_two_rows_is_not_mixed(rd):
+    figs = plot_cb_plugin_m1(rd, 0, [["act"], [], [], ["pupil_pos"], []])
+    line = figs[0].axes[1].lines[0].get_ydata()
+    assert 38.9 < line.min() and line.max() < 41.1  # the first row only
+
+
 def test_m1_pupil_pos_outside_row_3(rd):
     from calliopy.analysis import smooth2
 

@@ -289,7 +289,8 @@ _SHORTHANDS = (
     (r"acode$", "analysiscode"),
     (r"proj$", "project"),
     (r"loc$", "location"),
-    (r"^(stack|site|exp|animal|mouse)(id|ids|s)*$", r"\1id"),
+    (r"^mouse(id|ids|s)*$", "animalid"),
+    (r"^(stack|site|exp|animal)(id|ids|s)*$", r"\1id"),
     (r"^comment.*$|^cmt.*$", "comment"),
 )
 
@@ -347,8 +348,8 @@ def qexp(
     first means ``stackid``), ``qexp('regex', 'day1|day5', 'table')``.
 
     Field names and the shorthands ``acode``, ``proj``, ``loc``, ``stack``/``exp``/
-    ``site``/``animal``(``s``/``id``/``ids``) and ``cmt...`` are translated as in MATLAB,
-    on every text argument (values too). A single text argument is completed with the
+    ``site``/``animal``/``mouse``(``s``/``id``/``ids``) and ``cmt...`` are translated in the
+    names of filters and in the output, not in values. A single text argument is completed with the
     column :func:`eid` finds it in.
 
     Filters on ExpLog columns: a callable (applied to every value, must return a bool),
@@ -415,16 +416,14 @@ def qexp(
     - Text columns searched with a regular expression are converted with ``num2str``
       first (MATLAB fails on non-text values).
     - Unknown outputs raise ``ValueError`` (MATLAB prints and returns nothing).
-    - Kept from MATLAB: the shorthand translation applies to values too (a value ending
-      in ``proj`` becomes ``...project``; ``mouse`` becomes ``mouseid``, which is no
-      column and is ignored with a warning); with the ``'table'`` output ``idx`` is the
-      mask of the comments longer than 70 characters among the matching rows (MATLAB
-      reuses the variable).
+    - Errors corrected: MATLAB translated shorthands in values too (a search for a value
+      ending in ``proj``, ``loc`` or ``acode`` looked for another one); ``mouse`` became
+      ``mouseid``, which is no column, so the filter was ignored; with the ``'table'`` output
+      ``idx`` marked the long comments instead of the matching rows.
     """
     args = list(args)
     if not args:
         raise ValueError("qexp needs at least one argument")
-    args = [_shorthand(a) if isinstance(a, str) else a for a in args]
     a0 = args[0]
     if _is_numeric(a0) or (isinstance(a0, str) and _all_digits(a0)):
         args = ["stackid", *args]
@@ -441,7 +440,8 @@ def qexp(
         el["stackid"] = el[next(iter(el))]
     n = len(np.asarray(el["stackid"]))
 
-    if args and len(args) < 3 and isinstance(args[0], str) and not _all_digits(args[0]):
+    if (args and len(args) < 3 and isinstance(args[0], str) and not _all_digits(args[0])
+            and _shorthand(args[0]).lower() not in el):
         field = eid(args[0], el).field
         if field is not None:
             args = [field, *args]
@@ -452,12 +452,12 @@ def qexp(
         output = args.pop()
         has_output = True
         if isinstance(output, str) and "@" not in output:
-            output = output.lower()
+            output = _shorthand(output).lower()
 
     for c in args[0::2]:
         if not isinstance(c, str):
             raise TypeError(f"qexp: filter names must be text, got {c!r}")
-    condis = [c.lower() for c in args[0::2]]
+    condis = [_shorthand(c).lower() for c in args[0::2]]
     vals = list(args[1::2])
     for i, v in enumerate(vals):
         if isinstance(v, str):
@@ -638,10 +638,9 @@ def qexp(
         for name in el:
             out[name] = np.array([_num2str(_scalar(x)) for x in _col(name)], dtype=object)
         comments = remove_html([_num2str(_scalar(x)) for x in _col("comment")])
-        long = np.array([len(c) > 70 for c in comments], dtype=bool)
         comments = [c[:70] + " ..." if len(c) > 70 else c for c in comments]
         out["comment"] = np.array(comments, dtype=object)
-        return QexpResult(out, long)
+        return QexpResult(out, mask)
     if output in ("forcecell", "cell"):
         out = MatStruct()
         for name in el:

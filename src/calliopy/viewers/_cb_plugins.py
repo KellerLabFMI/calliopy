@@ -64,13 +64,18 @@ def _row(rd: Mapping, name: str, row: int = 0) -> np.ndarray | None:
 
 
 def _linear(rd: Mapping, name: str) -> np.ndarray | None:
-    """``rd.(name)`` read with MATLAB linear indexing (column-major), or ``None``."""
+    """The first row of ``rd.(name)`` (a vector as it is), or ``None``.
+
+    MATLAB cut fields with several rows with linear indexing, which mixed the rows (an error,
+    corrected)."""
     if name not in rd:
         return None
     a = np.asarray(rd[name])
     if a.size == 0 or a.dtype == object:
         return None
-    return np.ravel(a, order="F").astype(np.float64)
+    if a.ndim == 2 and min(a.shape) > 1:
+        a = a[0]
+    return np.ravel(a).astype(np.float64)
 
 
 def _channel_trace(rd: Mapping, field: str, cell: int) -> np.ndarray | None:
@@ -254,8 +259,8 @@ def plot_cb_plugin_m1(rd: Mapping, cell: int, channel_fields: Sequence[Sequence[
 
     Notes
     -----
-    Kept from MATLAB: a field with more than one row is cut with linear (column-major)
-    indexing, as MATLAB's ``tmp_trace(a:b)`` does, so its snippets interleave the rows.
+    Of a field with more than one row the first is shown (MATLAB cut it with linear indexing,
+    ``tmp_trace(a:b)``, which mixed the rows; an error, corrected).
 
     Differences from MATLAB
     -----------------------

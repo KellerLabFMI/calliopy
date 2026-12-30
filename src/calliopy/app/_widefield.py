@@ -637,7 +637,7 @@ def calc_widefield_act_exp(
        ``activity`` (or ``activity_ch525``) (MATLAB: "ROI activity already calculated");
     2. one channel (ROIs with ``indices``): ``registration_parameters`` and
        ``first_frame``; two channels (``indices_ch525``): ``first_frame_ch525`` /
-       ``first_frame_ch610`` (and, as MATLAB, a new ``registration_parameters``);
+       ``first_frame_ch610`` and ``registration_parameters_ch525`` / ``_ch610``;
     3. full-frame data (``.wid``; two channels ``_ch525`` / ``_ch610``), or trace imaging
        when the ExpLog lists ``.roi`` files (``ROIs`` from the ``.roi`` traces, plus
        ``ROIs_wid`` when every ``.wid`` file is present);
@@ -718,13 +718,14 @@ def calc_widefield_act_exp(
         if "first_frame" not in v:
             raise KeyError(f"{path.name} has no first_frame")
         frame_size = np.asarray(v["first_frame"]).shape
-        regp = v.get("registration_parameters")
+        regp = {"registration_parameters": v.get("registration_parameters")}
         frame_size_ch610 = None
     elif is2ch:
-        v = _load_variables(path, ["first_frame_ch525", "first_frame_ch610"])
+        names = [f"registration_parameters{e}" for e in _TWO_CHANNELS]
+        v = _load_variables(path, ["first_frame_ch525", "first_frame_ch610", *names])
         frame_size = np.asarray(v["first_frame_ch525"]).shape
         frame_size_ch610 = np.asarray(v["first_frame_ch610"]).shape
-        regp = None
+        regp = {n: v.get(n) for n in names}
     else:
         raise ValueError("ROIs have neither 'indices' nor 'indices_ch525'")
 
@@ -745,8 +746,7 @@ def calc_widefield_act_exp(
         for e in _TWO_CHANNELS:
             kwargs["wid_fnames" + e] = [lists[e][i] for i in kept]
     result = calc_widefield_act(rois, frame_size, frame_size_ch610=frame_size_ch610,
-                                registration_parameters=regp, chunk_frames=chunk_frames,
-                                **kwargs)
+                                chunk_frames=chunk_frames, **regp, **kwargs)
     if "meta_info" in result:
         result["meta_info"] = _remap_file_id(result["meta_info"], kept)
     save_calc_widefield_act_results(path, result)

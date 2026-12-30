@@ -602,7 +602,7 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
     Steps as MATLAB: optional moving mean over ``fta`` frames per layer, stored as int16;
     the layer average; with ``fta > 1`` and no moving mean, block averages of ``fta``
     frames; registration on the mean of ``template_frames`` (**0-based**; MATLAB ``11:30``);
-    the shifts are expanded, outliers replaced (4 SD) and applied to every layer
+    the shifts of blocks are repeated for their frames, outliers replaced (4 SD) and applied to every layer
     (:func:`apply_registration`).
 
     Returns
@@ -613,16 +613,14 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
 
     Notes
     -----
-    Kept from MATLAB (suspected bugs, change numbers):
+    Kept from MATLAB: the moving mean is stored as int16 (rounded, saturated) whatever the
+    input class, to save memory.
 
-    - with ``fta > 1`` and ``moving_average`` (the default), the frame-wise shifts are
-      repeated ``fta`` times and truncated, so frame ``t`` receives the shift of frame
-      ``t // fta``;
-    - the moving mean is stored as int16 (rounded, saturated) whatever the input class.
-
-    Differences from MATLAB: with 4 layers MATLAB takes ``data{1} + data{2} + data{3} + data{4}/4``
+    Differences from MATLAB (bugs, corrected): with ``fta > 1`` and ``moving_average`` (the
+    default) MATLAB repeated the shift of every frame ``fta`` times, so frame ``t`` was moved by
+    the shift of frame ``t / fta``; here every frame gets its own. With 4 layers MATLAB takes ``data{1} + data{2} + data{3} + data{4}/4``
     (operator precedence, saturating int16) for the average; here it is the mean, as for any
-    other number of layers (bug, corrected). ``manual_check`` (loading only the first frames) is the
+    other number of layers. ``manual_check`` (loading only the first frames) is the
     caller's choice of ``data``; nothing is saved.
     """
     nl = len(data)
@@ -635,7 +633,9 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
     if fta > 1:
         ds = _bins(data_ds, fta) if not moving_average else data_ds
         a, b = register_frames(ds, _mean3(ds[:, :, tf]))
-        fx = fix_shift_outliers(expand_shifts(a, fta, n), expand_shifts(b, fta, n), 4)
+        if not moving_average:
+            a, b = expand_shifts(a, fta, n), expand_shifts(b, fta, n)
+        fx = fix_shift_outliers(a, b, 4)
         dx0, dy0 = fx.dx, fx.dy
     else:
         dx0, dy0 = register_frames(data_ds, _mean3(np.asarray(data_ds)[:, :, tf]))

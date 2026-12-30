@@ -247,8 +247,8 @@ def ftfil(data, frequency: float, hi_pass: float, lo_pass: float) -> np.ndarray:
     Parameters
     ----------
     data : array_like
-        A vector or a 2-D matrix. If it has more rows than columns it is transposed first,
-        so the transform always runs along the longer dimension.
+        A vector or a 2-D matrix. The transform always runs along the longer dimension (along
+        the rows of a square matrix).
     frequency : float
         Sampling rate in Hz.
     hi_pass, lo_pass : float
@@ -257,18 +257,20 @@ def ftfil(data, frequency: float, hi_pass: float, lo_pass: float) -> np.ndarray:
     Returns
     -------
     numpy.ndarray
-        Filtered data, ``(n_signals, N)``: **transposed** with respect to the input when the
-        input had more rows than columns (MATLAB does not transpose back). 1-D input gives
-        1-D output. float32 stays float32, everything else is float64.
+        Filtered data in the shape of the input. float32 stays float32, everything else is
+        float64.
 
     Differences from MATLAB
     -----------------------
     - ``lo_pass`` with ``lim == 0`` and ``hi_pass`` with ``lim > N`` raise ``ValueError``
       (MATLAB fails with an index error / a size mismatch).
     - Integer input is converted to float64 (MATLAB ``fft`` rejects integer classes).
+    - Input with more rows than columns comes back as it was (MATLAB returned it transposed;
+      an error, corrected).
     """
     a, was_1d = _as_signal_rows(data)
-    if a.shape[0] > a.shape[1]:
+    tall = a.shape[0] > a.shape[1]
+    if tall:
         a = a.T
     a = _work_float(a)
     n = a.shape[1]
@@ -285,7 +287,9 @@ def ftfil(data, frequency: float, hi_pass: float, lo_pass: float) -> np.ndarray:
         y[:, n - lim_hi + 1 :] = 0
     y[:, lim_lo - 1 : n - lim_lo + 1] = 0
     out = np.fft.ifft(y, axis=1).real.astype(a.dtype, copy=False)
-    return out.ravel() if was_1d else out
+    if was_1d:
+        return out.ravel()
+    return out.T if tall else out
 
 
 # --------------------------------------------------------------------------- nGSC

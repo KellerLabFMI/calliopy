@@ -380,9 +380,9 @@ def read_info_from_exp_log(
     -----------------------
     - ``data_dir`` and the channels are arguments (no ``get_data_path``/``getProjDef``).
     - Unknown ``exp_id``: warning and an empty struct, as MATLAB's message and empty return.
-    - Kept from MATLAB: every aux file is listed when the first stack's ``.lvd`` exists;
-      the secondary-channel ``.wid`` entry uses the last stack id (MATLAB reuses the loop
-      variable of an earlier loop).
+    - The secondary-channel ``.wid`` files of all stacks are listed (MATLAB listed only that
+      of the last stack; an error, corrected).
+    - Kept from MATLAB: files are listed for every stack when that of the first stack exists.
     """
     el = as_exp_log(exp_log if exp_log is not None else get_exp_log(suppress_warning=True))
     rows = exp_log_rows(el, exp_id)
@@ -446,7 +446,7 @@ def read_info_from_exp_log(
                 else:
                     info.sec_fnames = [name(s, f"_{sc}.bin") for s in stack_ids]
             elif os.path.exists(name(first, f"_{sc}.wid")):
-                info.sec_fnames = [name(stack_ids[-1], f"_{sc}.wid")]
+                info.sec_fnames = [name(s, f"_{sc}.wid") for s in stack_ids]
             else:
                 if not suppress_warning:
                     log.info("failed to find secondary bin file")

@@ -58,8 +58,8 @@ def _eye_movie(n_frames=60, jump_at=30):
 def test_find_saccades_tracks_bright_pupil():
     movie = _eye_movie()
     res = find_saccades(movie)
-    assert res.pupil_pos.shape == (2, 120)  # length(idata) = longest dimension
-    assert res.pupil_diam.shape == (120, 1) and res.facial_mov.shape == (60, 1)
+    assert res.pupil_pos.shape == (2, 60)  # one value per frame, also with more pixels than frames
+    assert res.pupil_diam.shape == (60, 1) and res.facial_mov.shape == (60, 1)
     np.testing.assert_allclose(res.pupil_pos[:, 9], [50, 60], atol=0.5)
     np.testing.assert_allclose(res.pupil_pos[:, 45], [58, 60], atol=0.5)
     assert 15 <= res.pupil_diam[20, 0] <= 18

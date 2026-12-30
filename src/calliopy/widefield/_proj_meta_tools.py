@@ -808,14 +808,12 @@ def wf_commodore(
 
     Notes
     -----
-    Suspected MATLAB bugs kept (they change numbers): with exactly one window and several
-    sites, MATLAB's ``squeeze`` turns ``[818 x 1 x 1 x nSites]`` into ``[818 x nSites]`` and
-    ``mean(..., 3)`` then averages nothing, so the result has one column **per site**, not
-    per window. The per-site lengths are kept across timepoints, so a site skipped at a
-    later timepoint still contributes its earlier length to the common length. A stack of
-    exactly 401 frames adds 1 to the length but no data (MATLAB's ``s_idx < e_idx``).
+    Differences from MATLAB that change numbers (errors corrected): with exactly one window
+    MATLAB returned one column **per site** instead of their mean; a site without a
+    timepoint shortened that timepoint for all sites (its length at the timepoint before was
+    used); a stack of exactly 401 frames counted one frame that was not in the data.
 
-    Differences from MATLAB: plotting (:func:`plot_wf_commodore`) is separate; the video
+    Other differences: plotting (:func:`plot_wf_commodore`) is separate; the video
     output (``'SaveVideo'``) is not ported (it failed in MATLAB on the undefined
     ``global_min``). The Allen-template loading is replaced by the ``template`` argument of
     the plot function. A first timepoint at which no site has data gives the "no valid
@@ -831,20 +829,18 @@ def wf_commodore(
     tps = [int(t) for t in np.atleast_1d(tp_list).ravel()] if not isinstance(
         tp_list, list) else [int(np.asarray(t).ravel()[0]) for t in tp_list]
     ns = len(sites)
-    lengths = np.zeros(ns, dtype=np.int64)
     results: list[np.ndarray] = []
     for tp in tps:
+        lengths = np.zeros(ns, dtype=np.int64)
         for s, site in enumerate(sites):
             g = _rd_grid(site)
             if g.size == 0 or g.size < tp + 1:
                 continue
             frms = np.concatenate([[1], np.cumsum(_vec(_rd_row(site, tp)["nbr_frames"]))])
-            total = 0
             for k in range(frms.size - 1):
-                seg = (frms[k + 1] - 200) - (frms[k] + 200) + 1
-                if seg > 0:
-                    total += int(seg)
-            lengths[s] = total
+                a, b = int(frms[k] + 200), int(frms[k + 1] - 200)
+                if a < b:
+                    lengths[s] += b - a + 1
         valid = lengths[lengths > 0]
         if valid.size == 0:
             warnings.warn(f"No valid data found for Timepoint {tp}. Skipping.", stacklevel=2)
@@ -853,6 +849,8 @@ def wf_commodore(
         common = int(valid.min())
         m = np.full((N_GRID_ROIS, common, ns), np.nan)
         for s, site in enumerate(sites):
+            if lengths[s] == 0:
+                continue
             act = np.asarray(_rd_linear(site, tp)["act"], dtype=np.float64)
             rows = np.arange(2, 820) if act.shape[0] == 824 else np.arange(N_GRID_ROIS)
             frms = np.concatenate([[1], np.cumsum(_vec(_rd_row(site, tp)["nbr_frames"]))])
@@ -880,8 +878,8 @@ def wf_commodore(
             if np.ndim(psd) == 0:
                 amp = np.full((1, 1), psd)
             else:
-                amp = _mmean_omitnan(_msqueeze(psd), axis=2)
-                amp = amp.reshape(amp.shape[:2], order="F") if amp.ndim == 3 else amp
+                psd = np.reshape(psd, (N_GRID_ROIS, nw, ns), order="F")
+                amp = _mmean_omitnan(psd, axis=2).reshape((N_GRID_ROIS, nw), order="F")
         else:
             avg = _mmean_omitnan(m4, axis=3)
             avg = avg.reshape(avg.shape[:3], order="F") if avg.ndim == 4 else avg

@@ -207,10 +207,9 @@ def load_exp(
     - Kept from MATLAB: ``ach.auxrec.channel<k>`` is the label of the channel; the lines with
       its details (``auxrec.channel<k>.physical_channel``, ``.values``, ...) are left out,
       because the field already holds the label.
-    - Kept from MATLAB: the list of adata fields to return is replaced, not extended, by
-      the two-photon branch ('dx', 'dy', 'nbr_frames', 'template', 'act_map') and by the
-      secondary-channel branch ('template_sec'), so ``ROIs``/``owl`` are only returned when
-      no ``.bin`` is loaded.
+    - ``ROIs``/``owl`` are returned together with two-photon images, and the shifts together
+      with a second channel (MATLAB replaced its list of adata fields instead of extending
+      it; an error, corrected).
     """
     ft = [str(f) for f in load_ftypes]
     deferred = [f for f in ft if f in LOAD_EXP_DEFERRED_FTYPES]
@@ -263,9 +262,9 @@ def load_exp(
         out.userID = user_id
         out.adata_dir = str(adata_dir)
         if _has(adata, "ROIs"):
-            adata_fields = ["ROIs"]
+            adata_fields.append("ROIs")
         if load_owl and _has(adata, "owl"):
-            adata_fields = ["owl"]
+            adata_fields.append("owl")
 
     aux_files = list(info.get("aux_files", []))
     aux_base = aux_files[0][:-4] if aux_files and aux_files[0] else None
@@ -347,10 +346,10 @@ def load_exp(
 
     if load_2p:
         out.data = two_photon(info.fnames)
-        adata_fields = ["dx", "dy", "nbr_frames", "template", "act_map"]
+        adata_fields += ["dx", "dy", "nbr_frames", "template", "act_map"]
     if load_2p_sec:
         out.sec_data = two_photon(info.sec_fnames)
-        adata_fields = ["template_sec"]
+        adata_fields.append("template_sec")
 
     if load_wii:
         meta = np.asarray(adata["meta_info"], dtype=object).ravel()

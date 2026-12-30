@@ -137,11 +137,11 @@ def test_ftfil_band_pass_keeps_in_band_sine():
     np.testing.assert_allclose(out, slow, atol=1e-10)
 
 
-def test_ftfil_transposes_tall_input():
+def test_ftfil_keeps_the_shape_of_tall_input():
     x = np.random.default_rng(6).normal(size=(64, 2))
     out = ftfil(x, 64.0, 0, 20)
-    assert out.shape == (2, 64)  # MATLAB does not transpose back
-    np.testing.assert_allclose(out[0], ftfil(x[:, 0], 64.0, 0, 20))
+    assert out.shape == (64, 2)
+    np.testing.assert_allclose(out[:, 0], ftfil(x[:, 0], 64.0, 0, 20))
     with pytest.raises(ValueError):
         ftfil(x, 64.0, 0, 0)
 

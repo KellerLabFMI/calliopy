@@ -110,19 +110,15 @@ def rois_to_image(
 
     Notes
     -----
-    Suspected MATLAB bug that is kept: without a template the loop runs over
-    ``length(sel)`` (the number of selection rows, or 2 for a single row), not over the
-    ROIs, so ROIs after that position are not drawn at all (instead of in grey 1). With a
-    template all ROIs are drawn.
-
     Differences from MATLAB
     -----------------------
     - ``sel`` ROI numbers are 0-based.
+    - Without a template all ROIs are drawn. MATLAB stopped after as many ROIs as are
+      selected, so selected and unselected ROIs after that were missing (an error,
+      corrected).
     - ROIs that have only ``PixelIdxList`` are accepted (MATLAB's renaming line assigns in
       the wrong direction and fails for them).
-    - A single-row ``sel`` (or a single ROI by default) no longer reads past the last ROI
-      (MATLAB's loop over ``length(sel) == 2`` fails with one ROI); the loop is capped at
-      the number of ROIs.
+    - A single ROI works (MATLAB reads past the last ROI and fails).
     - A column ``sel`` gets colour group 1 (MATLAB fails on ``sel(:,2)``); an empty
       ``sel`` and an ROI listed twice in ``sel`` raise ``ValueError`` (MATLAB fails).
     - Random colours come from ``rng`` and differ from MATLAB's.
@@ -188,8 +184,7 @@ def rois_to_image(
 
     if template is None:
         im = np.zeros(dim)
-        n_loop = min(max(s.shape) if s.ndim == 2 else s.size, n_rois)
-        for i in range(n_loop):
+        for i in range(n_rois):
             m = mask_of(i)
             if type != "full":
                 m = _bwperim(m)

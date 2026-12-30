@@ -259,8 +259,8 @@ In order of priority. Rules 1 to 7 above apply to every item.
    with `CALLIOPY_TESTDATA` set, fix what fails, and fill `verified_against_r2003` only for
    functions whose reference test passes. Start with `calliopy.io`, then the folders the lab
    uses most.
-2. **Correct suspected MATLAB bugs.** Rows whose `notes` say "suspected bug" still keep MATLAB's
-   numbers. Correct and log them (rule 5 under "How to port a folder"); ask about the unclear ones.
+2. **Decide the open questions.** `docs/matlab_errors.md` lists what may be an error in MATLAB or
+   intended; calliopy keeps MATLAB's result until the user has decided.
 3. **Optional dependencies: done.** openpyxl (extra `xlsx`) and Pillow (extra `video`) are
    declared in `pyproject.toml`; the README says what needs them. Keep both in step with the
    code.

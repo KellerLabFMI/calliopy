@@ -137,9 +137,8 @@ def test_oii_normalize():
     np.testing.assert_allclose(med[:, :, 0], d[:, :, 0] / np.median(np.median(d[:, :, 0], axis=0)), rtol=1e-6)
     mm = oii_normalize(d, "minmax")
     x = d[:, :, 0].astype(float)
-    p2 = np.percentile(x, 2, axis=0, method="hazen")
-    p98 = np.percentile(x, 98, axis=0, method="hazen")
-    np.testing.assert_allclose(mm[:, :, 0], np.clip(x - p2 / (p98 - p2), 0, 255), rtol=1e-5)
+    p2, p98 = np.percentile(x, [2, 98], method="hazen")
+    np.testing.assert_allclose(mm[:, :, 0], np.clip((x - p2) / (p98 - p2), 0, 255), rtol=1e-5)
     assert oii_normalize(d, "GlobalSmooth").shape == d.shape
     with pytest.raises(ValueError):
         oii_normalize(d, "bogus")

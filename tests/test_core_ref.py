@@ -73,4 +73,4 @@ def test_ref_cmap_centered(matlab_ref):
     clims = np.atleast_2d(r.out1)
     centers, ms = np.ravel(r.out2), np.ravel(r.out3).astype(int)
     for k, name in enumerate(names):
-        check(cmap_centered(name, ms[k], centers[k], clim=clims[k]), r[f"out{k + 4}"])
+        check(cmap_centered(name, ms[k], centers[k], clim=clims[k]) * 255 / 256, r[f"out{k + 4}"])

@@ -137,6 +137,10 @@ def test_register_exp_avgplanes_shared_shifts(base):
     np.testing.assert_array_equal(out["dx"][0][:, 0], [s[0] for s in shifts])
     np.testing.assert_array_equal(out["dx"][1], out["dx"][0])
     assert len(out["template"]) == 2 and "nbr_frames" in out
+    # a moving average of 3 frames: every frame gets its own shift (MATLAB: that of frame t / 3)
+    moving = register_exp_avgplanes(layers, fta=3)["dx"][0][:, 0]
+    np.testing.assert_array_equal(moving[:29], 0)
+    np.testing.assert_array_equal(moving[31:], 2)
     out4 = register_exp_avgplanes([stack(base, shifts) for _ in range(4)], moving_average=True)
     np.testing.assert_array_equal(out4["dy"][3][:, 0], [s[1] for s in shifts])
     # layer 4 is the only one with an image: it counts as much as the others (MATLAB: a quarter), and nothing saturates

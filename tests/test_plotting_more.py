@@ -57,9 +57,9 @@ def test_rois_to_image_labels():
     im = rois_to_image(rois, dim, randcolor=False)
     assert im.shape == dim
     assert im[0, 0] == 2 and im[6, 6] == 3 and im[8, 1] == 4 and im[3, 3] == 0
-    # selection: ROI 1 in group 1 only; loop over length(sel)=2 positions (MATLAB quirk)
+    # selection: ROI 1 in group 1 only, the others in 1
     im2 = rois_to_image(rois, dim, randcolor=False, sel=[1])
-    assert im2[0, 0] == 1 and im2[6, 6] == 2 and im2[8, 1] == 0
+    assert im2[0, 0] == 1 and im2[6, 6] == 2 and im2[8, 1] == 1
     per = rois_to_image(rois, dim, randcolor=False, type="perim")
     assert per[6, 6] == 0 and per[5, 5] == 3
     single = rois_to_image(rois, dim, singlecolor=[0, 1, 1])

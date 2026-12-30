@@ -16,6 +16,7 @@ Nothing here has been compared with MATLAB output.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import warnings
@@ -129,6 +130,8 @@ def _sessions_to_use(rd, comment, paradigm, logic) -> np.ndarray:
             sel = _contains(rd["comments"], comment) | _contains(rd["session"], paradigm)
     if sel.size == 0:
         sel = np.ones(_vec(rd["nbr_frames"]).size, dtype=bool)
+    if sel.size == 1:  # one text for all stacks
+        sel = np.repeat(sel, _vec(rd["nbr_frames"]).size)
     return sel
 
 
@@ -153,23 +156,21 @@ def _frame_selection(site, tp, sessions, running_state, run_thresh) -> np.ndarra
 
 def _median_divide_stacks(act: np.ndarray, rd) -> np.ndarray:
     """The 'medianDiv_on' block shared by WF_corrmat, WF_corrmat_matrix, WF_LesioningROIs
-    and WF_seedcorr, with MATLAB's stack boundaries (see :func:`wf_corrmat`)."""
+    and WF_seedcorr: every stack of the whole recording divided by its median."""
     med_act = _field(rd, "median_act")
     if not _isempty(med_act):
         act = act * np.asarray(med_act, dtype=np.float64).reshape(-1, 1)
-    frms = np.concatenate([[1], np.cumsum(_vec(rd["nbr_frames"]))]).astype(np.int64)
-    n = act.shape[1]
-    pieces = []
+    edges = np.concatenate([[0], np.cumsum(_vec(rd["nbr_frames"]))]).astype(np.int64)
+    out = np.array(act, dtype=np.float64)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        for k in range(frms.size - 1):
-            s, e = int(frms[k]), int(frms[k + 1])
-            if s < n and e <= n:
-                st = act[:, s - 1 : e - 1]
+        for s, e in itertools.pairwise(edges):
+            st = act[:, s:e]
+            if st.shape[1]:
                 med = np.median(st, axis=1, keepdims=True)
                 med[med == 0] = np.finfo(float).eps
-                pieces.append(st / med)
-    return np.concatenate(pieces, axis=1) if pieces else act
+                out[:, s:e] = st / med
+    return out
 
 
 def _activity(site, tp, *, comment, paradigm, logic, running_state, run_thresh,
@@ -184,10 +185,9 @@ def _activity(site, tp, *, comment, paradigm, logic, running_state, run_thresh,
         state = "all"
     fr = _frame_selection(site, tp, sessions, state, run_thresh)
     act = np.asarray(rd["act"], dtype=np.float64)
-    act = act[:, _matlab_logical(fr, act.shape[1])]
     if median_div_on:
         act = _median_divide_stacks(act, rd)
-    return act
+    return act[:, _matlab_logical(fr, act.shape[1])]
 
 
 def _corrcoef_rows(x: np.ndarray) -> np.ndarray:
@@ -267,8 +267,8 @@ def wf_corrmat(
        ``comments``/``session`` fields, combined with ``logic`` when both are given; all
        stacks when neither is given;
     2. frames are selected by running state (``Running > run_thresh`` is running);
-    3. optionally every stack is divided by its median (``median_div_on``, after
-       multiplying by ``median_act`` when that field exists);
+    3. optionally every stack is divided by the median of all its frames
+       (``median_div_on``, after multiplying by ``median_act`` when that field exists);
     4. ``corrcoef`` of the rows selected by ``roi_mask``.
 
     Parameters
@@ -303,17 +303,14 @@ def wf_corrmat(
 
     Notes
     -----
-    Suspected MATLAB bugs kept (they change numbers):
+    Differences from MATLAB: timepoints are 0-based; nothing is printed. Two MATLAB errors
+    are corrected and change numbers:
 
-    - Median division uses ``frms = [1, cumsum(nbr_frames)]`` and the columns
-      ``frms(k) : frms(k+1)-1``, so the stacks are shifted by one frame after the first,
-      the last frame of the recording is dropped, and it is applied *after* the frame
-      selection, so the stack boundaries no longer match when stacks or frames were
-      excluded.
-    - With a char (not cell) ``comments``, ``contains`` returns one value and only the first
-      stack's frames are selected.
-
-    Differences from MATLAB: timepoints are 0-based; nothing is printed.
+    - Median division: MATLAB took the stacks one frame too early after the first, dropped
+      the last frame of the recording, and divided *after* the frame selection, so the stack
+      boundaries no longer matched when stacks or frames were excluded.
+    - One text in ``comments``/``session`` for several stacks holds for all of them (MATLAB
+      selected only the first stack).
     """
     comment, paradigm = _str_list(comment), _str_list(paradigm)
     _check_logic(logic)
@@ -388,12 +385,14 @@ def _histogram2(x, y, x_edges, y_edges) -> np.ndarray:
     return h
 
 
-def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0)) -> CorrDistanceHistogram:
+def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0), *,
+                            roi_index=None) -> CorrDistanceHistogram:
     """2-D histogram of ROI-pair correlation against ROI distance (WF_corrmat_plot).
 
     Computation of calliope ``21_Analysis/WF_corrmat_plot.m``. ROI distances are the
     Euclidean distances of ``(ML_index, AP_index)`` from ``proj_meta(1).rd(1,1).ROIinfo``,
-    divided by 16; with 824 ROIs the first two (bregma, lambda) are excluded. The strictly
+    divided by 16; with 824 ROIs the first two (bregma, lambda) are excluded, and 818
+    correlations belong to ROIs 3:820 (1-based) of an 824-ROI ``ROIinfo``. The strictly
     lower triangles of the distance matrix and of every correlation matrix
     (``corrmat[:, :, k]``) are taken without their zeros (MATLAB ``tril(..., -1) ~= 0``).
     40 x 40 bins, x limits ``[-0.2, 2]``, y limits ``y_bin_limits``; the counts are
@@ -408,6 +407,9 @@ def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0)) -> Corr
         proj_meta struct array (only the first site's first ``ROIinfo`` is used).
     y_bin_limits
         Correlation limits (MATLAB ``'YBinLimits'``).
+    roi_index
+        **0-based** positions in ``ROIinfo`` of the rows of ``corrmat``; needed when it holds
+        a selection of the ROIs.
 
     Returns
     -------
@@ -415,11 +417,17 @@ def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0)) -> Corr
         ``normalized_data`` row ``i`` is the ``i``-th correlation bin from the bottom (MATLAB
         ``h.Values'``; the plot shows it flipped up-down).
 
+    Notes
+    -----
+    Difference from MATLAB (an error corrected): for a matrix with fewer ROIs than
+    ``ROIinfo`` MATLAB took the distances of the first ROIs, not of those in the matrix.
+
     Raises
     ------
     ValueError
         The distance and correlation vectors differ in length (a zero correlation or two
-        ROIs at the same position; MATLAB's ``histogram2`` failed then).
+        ROIs at the same position; MATLAB's ``histogram2`` failed then), or ``corrmat`` has
+        fewer ROIs than ``ROIinfo`` and ``roi_index`` is not given.
     """
     cm = np.asarray(corrmat, dtype=np.float64)
     cm3 = cm.reshape(cm.shape[0], cm.shape[1], -1)
@@ -427,6 +435,13 @@ def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0)) -> Corr
     info = _roiinfo(_sites(proj_meta))
     ml = _concat_field(info, "ML_index")
     ap = _concat_field(info, "AP_index")
+    if roi_index is None and n == N_GRID_ROIS and ml.size == 824:
+        roi_index = np.arange(2, 820)
+    if roi_index is not None:
+        roi_index = np.asarray(roi_index, dtype=np.int64).ravel()
+        ml, ap = ml[roi_index], ap[roi_index]
+    if ml.size != n:
+        raise ValueError(f"{n} ROIs in corrmat but {ml.size} positions; give roi_index")
     valid = np.r_[False, False, np.ones(n - 2, bool)] if n == 824 else np.ones(n, bool)
     dist = _pdist2(ml, ap)
     vm = _matlab_logical(valid, dist.shape[0])
@@ -475,6 +490,7 @@ def wf_corrmat_plot(
     smoothed_img: bool = False,
     y_bin_limits=(0.0, 1.0),
     scale: float = 1.0,
+    roi_index=None,
 ):
     """Correlation-against-distance heat map with a half-maximum contour (WF_corrmat_plot).
 
@@ -486,7 +502,7 @@ def wf_corrmat_plot(
 
     Parameters
     ----------
-    corrmat, proj_meta, y_bin_limits
+    corrmat, proj_meta, y_bin_limits, roi_index
         As :func:`corr_distance_histogram`.
     contour
         Contour to reuse; default: computed from this histogram.
@@ -506,7 +522,7 @@ def wf_corrmat_plot(
     """
     import matplotlib.pyplot as plt
 
-    hist = corr_distance_histogram(corrmat, proj_meta, y_bin_limits)
+    hist = corr_distance_histogram(corrmat, proj_meta, y_bin_limits, roi_index=roi_index)
     if ax is None:
         fig, ax = plt.subplots(figsize=(4.7, 4.7))
     else:
@@ -527,12 +543,12 @@ def _title_from(sites, comment, paradigm, site_index=-1) -> str:
                      " ".join([*comment, *paradigm])])
 
 
-def plot_wf_corrmat(corrmat_all, proj_meta, *, comment=(), paradigm=()):
+def plot_wf_corrmat(corrmat_all, proj_meta, *, comment=(), paradigm=(), roi_index=None):
     """Figure of :func:`wf_corrmat`: one :func:`wf_corrmat_plot` panel per timepoint.
 
     The contour of the first timepoint is drawn on every panel; the title is
     ``projID Acode comments paradigms`` of the last site (as MATLAB, whose loop variable
-    was left at the last site).
+    was left at the last site). ``roi_index`` as in :func:`corr_distance_histogram`.
 
     Returns
     -------
@@ -546,7 +562,8 @@ def plot_wf_corrmat(corrmat_all, proj_meta, *, comment=(), paradigm=()):
     contour = None
     for t in range(n_tp):
         sl = cm[:, :, :, t] if cm.ndim == 4 else cm
-        contour, _, _ = wf_corrmat_plot(sl, proj_meta, contour=contour, ax=axes[0, t])
+        contour, _, _ = wf_corrmat_plot(sl, proj_meta, contour=contour, ax=axes[0, t],
+                                        roi_index=roi_index)
         if t == 0:
             axes[0, t].set_title(_title_from(_sites(proj_meta), _str_list(comment),
                                              _str_list(paradigm)))
@@ -565,6 +582,8 @@ class CorrmatRoiFilterResult(NamedTuple):
     keep_mask: np.ndarray  #: over the brain ROIs (818 for 818/824-ROI data)
     corrmat_all: np.ndarray  #: unfiltered matrices from :func:`wf_corrmat`
     total_rois: int  #: number of ROIs in ROIinfo
+    roi_index: np.ndarray  #: 0-based positions in ROIinfo of the rows of corrmat_all_filtered
+    roi_index_all: np.ndarray  #: the same for the rows of corrmat_all
 
 
 def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> CorrmatRoiFilterResult:
@@ -572,7 +591,8 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
 
     Computation of calliope ``21_Analysis/WF_corrmat_ROI_filter.m`` (plot:
     :func:`plot_wf_corrmat_roi_filter`): :func:`wf_corrmat` with ``corrmat_kwargs``, then
-    rows and columns whose ``Allen_acronym`` equals one of ``exclude_rois`` are removed.
+    rows and columns whose ``Allen_acronym`` equals one of ``exclude_rois`` are removed (of an
+    824-ROI ROIinfo also the six that are not in the brain grid, ROIs 1, 2 and 821:824).
 
     Parameters
     ----------
@@ -589,15 +609,10 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
 
     Notes
     -----
-    Suspected MATLAB bug kept: the keep mask has one entry per brain ROI (ROIs 3:820 of an
-    824-ROI ROIinfo, 818 entries) but is applied to the full correlation matrix (824 rows
-    when ``roi_mask`` is not given), so with 824 ROIs the mask is shifted by two ROIs and
-    the last six rows are always dropped.
-
-    Suspected MATLAB bug kept in the plot (:func:`plot_wf_corrmat_roi_filter`): the
-    distances of the filtered matrices are taken from the *first* ``n`` ROIs of the full
-    ROIinfo (MATLAB's logical index shorter than the distance matrix), not from the ROIs
-    that were kept, so the distance axis of the filtered histograms is misaligned.
+    Differences from MATLAB (errors corrected, they change numbers): with 824 ROIs MATLAB
+    applied the mask of the 818 brain ROIs to all 824 rows, so the ROIs left out were two
+    off; and :func:`plot_wf_corrmat_roi_filter` took the distances of the first ROIs of
+    ``ROIinfo``, not of those that were kept.
     """
     excl = _str_list(exclude_rois)
     corrmat_all, pm = wf_corrmat(proj_meta, **corrmat_kwargs)
@@ -608,12 +623,20 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
     acr = _cell_field(info, "Allen_acronym")
     keep = np.array([acr[i] not in excl for i in rr], dtype=bool)
     logger.info("Keeping %d out of %d ROIs", int(keep.sum()), keep.size)
+    n = corrmat_all.shape[0]
+    rows = np.arange(total)
+    if corrmat_kwargs.get("roi_mask") is not None:
+        rows = np.flatnonzero(_matlab_logical(corrmat_kwargs["roi_mask"], total))
+    elif n == N_GRID_ROIS and total == 824:
+        rows = rr
     if corrmat_all.size == 0:
-        return CorrmatRoiFilterResult(corrmat_all, pm, keep, corrmat_all, total)
-    m = _matlab_logical(keep, corrmat_all.shape[0])
+        return CorrmatRoiFilterResult(corrmat_all, pm, keep, corrmat_all, total, rows[:0], rows[:0])
+    if rows.size != n:
+        raise ValueError(f"{n} ROIs in the correlation matrix but {rows.size} in ROIinfo")
+    m = np.isin(rows, rr[keep])
     filt = corrmat_all[np.ix_(m, m, np.arange(corrmat_all.shape[2]),
                               np.arange(corrmat_all.shape[3]))]
-    return CorrmatRoiFilterResult(filt, pm, keep, corrmat_all, total)
+    return CorrmatRoiFilterResult(filt, pm, keep, corrmat_all, total, rows[m], rows)
 
 
 def plot_wf_corrmat_roi_filter(
@@ -651,7 +674,8 @@ def plot_wf_corrmat_roi_filter(
     factor = (n_act * (n_act - 1) / 2) / (n_ref * (n_ref - 1) / 2)
     baseline = None
     if contour_all_rois and excl:
-        h = corr_distance_histogram(result.corrmat_all[:, :, :, 0], result.proj_meta)
+        h = corr_distance_histogram(result.corrmat_all[:, :, :, 0], result.proj_meta,
+                                    roi_index=result.roi_index_all)
         sm = imgaussfilt(h.normalized_data, _HIST_SIGMA)
         baseline = CorrContour(sm, 0.5 * float(np.nanmax(sm)))
     fig, axes = plt.subplots(1, n_tp, squeeze=False, figsize=(3.5 * n_tp, 4))
@@ -665,7 +689,7 @@ def plot_wf_corrmat_roi_filter(
         else:
             c = None
         drawn, _, _ = wf_corrmat_plot(cmf[:, :, :, t], result.proj_meta, contour=c, ax=ax,
-                                      scale=factor)
+                                      scale=factor, roi_index=result.roi_index)
         if t == 0:
             reuse = drawn
             sites = _sites(result.proj_meta)
@@ -756,12 +780,12 @@ def wf_corrmat_matrix(
 
     Notes
     -----
-    Suspected MATLAB behaviour kept: empty ``Allen_acronym``/``name`` entries are removed
-    before ROI positions are taken, so with empty entries the positions shift; region
-    names match as substrings (``'SSp'`` also matches ``'SSp-bfd'``, ...). Median-division
-    stack boundaries as :func:`wf_corrmat`.
+    Region names match as substrings, as in MATLAB (``'SSp'`` also matches ``'SSp-bfd'``,
+    ...).
 
-    Differences from MATLAB: ordering 3 uses :func:`scipy.cluster.hierarchy.linkage`
+    Differences from MATLAB: ROIs without an acronym or name keep their place (MATLAB
+    removed them first, so all later ROIs got the activity of another one; an error,
+    corrected); median division as :func:`wf_corrmat`. Ordering 3 uses :func:`scipy.cluster.hierarchy.linkage`
     (``'average'``) and :func:`scipy.cluster.hierarchy.optimal_leaf_ordering`; MATLAB's
     ``optimalleaforder`` minimises the same sum of adjacent-leaf distances, but ties may be
     broken differently. Missing regions give a warning and a NaN row, as in MATLAB.
@@ -783,8 +807,8 @@ def wf_corrmat_matrix(
                 for s in sites]
         all_act = np.concatenate(acts, axis=1)
         info = _roiinfo(sites, tp)
-        acr = [a for a in _cell_field(info, "Allen_acronym") if a]
-        names = [a for a in _cell_field(info, "name") if a]
+        acr = _cell_field(info, "Allen_acronym")
+        names = _cell_field(info, "name")
         total = len(acr)
         rr = np.arange(2, 820) if total == 824 else np.arange(total)
         grouped = np.zeros((len(labels), all_act.shape[1]))
@@ -1104,15 +1128,14 @@ def wf_find_low_corrcoef(
     tp_list=None,
     cc_range=(0.0, 0.1),
     cc_th=None,
-    lower_triangle_only: bool = False,
+    lower_triangle_only: bool = True,
 ) -> FindLowCorrcoefResult:
     """Count how often each ROI takes part in pairs with a correlation in ``cc_range``.
 
     Computation of calliope ``21_Analysis/WF_findLowCorrcoef.m`` (plot:
     :func:`plot_roi_counts_by_location`). Per site and timepoint, entries with
-    ``cc_range[0] <= C <= cc_range[1]`` are kept (the others set to NaN), the matrix is
-    reduced with ``tril(C, -1)``, and every non-NaN position (row, column) counts once for
-    its row ROI and once for its column ROI. Counts are summed over timepoints and sorted
+    ``cc_range[0] <= C <= cc_range[1]`` in the strictly lower triangle count once for
+    their row ROI and once for their column ROI. Counts are summed over timepoints and sorted
     in descending order (ties in ascending ROI order).
 
     Parameters
@@ -1122,13 +1145,13 @@ def wf_find_low_corrcoef(
     site_id
         **0-based** sites (third dimension); default all.
     tp_list
-        Timepoints; only its **length** matters (see Notes). Default: all.
+        **0-based** timepoints (fourth dimension). Default: all.
     cc_range
         ``[min, max]`` inclusive. ``cc_th`` (deprecated in MATLAB) sets ``[0, cc_th]`` with a
         warning.
     lower_triangle_only
-        ``False`` (default) reproduces MATLAB (see Notes). ``True`` counts only the strictly
-        lower triangle, which is what the MATLAB comments describe.
+        ``True`` (default) counts every pair once. ``False`` reproduces the counts of MATLAB
+        (see Notes).
 
     Returns
     -------
@@ -1138,13 +1161,12 @@ def wf_find_low_corrcoef(
 
     Notes
     -----
-    Suspected MATLAB bugs kept by default (they change numbers):
+    Differences from MATLAB (errors corrected, they change numbers):
 
-    - ``tril(C, -1)`` writes **zeros**, not NaN, into the diagonal and upper triangle, and
-      ``find(~isnan(...))`` then counts all of those positions as well. Each ROI ``i``
-      (0-based, ``n`` ROIs) therefore gets ``n + 1`` extra counts per timepoint.
-    - The timepoint loop reads ``corrmat_all(:, :, site, tp_idx)`` with the loop counter, so
-      the first ``len(tp_list)`` timepoints are used whatever ``tp_list`` contains.
+    - ``tril(C, -1)`` writes zeros, not NaN, into the diagonal and upper triangle, and MATLAB
+      counted all of those positions as well: ``n + 1`` extra counts per ROI and timepoint
+      (``n`` ROIs).
+    - MATLAB used the first ``numel(tp_list)`` timepoints whatever ``tp_list`` contained.
     """
     cm = np.asarray(corrmat_all, dtype=np.float64)
     cm = cm.reshape(*cm.shape, *([1] * (4 - cm.ndim)))
@@ -1156,11 +1178,11 @@ def wf_find_low_corrcoef(
     if lo > hi:
         raise ValueError("cc_range must be [min, max] with min <= max")
     sites = list(range(cm.shape[2])) if site_id is None else [int(s) for s in np.ravel(site_id)]
-    n_tp = cm.shape[3] if tp_list is None else len(np.ravel(tp_list))
+    tps = range(cm.shape[3]) if tp_list is None else [int(t) for t in np.ravel(tp_list)]
     out = []
     for s in sites:
         idx_all = []
-        for t in range(n_tp):
+        for t in tps:
             c = cm[:, :, s, t].copy()
             c[~((c >= lo) & (c <= hi))] = np.nan
             if lower_triangle_only:
@@ -1546,7 +1568,8 @@ def wf_seedcorr(
     Activity: stacks selected by ``comment``/``paradigm``/``logic`` as :func:`wf_corrmat`;
     with ``running_state`` 'running'/'stationary' only frames with ``Running_smoothed``
     above / not above ``thresh_run`` (all frames, with a warning, when the field is
-    missing; the timepoint is skipped when no frame matches); optional median division.
+    missing; the timepoint is skipped when no frame matches); optional median division
+    (before the selection, see :func:`wf_corrmat`).
     Correlations are Pearson; when the activity has NaN, pairwise-complete.
 
     Parameters
@@ -1588,6 +1611,8 @@ def wf_seedcorr(
                 sessions = _sessions_to_use(rd, comment, paradigm, logic)
                 fr = _frame_selection(site, tp, sessions, "all", 0.0)
                 act = np.asarray(rd["act"], dtype=np.float64)
+                if median_div_on:
+                    act = _median_divide_stacks(act, rd)
                 sel = _matlab_logical(fr, act.shape[1])
                 act = act[:, sel]
                 if state != "all":
@@ -1603,8 +1628,6 @@ def wf_seedcorr(
                                            "skipped", state, s, tp)
                             continue
                         act = act[:, keep]
-                if median_div_on:
-                    act = _median_divide_stacks(act, rd)
                 pieces.append(act)
             if not pieces or sum(p.shape[1] for p in pieces) == 0:
                 n_roi = np.asarray(_rd_row(site, grp[0])["act"]).shape[0]

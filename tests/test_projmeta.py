@@ -124,8 +124,8 @@ def test_assign_processed_aux(fake_analysis):
     assert ext[100] == 1 and np.all(ext[101:301] == 0.5) and ext[301] == 0 and ext.size == 1000
     y = np.zeros(150)
     y[140:] = 1
-    (_, grown), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward")
-    assert grown.size == 341 and grown[340] == 1  # MATLAB grows the trace (kept)
+    (_, same), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward")
+    assert same.size == 150 and same[149] == 1  # the trace keeps its length
     out = assign_processed_aux(np.r_[0, 0, 1, 1, 0], ["do_nothing", "get_lick_times", "vis_speed"], "Lick")
     assert [o[0] for o in out] == ["Lick", "lickTimes", "vis_speed"]
     np.testing.assert_array_equal(out[1][1], [[2]])
@@ -176,6 +176,14 @@ def test_preprocess_widefield_activity(fake_analysis):
     np.testing.assert_allclose(out[1, :4], np.arange(4.0) + 10)
     np.testing.assert_array_equal(out[1, 4:], 0)  # NaN in the second stack: left at 0
     assert set(fake_analysis["psmooth"]) == {6250}
+
+
+def test_preprocess_widefield_activity_two_channels(fake_analysis):
+    """All stacks are kept, up to the length of the shorter channel."""
+    rois = [MatStruct(activity_ch525=np.zeros((0, 0)), activity_ch610=np.zeros((0, 0))),
+            MatStruct(activity_ch525=col(*np.arange(10.0)), activity_ch610=col(*np.arange(9.0)))]
+    out = preprocess_widefield_activity(rois, [4, 6], "_ch525")
+    np.testing.assert_allclose(out, [np.arange(9.0) + 10])
 
 
 def _wf_rois():
@@ -252,7 +260,8 @@ def test_pm_expids():
     np.testing.assert_array_equal(pm_expids(pm), [[10, 11], [20, np.nan]])
     np.testing.assert_array_equal(pm_expids(pm, flat=True), [[10, 20, 11]])  # column-major
     np.testing.assert_array_equal(pm_expids(pm, tps=[0]), [[10], [20]])
-    np.testing.assert_array_equal(pm_expids(pm, site_ids=[0]), pm_expids(pm))  # ignored, as MATLAB
+    np.testing.assert_array_equal(pm_expids(pm, site_ids=[0]), [[10, 11]])
+    np.testing.assert_array_equal(pm_expids(pm, site_ids=[1]), [[20]])
 
 
 def test_pm_info():
@@ -273,7 +282,12 @@ def test_act2mat_and_trig2snps():
     assert res.actmat.shape == (5, 5)
     np.testing.assert_array_equal(res.ind_roi_in_layer, [0, 1, 0, 1, 2])
     np.testing.assert_array_equal(res.ind_layer, [0, 0, 1, 1, 1])
-    assert not res.spksmat.any() and not res.fissamat.any()  # never filled in MATLAB (kept)
+    assert np.isnan(res.spksmat).all() and np.isnan(res.fissamat).all()  # not in this proj_meta
+    pm[0, 0].rd[1, 0]["spks"] = np.full((3, 5), 2.0)
+    pm[0, 0].rd[0, 0]["act_fissa"] = np.full((2, 5), 3.0)
+    res = act2mat(pm, 0, 0)
+    assert np.isnan(res.spksmat[:2]).all() and (res.spksmat[2:] == 2).all()
+    assert (res.fissamat[:2] == 3).all() and np.isnan(res.fissamat[2:]).all()
     assert act2mat(pm, 1, 0).actmat.shape == (0, 0)
 
     rd = grid_struct_array({(0, 0): MatStruct(act=np.arange(50.0).reshape(1, 50), nbr_frames=np.array([[50]]),
@@ -374,9 +388,10 @@ def test_align_aux_channels():
         align_aux_channels(chans, [0, 0, 1], [0, 2])
     with pytest.raises(RuntimeError):
         align_aux_channels([["A", "B"], ["A"]], [0, 0], [0])
-    with pytest.raises(RuntimeError):  # MATLAB's test only fires for a single non-matching channel
+    with pytest.raises(RuntimeError):
         align_aux_channels([["A"], ["B"]], [0, 0], [0])
-    align_aux_channels([["A", "B"], ["C", "D"]], [0, 0], [0])  # passes in MATLAB too
+    with pytest.raises(RuntimeError, match="another one"):
+        align_aux_channels([["A", "B"], ["B", "A"]], [0, 0], [0])
 
 
 def test_exp_type_and_local_functions(tmp_path):
@@ -435,11 +450,11 @@ def test_heeg_proj_meta(tmp_path, monkeypatch):
     f2.mkdir()
     (f1 / "S1-T100.ini").write_text("[main]\np.a = 1\nMM.b = 2\neye_tracking_only = 1\n")
     (f2 / "S1-T103.ini").write_text("[main]\np.a = 3\nMM.b = 4\n")
-    pm = heeg_proj_meta("PRJ", "u", el, [1, 2], [100, 103], [[100, 100], [100, 102], [103, 103]], [f1, f2])
+    pm = heeg_proj_meta("PRJ", "u", el, [1, 2], [100, 103], [[100, 100], [100, 102], [103, 103]], [f1, f1, f2])
     s0, s1 = pm.ravel()
     assert s0.rd.shape == (1, 2) and s0.rd[0, 1].kind == "eye" and s0.rd[0, 1].file == "S1-T101.json"
     assert s0.paradigm.tolist() == [["p0", "p1"]] and s0.Acode == "1  2"
-    assert s1.rd[0, 0].kind == "eye"  # eye-tracking-only stays on for later sites (kept)
+    assert s1.rd[0, 0].kind == "eeg" and s1.rd[0, 0].file == "S1-T103.txt"
     np.testing.assert_array_equal(s1.ExpGroup, [[103]])
 
 

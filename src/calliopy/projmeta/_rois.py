@@ -101,26 +101,29 @@ def preprocess_widefield_activity(rois, nbr_frames, wf_names_endings: str = "") 
     nbr_frames : array of int
         Frames per stack.
     wf_names_endings : str, default ''
-        Channel ending such as '_ch525'. With an ending, MATLAB uses one segment of
-        ``min(nbr_frames, len(ROIs(3).activity_ch525), len(ROIs(3).activity_ch610))``
-        frames (third ROI, both channel names hard-coded); kept.
+        Channel ending such as '_ch525'. With an ending, the frames that every channel has
+        are used.
 
     Returns
     -------
     numpy.ndarray
         [nROIs x nFrames] smoothed activity (not divided by F0).
+
+    Notes
+    -----
+    Difference from MATLAB (an error corrected): of a two-channel recording with several
+    stacks MATLAB kept only as many frames as the shortest stack has, from the start.
     """
     psmooth = analysis("psmooth")
     items = elements(rois)
     act = _activity_rows(items, "activity" + wf_names_endings)
     nf = np.atleast_1d(np.asarray(nbr_frames, dtype=np.int64)).ravel()
-    if not wf_names_endings:
-        edges = np.concatenate(([0], np.cumsum(nf)))
-    else:
-        r3 = items[2]
-        m = int(min(nf.min(), np.asarray(r3["activity_ch525"]).shape[0], np.asarray(r3["activity_ch610"]).shape[0]))
-        edges = np.array([0, m])
-        act = act[:, :m]
+    edges = np.concatenate(([0], np.cumsum(nf)))
+    if wf_names_endings:
+        n_frames = [max((np.size(r[f]) for r in items if f in r), default=0)
+                    for f in items[0] if f.startswith("activity_")]
+        edges = np.minimum(edges, min(n_frames))
+        act = act[:, : edges[-1]]
     out = np.zeros(act.shape)
     for s in range(len(edges) - 1):
         sl = slice(int(edges[s]), int(edges[s + 1]))

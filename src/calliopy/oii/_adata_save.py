@@ -9,7 +9,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any
 
-from ..io import MatStruct, save_mat
+from ..io import MatStruct, save_mat, update_mat
 
 __all__ = ["save_analyze_oii_fourier_results"]
 
@@ -21,8 +21,8 @@ def save_analyze_oii_fourier_results(adata_path: str | PathLike, result: Any) ->
 
     MATLAB creates the folder and writes ``Adata-S1-T<ExpID>.mat`` there with the single
     variable ``result`` (``Ibv``, ``FourierSpecs``, ``Power``, ``Phase``, ``PhaseMap``,
-    ``PhaseMapHor``, ``PhaseMapVer``, ``PhaseHor``, ``PhaseVer``), with a plain ``save``:
-    an existing file is replaced as a whole. Here the same.
+    ``PhaseMapHor``, ``PhaseMapVer``, ``PhaseHor``, ``PhaseVer``). In an existing file only
+    ``result`` is replaced or added.
 
     Parameters
     ----------
@@ -38,12 +38,16 @@ def save_analyze_oii_fourier_results(adata_path: str | PathLike, result: Any) ->
 
     Notes
     -----
-    Kept from MATLAB: any other variable of an existing file at that path is lost (MATLAB
-    ``save`` without ``-append``). v7.3 only (MATLAB used its default format).
+    Difference from MATLAB (an error corrected): MATLAB saved without ``-append``, so all
+    other variables of an existing file were lost. v7.3 only (MATLAB used its default
+    format).
     """
     res = result.result if hasattr(result, "result") and not isinstance(result, Mapping) else result
     path = Path(adata_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_mat(path, {"result": MatStruct(res)})
+    if path.exists():
+        update_mat(path, {"result": MatStruct(res)})
+    else:
+        save_mat(path, {"result": MatStruct(res)})
     logger.info(" * Saved maps!")
     return path
