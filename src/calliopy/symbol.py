@@ -2,8 +2,8 @@
 
 The calliope hummingbird has the name of the muse. As in the symbol of pyRIS everything is a stiff line that
 turns about a pin: the feathers of each wing, whose pins lie along its arm. The outer feather is the longest
-and forms the front edge, the others get shorter towards the body. The wings are half open at first, open and
-beat once, the front edge ahead and the other feathers after it. At the end they fold to half again.
+and forms the front edge, the others get shorter towards the body. The wings slope down at first, open and
+beat once, the front edge ahead and the other feathers after it. At the end they fold down again.
 
 This module is not in :mod:`calliopy.app`, because it has to be there before that is loaded, which takes longest.
 """
@@ -33,12 +33,12 @@ SCALE = 0.88  # of the wings on the tile, so that they stay on it also when they
 SHOULDER = 9, 146  # from the middle of the tile, and from its top
 ARM = 20  # length of the part of the wing with the pins
 FRONT, FAN = 36, 78  # degrees: the front edge above the horizontal, and from there to the innermost feather
-FOLDED, HALF = -83, 0.6  # degrees of the feathers when folded, and how far open the wings are at the start and the end
+FOLDED, FOLDED_FAN = -45, 47  # the same at the start and the end: still spread, otherwise only lines are left
 
 SIDE = 320  # px on the screen
 PICTURE = 16  # ms from one picture to the next
 SIZES = 16, 24, 32, 48, 64, 128, 256  # px of the pictures in calliopy.ico
-FADE, SHUT, OPENING, FOLDING, OPEN = 120, 60, 1000, 450, 300  # ms: comes up half open, stays so, opens or folds, stays, goes
+FADE, SHUT, OPENING, FOLDING, OPEN = 120, 60, 1000, 450, 300  # ms: comes up folded, stays so, opens or folds, stays, goes
 
 
 @cache
@@ -57,16 +57,16 @@ def _smooth(x: float) -> float:
 
 
 def _beat(time: float) -> float:
-    """Degrees by which the one beat (``time`` 0 to 1) turns a feather: up, then further down, and back."""
+    """Degrees by which the one beat (``time`` 0 to 1) turns a feather: up, down, and back."""
     if not 0 < time < 1:
         return 0
-    return 36 * math.sin(math.pi * time) * (math.sin(2 * math.pi * time) - 0.4 * math.sin(math.pi * time))
+    return 46 * math.sin(math.pi * time) * (math.sin(2 * math.pi * time) - 0.08 * math.sin(math.pi * time))
 
 
 def paint_symbol(p: QtGui.QPainter, opening: float, beat: float = 0, small: bool = False) -> None:
     """The symbol on its tile, in units of the tile.
 
-    ``opening``: 0 folded, 1 the symbol. ``beat``: time within the beat, 0 and from 1.2 on at rest.
+    ``opening``: 0 folded, 1 the symbol. ``beat``: time within the beat, 0 and from 1.1 on at rest.
     ``small``: for a small icon.
     """
     window, front, inner = (QtGui.QColor(COLOR[role]) for role in ("window", "accent", "accent_pressed"))
@@ -78,10 +78,11 @@ def paint_symbol(p: QtGui.QPainter, opening: float, beat: float = 0, small: bool
     p.translate(TILE / 2, TILE / 2)
     p.scale(SCALE, SCALE)
     p.translate(0, SHOULDER[1] - TILE / 2)
+    front_edge, fan = (a + (b - a) * opening for a, b in ((FOLDED, FRONT), (FOLDED_FAN, FAN)))
     for at, length, width in feathers(small):
-        turned = _beat(beat - 0.15 * at)  # the inner ones follow the front edge
-        angle = FOLDED + (FRONT - FAN * at + turned - FOLDED) * opening
-        arm = -60 + (FRONT + _beat(beat) + 60) * opening
+        turned = _beat(beat - 0.1 * at)  # the inner ones follow the front edge
+        angle = front_edge - fan * at + turned * opening
+        arm = front_edge + _beat(beat) * opening
         pin = [ARM * (1 - at) * f(math.radians(arm)) for f in (math.cos, math.sin)]
         tip = [length * f(math.radians(angle)) for f in (math.cos, math.sin)]
         color = QtGui.QColor.fromRgbF(*(a + (b - a) * at for a, b in
@@ -150,9 +151,9 @@ class Film(QtWidgets.QWidget):
         picture = QtGui.QPicture()
         p = QtGui.QPainter(picture)
         if closing:
-            paint_symbol(p, 1 - (1 - HALF) * _smooth(progress))
+            paint_symbol(p, 1 - _smooth(progress))
         else:
-            paint_symbol(p, HALF + (1 - HALF) * _smooth(progress / 0.45), 1.2 * max(progress - 0.2, 0) / 0.8)
+            paint_symbol(p, _smooth(progress / 0.45), 1.1 * max(progress - 0.2, 0) / 0.8)
         p.end()
         return picture
 

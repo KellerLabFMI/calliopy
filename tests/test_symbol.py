@@ -51,13 +51,13 @@ def drawn(picture):
 
 @pytest.mark.parametrize("closing", [False, True])
 def test_the_wings_stay_wings_and_on_their_tile(closing):
-    film, folded = symbol.Film(closing), drawn(painted(0)).mean()
+    film, opened = symbol.Film(closing), drawn(painted(1)).mean()
     for i in range(len(film.pictures)):
         film.picture = i
         wings = drawn(pixels_of(film))
         assert not wings[:, :3].any() and not wings[:, -3:].any() and not wings[:3].any() and not wings[-3:].any()
         assert np.abs(wings.astype(int) - wings[:, ::-1]).mean() < 0.002  # the two are the same
-        assert wings.mean() > 1.8 * folded, i  # never folded so far that only lines are left
+        assert wings.mean() > 0.6 * opened, i  # never folded so far that only lines are left
     assert pixels_of(film)[0, 0, 3] == 0  # the corners are round
 
 
@@ -66,7 +66,7 @@ def test_they_beat_once_and_come_to_rest():
     for i in range(len(film.pictures)):
         film.picture = i
         wings = drawn(pixels_of(film))
-        heights.append(256 - np.flatnonzero(wings.any(axis=1))[0])  # of the tips
+        heights.append(-round(np.nonzero(wings)[0].mean()))  # of the middle of the wings
     steps = [s for s in np.sign(np.diff(heights)) if s]
     assert [a for a, b in zip(steps, steps[1:] + [0], strict=True) if a != b] == [1, -1, 1]  # up, down, up
     assert np.abs(pixels_of(film) - painted(1)).mean() < 0.5
