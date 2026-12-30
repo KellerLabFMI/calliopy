@@ -158,7 +158,7 @@ class CalliopyWindow(qt.Window):
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
         self.viewers: list[subprocess.Popen] = []  # data viewers that were opened
-        self.animation = False  # the bird folds its wings at the end
+        self.animation = False  # the wings fold at the end
         self.signed_in_as = ""
         self._shown_for = ""  # person whose own user was selected after signing in
         self.explog_problem = "nobody is signed in" if session.site.account else ""
@@ -1592,7 +1592,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     threaded : bool, default True
         Run long steps in a worker thread.
     animation : bool, default False
-        Show the bird that folds its wings after the last window was closed.
+        Show the wings that fold after the last window was closed.
 
     Returns
     -------

@@ -72,7 +72,7 @@ def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="e
     starts with "process present stacks only" checked; ``block=False`` returns without
     running the event loop (:meth:`CalliopyWindow.mainloop` does it). Returns the
     :class:`CalliopyWindow`. PySide6 is imported only when this is called.
-    ``animation=False`` leaves out the bird that opens before the window is there and folds after it.
+    ``animation=False`` leaves out the wings that open before the window is there and fold after it.
     """
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
