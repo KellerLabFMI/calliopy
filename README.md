@@ -53,8 +53,10 @@ The space bar plays, the arrow keys step by one frame, with Shift by ten.
 
 - **Registered images:** two-photon images are shown as the registration in the adata file moves them. Load finds that file;
   by hand give `--adata FILE --stacks ID,ID,...`. View > "Show unregistered images" shows them as recorded.
-- **Areas:** "Add area" puts a rectangle on an image. Its mean in every frame is drawn above the aux traces, again after
+- **Areas:** after "Add area", drag from corner to corner on an image. The mean of the area in every frame is drawn above the aux traces, again after
   each move.
+- **Contrast:** set once for all layers of a channel and the whole recording; "Contrast" shows the histograms to change it.
+- **Proportions:** two-photon images are shown as squares; View > "Two-photon images as squares" off shows their pixels.
 - **View menu:** the average of all frames, and the first against the last frames.
 - **Export menu:** the image as shown (PNG), its values (TIFF), the activity of the areas (CSV), and a video (MP4, H.264).
 

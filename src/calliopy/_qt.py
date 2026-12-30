@@ -16,10 +16,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCalendarWidget,
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -110,6 +113,16 @@ class Window(QWidget):
         application().exec()
 
 
+class _RowPainter(QStyledItemDelegate):
+    """The state of a row keeps its colour also when the row is chosen."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        color = index.data(Qt.ItemDataRole.ForegroundRole)
+        if color is not None:
+            option.palette.setBrush(QPalette.ColorRole.HighlightedText, color)
+
+
 class TextList(QTreeWidget):
     """A list of lines, each with a state at its right end: a word in the colour of its role.
 
@@ -127,6 +140,12 @@ class TextList(QTreeWidget):
         self.setColumnCount(2)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if several
                               else QAbstractItemView.SelectionMode.SingleSelection)
+        # The chosen rows stand out without the accent, which is for the main action
+        colors = self.palette()
+        colors.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["border"]))
+        colors.setColor(QPalette.ColorRole.HighlightedText, QColor(COLOR["text"]))
+        self.setPalette(colors)
+        self.setItemDelegate(_RowPainter(self))
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(False)
@@ -180,6 +199,70 @@ class TextList(QTreeWidget):
         if rows:
             self.scrollToItem(self.topLevelItem(rows[0]))
         self._quiet = False
+
+
+class TickList(QWidget):
+    """A list of lines to tick, with "Select all" above them. For the rest as :class:`TextList`."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.everything = QCheckBox("Select all")
+        self.everything.clicked.connect(self._all)
+        self._boxes: list[QCheckBox] = []
+        lines = QWidget()
+        self._lines = QVBoxLayout(lines)
+        self._lines.setContentsMargins(0, 0, 0, 0)
+        self._lines.addStretch(1)
+        area = QScrollArea()
+        area.setWidget(lines)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SIZE["gap"])
+        layout.addWidget(self.everything)
+        layout.addWidget(area, 1)
+        self.fill([])
+
+    def fill(self, texts: Sequence[str]) -> None:
+        """Show ``texts``, none of them ticked; nothing happens when they are shown already."""
+        if list(texts) == self.texts() and texts:
+            return
+        for box in self._boxes:
+            box.hide()
+            box.deleteLater()
+        self._boxes = []
+        for row, text in enumerate(texts):
+            box = QCheckBox(text.replace("&", "&&"))
+            box.setProperty("line", text)
+            box.clicked.connect(self._clicked)
+            self._lines.insertWidget(row, box)
+            self._boxes.append(box)
+        self.everything.setChecked(False)
+        self.everything.setEnabled(bool(texts))
+
+    def _clicked(self) -> None:
+        self.everything.setChecked(all(box.isChecked() for box in self._boxes))
+        self.changed.emit()
+
+    def _all(self, on: bool) -> None:
+        for box in self._boxes:
+            box.setChecked(on)
+        self.changed.emit()
+
+    def texts(self) -> list[str]:
+        return [box.property("line") for box in self._boxes]
+
+    def chosen(self) -> list[int]:
+        return [row for row, box in enumerate(self._boxes) if box.isChecked()]
+
+    def choose(self, rows: Sequence[int]) -> None:
+        """Tick exactly these rows."""
+        for row, box in enumerate(self._boxes):
+            box.setChecked(row in rows)
+        self.everything.setChecked(bool(self._boxes) and all(box.isChecked() for box in self._boxes))
 
 
 class Choice(QComboBox):

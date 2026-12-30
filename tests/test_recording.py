@@ -109,6 +109,14 @@ def test_frames_that_do_not_fit_are_told(tmp_path):
     rec = open_recording(path)
     assert "60 are in the file" in rec.problems[0] and rec.series["ch525"].linked
 
+    for n in (79, 74):  # the scanner does not stop at once after the last saved frame
+        some = tmp_path / str(n)
+        some.mkdir()
+        path = _aux(some, 1000.0, **_signals(1000.0))
+        _bin(some / "S1-T7_ch525.bin", n)
+        rec = open_recording(path)
+        assert rec.problems == [] and np.isfinite(rec.series["ch525"].times).all()
+
 
 def test_without_a_signal_the_images_open_but_are_not_linked(tmp_path):
     path = _aux(tmp_path, 1000.0, Running=np.zeros(1000))

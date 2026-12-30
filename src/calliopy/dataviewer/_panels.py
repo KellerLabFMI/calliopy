@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from ..data import FrameSeries, Recording
 from ..labstyle import COLOR, Panel, StatusDot, icon, plot_pen, set_kind
 from ._analysis import Progress
-from ._engine import Trace
+from ._engine import Trace, good_levels
 from ._export import Strip
 
 _SHOWN_AT_FIRST = 6  # aux channels
@@ -39,21 +39,48 @@ def color_tables() -> dict[str, np.ndarray]:
     return {**tables, **{f"{name}, inverted": lut[::-1] for name, lut in tables.items()}}
 
 
-class ImageView(Panel):
-    """An image with its histogram, on which the contrast is set."""
+class _ImageBox(pyqtgraph.ViewBox):
+    """The place of an image. While ``drawing`` is on, dragging draws a rectangle instead of moving the image."""
 
-    def __init__(self, title: str):
+    drawn = Signal(object)  # QRectF in pixels
+
+    def __init__(self):
+        super().__init__(lockAspect=True, invertY=True, enableMenu=False)
+        self.drawing = False
+
+    def mouseDragEvent(self, event, axis=None) -> None:
+        if not self.drawing or event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDragEvent(event, axis)
+            return
+        event.accept()
+        self.updateScaleBox(event.buttonDownPos(), event.pos())
+        if event.isFinish():
+            self.rbScaleBox.hide()
+            corners = self.mapToView(event.buttonDownPos()), self.mapToView(event.pos())
+            self.drawn.emit(QRectF(*corners).normalized())
+
+
+class ImageView(Panel):
+    """An image, and its histogram on which the contrast is set, hidden at first.
+
+    The contrast never follows the images: it stays until the user changes it. ``square``: the image is shown
+    as a square whatever its pixels are, as a two-photon microscope scans it.
+    """
+
+    def __init__(self, title: str, square: bool = False):
         super().__init__(title)
         self.title = title
+        self.square = square
+        self._shape: tuple[int, int] | None = None
         self.image = pyqtgraph.ImageItem(axisOrder="row-major")
         self.histogram = pyqtgraph.HistogramLUTItem(self.image)
         self.histogram.gradient.hide()  # and it must not put its own colors into the image when it is laid out
         self.histogram.gradient.sigGradientChanged.disconnect(self.histogram.gradientChanged)
         self.set_colors(color_tables()["Grey"])
-        area = pyqtgraph.GraphicsLayoutWidget()
-        self.view = area.addViewBox(lockAspect=True, invertY=True, enableMenu=False)
+        area = self._area = pyqtgraph.GraphicsLayoutWidget()
+        self.view = _ImageBox()
+        area.addItem(self.view, 0, 0)
         self.view.addItem(self.image)
-        area.addItem(self.histogram)
         self.body.addWidget(area, 1)
 
     @property
@@ -68,27 +95,56 @@ class ImageView(Panel):
     def set_values(self, image: np.ndarray) -> None:
         first = self.values is None
         self.image.setImage(image, autoLevels=False)
-        if first:
-            self.adjust_contrast()
-            self.view.autoRange(padding=0)
+        if self._shape != image.shape[:2]:
+            self._shape = image.shape[:2]
+            self.set_square(self.square)
+        if first and self.image.levels is None:
+            self.set_levels(*good_levels([image]))
+
+    @property
+    def pixel(self) -> float:
+        """Width of a pixel on the screen by its height."""
+        return self._shape[0] / self._shape[1] if self.square and self._shape else 1.0
+
+    def set_square(self, on: bool) -> None:
+        self.square = on
+        self.view.setAspectLocked(True, self.pixel)
+        self.view.autoRange(padding=0)
+
+    def set_levels(self, low: float, high: float) -> None:
+        self.image.setLevels((low, high))
+        self.histogram.setLevels(low, high)
+        room = (high - low) / 2
+        self.histogram.setHistogramRange(low - room, high + room, padding=0)  # and it stays
+
+    def show_histogram(self, on: bool) -> None:
+        shown = self.histogram.scene() is not None
+        if on and not shown:
+            self._area.addItem(self.histogram, 0, 1)
+        elif shown and not on:
+            self._area.removeItem(self.histogram)
 
     def set_colors(self, lut: np.ndarray) -> None:
         self.lut = lut
         self.image.setLookupTable(lut)
 
-    def adjust_contrast(self) -> None:
-        """Black and white at the 0.5th and 99.7th percentile of the image on the screen."""
-        if self.values is not None:
-            low, high = np.nanpercentile(self.values, (0.5, 99.7))
-            self.histogram.setLevels(low, max(high, low + 1))
-            self.histogram.autoHistogramRange()
+
+def link_contrast(views: list[ImageView]) -> None:
+    """What the user drags on one histogram counts for all of these."""
+    def follow(source: ImageView) -> None:
+        for view in views:
+            if view is not source and view.levels != source.levels:
+                view.histogram.setLevels(*source.levels)
+
+    for view in views:
+        view.histogram.sigLevelsChanged.connect(lambda _=None, view=view: follow(view))
 
 
 class ImagePanel(ImageView):
     """The images of one series and the number of the frame."""
 
     def __init__(self, series: FrameSeries):
-        super().__init__(series.name)
+        super().__init__(series.name, square=series.kind == "two-photon")
         self.series = series
         self.shown: tuple | None = None  # frame, average and registered or not, on the screen
         self.pending: tuple[tuple, Future] | None = None
@@ -98,7 +154,11 @@ class ImagePanel(ImageView):
         self.frame_box.setPrefix("Frame ")
         self.frame_box.setSuffix(f" of {series.n_frames}")
         self.area_button = QPushButton("Add area")
-        self.area_button.setToolTip("Show the mean of an area in every frame as a trace. This reads the whole file once.")
+        self.area_button.setCheckable(True)
+        self.area_button.setToolTip("Drag on the image, from one corner to the other. The mean of the area in every frame "
+                                    "becomes a trace. This reads the whole file once.")
+        self.area_button.toggled.connect(self._draw_area)
+        self.view.drawn.connect(lambda _: self.area_button.setChecked(False))
         self.state = StatusDot()
         row = QHBoxLayout()
         row.addWidget(self.frame_box)
@@ -106,6 +166,14 @@ class ImagePanel(ImageView):
         row.addStretch()
         row.addWidget(self.state)
         self.body.addLayout(row)
+
+    def _draw_area(self, on: bool) -> None:
+        self.view.drawing = on
+        self.area_button.setText("Drag on the image" if on else "Add area")
+        self.view.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+        for item in self.view.addedItems:
+            if isinstance(item, pyqtgraph.ROI):
+                item.translatable = not on  # an area can also be drawn on top of another one
 
     def show_position(self, frame: int | None, registered: bool) -> None:
         """Say which frame belongs to the present time, and whether it is registered."""
@@ -257,16 +325,13 @@ class TracePanel(Panel):
         return item
 
     # ------------------------------------------------------------------ areas
-    def add_area(self, panel: ImagePanel) -> Area:
-        """A rectangle in the middle of what is seen of an image, for the user to move."""
+    def add_area(self, panel: ImagePanel, place: QRectF) -> Area:
+        """The rectangle ``place`` (in pixels) of an image; the user can move it and change its size."""
         height, width = panel.series.data.shape[:2]
-        seen = panel.view.viewRect().intersected(QRectF(0, 0, width, height))
-        if seen.isEmpty():
-            seen = QRectF(0, 0, width, height)
-        size = max(min(seen.width(), seen.height()) / 10, 2)
+        place = place.intersected(QRectF(0, 0, width, height))
         pen = plot_pen(self._numbers)
         self._numbers += 1
-        roi = pyqtgraph.RectROI([seen.center().x() - size / 2, seen.center().y() - size / 2], [size, size], pen=pen,
+        roi = pyqtgraph.RectROI([place.x(), place.y()], [place.width(), place.height()], pen=pen,
                                 maxBounds=QRectF(0, 0, width, height))
         panel.view.addItem(roi)
         curve = self.area_plot.plot(pen=pen, connect="finite")

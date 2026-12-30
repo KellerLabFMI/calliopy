@@ -217,16 +217,21 @@ def _image_files(aux_file: Path, files: Sequence[Path] | None) -> tuple[list[Pat
     return [p for p in images if p.suffix == ".bin"], [p for p in images if p.suffix == ".wid"], eyes, videos
 
 
+_EXTRA_FRAMES = 6  # so many frames may the scanner go on after the last saved one: it does not stop at once
+
+
 def _match_scanner(starts: np.ndarray, n: int, name: str, problems: list[str]) -> np.ndarray:
     """Times for ``n`` saved frames from the ``starts`` in the galvo signal, by the rules of load_exp."""
     if starts.size == n:
         return starts
-    steps = np.diff(starts)
+    steps = np.diff(starts[:n])  # what the scanner does after the last saved frame does not matter
     regular = steps.size > 0 and np.max(steps) / np.median(steps) < 1.5
     if starts.size > n:
-        if starts.size > n + 1 or not regular:
+        if starts.size > n + _EXTRA_FRAMES:
             problems.append(f"{name}: the scanner made {starts.size} frames, {n} are in the file; "
                             "taken as the first ones")
+        elif n > 1 and not regular:
+            problems.append(f"{name}: the scanner signal has gaps; the times of the frames may be wrong")
         return starts[:n]
     if regular:
         problems.append(f"{name}: the scanner signal has only {starts.size} of the {n} frames in the file; "

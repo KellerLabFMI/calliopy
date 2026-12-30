@@ -14,6 +14,7 @@ from ..data import FrameSeries, Recording
 
 _TEXT = {".ini", ".ach", ".txt", ".csv", ".json", ".log", ".xml", ".yaml", ".yml", ".md"}
 _STACK = re.compile(r"(S\d+-T\d+)")
+_CONTRAST_FRAMES = 6  # of each series
 _UNLINKED_RATE = 15.0  # frames per second of images without a time, when they are played
 
 
@@ -56,6 +57,28 @@ def mean_image(series: FrameSeries, frame: int, n: int = 1, *, registered: bool 
     first = max(frame - n // 2, 0)
     images = series.images(first, max(frame - n // 2 + n, 1), registered=registered)
     return np.mean(images, axis=2, dtype=np.float32)
+
+
+def channel(series: FrameSeries) -> str:
+    """The name without the layer: all layers of a channel are shown with the same contrast."""
+    return series.name.split(" layer ")[0]
+
+
+def good_levels(images) -> tuple[float, float]:
+    """Black and white at the 0.5th and 99.7th percentile of these images."""
+    low, high = np.nanpercentile(np.concatenate([np.ravel(i) for i in images]), (0.5, 99.7))
+    return float(low), float(max(high, low + 1))
+
+
+def contrast(series: Iterable[FrameSeries]) -> dict[str, tuple[float, float]]:
+    """Black and white for each :func:`channel`, from a few frames of the whole recording, so that they
+    hold for all of it."""
+    samples: dict[str, list[np.ndarray]] = {}
+    for s in series:
+        frames = np.linspace(0, s.n_frames - 1, _CONTRAST_FRAMES + 2)[1:-1] if s.n_frames else np.empty(0)
+        for frame in np.unique(frames.astype(int)):
+            samples.setdefault(channel(s), []).append(s.image(frame))
+    return {name: good_levels(images) for name, images in samples.items()}
 
 
 def load_channels(rec: Recording, channels: Sequence[int], block: int = 1 << 20) -> np.ndarray:
@@ -115,7 +138,8 @@ class Position:
         self.linked = [n for n, s in rec.series.items() if s.linked]
         self.loose = {n: 0 for n, s in rec.series.items() if not s.linked and s.n_frames}
         known = [np.nanmin(rec.series[n].times) for n in self.linked]
-        self.time = float(min(known)) if known else 0.0
+        # the first image, or a little later, when all layers and what started with them have one
+        self.time = float(max(t for t in known if t < min(known) + 1)) if known else 0.0
         self._rest = 0.0
 
     @property
