@@ -1,0 +1,234 @@
+"""The list of jobs of the calliopy window: order, estimated time, removing, closing."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+
+import numpy as np
+import pytest
+from qt_helpers import errors, info_text
+from test_app_session import site  # noqa: F401  (fixture)
+from test_app_window import choose, open_window, state  # noqa: F401  (fixture)
+from unprotected import raw_data_open
+
+import calliopy.app as kpkg
+from calliopy.app import _twophoton
+from calliopy.app._dispatch import ExpResult
+from calliopy.app._jobs import Job, JobList, duration_text
+from calliopy.app._site import check_unchanged, file_state
+from calliopy.twophoton._streaming import ArrayFrames
+
+
+def wait_for(what, timeout=20):
+    end = time.monotonic() + timeout
+    while not what():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+class Steps:
+    """Stands for a step: each experiment waits until it is let go."""
+
+    def __init__(self):
+        self.started, self.go = [], threading.Semaphore(0)
+
+    def __call__(self, exp_id):
+        self.started.append(exp_id)
+        assert self.go.acquire(timeout=20)
+        return [ExpResult(exp_id, ("step",), None, None)]
+
+
+# ---------------------------------------------------------------- without a window
+def test_jobs_run_one_after_the_other():
+    step, ended = Steps(), []
+    jobs = JobList(ended.append)
+    first, second, third = Job("A", "a", [1, 2], step), Job("B", "b", [3], step), Job("C", "a", [4], step)
+    for job in (first, second, third):
+        jobs.add(job)
+    wait_for(lambda: step.started == [1])
+    assert jobs.held([1, 2, 3, 9]) == {1: "A", 2: "A", 3: "B"} and jobs.held([1, 3], "b") == {3: "B"}
+    jobs.remove(third)  # has not begun
+    step.go.release()
+    wait_for(lambda: step.started == [1, 2])
+    assert jobs.held([1, 2]) == {2: "A"}
+    step.go.release(2)
+    wait_for(lambda: not jobs.works)
+    assert step.started == [1, 2, 3] and ended == [first, second] and jobs.jobs == [first, second]
+    jobs.add(Job("D", "a", [5], step))  # after all had ended
+    step.go.release()
+    wait_for(lambda: len(ended) == 3)
+    jobs.forget_ended(1)
+    assert [j.title for j in jobs.jobs] == ["D"]
+
+
+def test_a_running_job_stops_after_the_present_experiment():
+    step, ended = Steps(), []
+    jobs = JobList(ended.append)
+    job = Job("A", "a", [1, 2, 3], step)
+    jobs.add(job)
+    wait_for(lambda: step.started == [1])
+    jobs.remove(job)
+    step.go.release()
+    wait_for(lambda: ended == [job])
+    assert job.state == "stopped" and job.n_done == 1 and step.started == [1]
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_errors(stop):
+    def run(exp_id):
+        if exp_id == 1:
+            raise OSError("no file")
+        return [ExpResult(exp_id, (), None, None)]
+
+    jobs = JobList(lambda job: None, threaded=False)
+    job, after = Job("A", "a", [1, 2], run, stop_on_error=stop), Job("B", "a", [3], run)
+    jobs.add(job)
+    jobs.add(after)
+    assert job.state == "failed" and job.n_done == (1 if stop else 2) and isinstance(job.results[0].error, OSError)
+    assert after.state == "done"  # an error ends only its own job
+
+
+def test_estimated_time(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("calliopy.app._jobs.time.monotonic", lambda: now[0])
+    left = []
+
+    def run(exp_id):
+        left.append(jobs.time_left(job))
+        now[0] += {1: 100, 2: 1, 3: 50}[exp_id]
+        if exp_id != 2:  # there was nothing to do for 2
+            (tmp_path / str(exp_id)).write_text("x")
+        return []
+
+    jobs = JobList(lambda job: None, threaded=False)
+    job = Job("A", "a", [1, 2, 3], run, sizes=lambda ids: {1: 1000, 2: 1000, 3: 1000}, path_of=lambda e: tmp_path / str(e))
+    jobs.add(job)
+    assert left == [None, pytest.approx(200), pytest.approx(100)]
+    assert jobs.speeds == {"a": pytest.approx(0.075)}  # the last ones count more, and only those that changed a file
+    waiting = Job("B", "a", [1, 2], run, size_of={1: 2000, 2: 0})
+    jobs.jobs.append(waiting)
+    assert jobs.time_left(waiting) == pytest.approx(150)
+    unknown = Job("C", "other", [1], run)
+    jobs.jobs.append(unknown)
+    assert jobs.time_left(waiting) == pytest.approx(150) and jobs.time_left(unknown) is None
+    waiting.state, waiting.began = "running", now[0] - 400
+    assert jobs.time_left(waiting) == 0  # takes longer than expected
+
+
+def test_duration_text():
+    assert [duration_text(s) for s in (None, 5, 600, 3599, 4800)] == ["time unknown", "1 min", "10 min", "1 h", "1 h 20 min"]
+
+
+# ---------------------------------------------------------------- two that change the same file
+def test_check_unchanged(tmp_path):
+    path = tmp_path / "Adata-S1-T1.mat"
+    check_unchanged(path, file_state(path))
+    before = file_state(path)
+    path.write_bytes(b"1")
+    with pytest.raises(RuntimeError, match="was made by someone else"):
+        check_unchanged(path, before)
+    before = file_state(path)
+    os.utime(path, (before[1] + 1, before[1] + 1))
+    check_unchanged(path, before)  # a file server shows the time a little later
+    os.utime(path, (before[1] + 60, before[1] + 60))
+    with pytest.raises(RuntimeError, match="was changed by someone else"):
+        check_unchanged(path, before)
+
+
+def test_registration_does_not_replace_what_someone_else_has_made(site, monkeypatch):  # noqa: F811
+    path = site.adata_path(40)
+    frames = ArrayFrames([np.zeros((4, 4, 2000), np.int16)])
+    monkeypatch.setattr(_twophoton, "_present", lambda fnames, *a: list(range(len(fnames))))
+    monkeypatch.setattr(_twophoton, "_ini_layer_settings", lambda *a: (1, 0, 0))
+    monkeypatch.setattr(_twophoton, "_open_channel", lambda *a: (frames, np.array([2000])))
+
+    def register(*args, **kwargs):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"with ROIs")
+        return {}
+
+    monkeypatch.setattr(_twophoton, "register_bin_frames", register)
+    monkeypatch.setattr(type(site), "exp_info", lambda self, e: {"fnames": ["S1-T40_ch525.bin"]})
+    with pytest.raises(RuntimeError, match="made by someone else"):
+        _twophoton.register_bin_exp(site, 40)
+    assert path.read_bytes() == b"with ROIs"
+
+
+# ---------------------------------------------------------------- in the window
+@pytest.fixture
+def steps(monkeypatch):
+    step = Steps()
+    monkeypatch.setattr(kpkg, "register_exp", lambda _site, ids, **kw: step(ids[0]), raising=False)
+    monkeypatch.setattr(kpkg, "calc_act", lambda _site, ids, **kw: step(ids[0]), raising=False)
+    return step
+
+
+def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
+    win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
+    choose(win, exp=30)
+    win.on_register()
+    wait_for(lambda: steps.started == [10])
+    win.on_calc_act()  # the selected one
+    win.drain()
+    assert win.job_list.texts() == ["Register data: 1 of 6, AA_1", "Calculate activity: 30"]
+    win.on_register()
+    assert "in the list of jobs already" in win.dialogs.kinds("msgbox")[-1][2] and len(win.jobs.jobs) == 2
+    win.on_roi_data()  # its adata is about to change
+    win.on_fix_reg()
+    assert [c[1] for c in win.dialogs.kinds("msgbox")[-2:]] == ["ROI data", "Fix registration"]
+    win.session.stop_on_error = False  # counts for the next job only
+    win.mouse_box.set_text("AA_10")  # look at something else meanwhile
+    win.on_mouse()
+    assert state(win, "load") == "normal"
+    win.job_list.choose([1])
+    win._show_jobs()
+    assert win.remove_button.text() == "Remove"
+    win.on_remove_job()
+    win.job_list.choose([0])
+    win._show_jobs()
+    assert win.remove_button.text() == "Stop after this experiment"
+    win.on_remove_job()
+    assert win.job_list.words() == ["stops after this one"] and not win.remove_button.isEnabled()
+    steps.go.release()
+    win.wait()
+    assert steps.started == [10] and win.job_list.words()[0].startswith("stopped ")
+    assert "5 experiments were not processed" in info_text(win) and not errors(win)
+    assert win.session.mouse == "AA_10"
+
+
+@pytest.mark.parametrize("answer", ["Close when all are done", "Close after this experiment"])
+def test_closing_waits_for_the_jobs(open_window, steps, answer):  # noqa: F811
+    win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
+    choose(win, exp=30)
+    win.on_register()
+    wait_for(lambda: steps.started == [10])
+    assert not win.close() and not win.closing  # Cancel
+    win.dialogs.q["calliopy"] = answer
+    assert not win.close() and win.closing
+    win.on_stay_open()
+    assert not win.closing
+    win.close()
+    steps.go.release(6)
+    wait_for(lambda: win.drain() or not win.exists())
+    assert steps.started == ([10] if answer.endswith("experiment") else [10, 20, 30, 32, 40, 50])
+
+
+def test_speed_is_kept_for_the_next_time(open_window, monkeypatch, site):  # noqa: F811
+    with raw_data_open():
+        (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch525.bin").write_bytes(b"0" * 5000)
+    assert site.raw_bytes([30])[30] >= 5000
+
+    def calc(site, ids, **kw):
+        path = site.adata_path(ids[0])
+        t = path.stat().st_mtime + 10
+        os.utime(path, (t, t))
+        return [ExpResult(ids[0], ("calc_act",), path, None)]
+
+    monkeypatch.setattr(kpkg, "calc_act", calc, raising=False)
+    win = open_window()
+    choose(win, exp=30)
+    win.on_calc_act()
+    assert win.jobs.speeds["activity"] > 0
+    assert open_window().jobs.speeds["activity"] == pytest.approx(win.jobs.speeds["activity"])

@@ -58,7 +58,7 @@ from ..twophoton import (
 from ..twophoton._registration import _ini_layer_settings, register_bin_frames
 from ..twophoton._streaming import BinFrames, open_bin_frames
 from ..widefield._frames import shift_data
-from ._site import Site
+from ._site import Site, check_unchanged, file_state
 
 __all__ = [
     "ShiftOutliers",
@@ -344,6 +344,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     if path.is_file():
         log.info("Adata file already exists. Skipping.")
         return path
+    before = file_state(path)
     info = site.exp_info(exp_id)
     fnames = _paths(info, "fnames")
     sec_fnames = _paths(info, "sec_fnames")
@@ -380,6 +381,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
                  exp_id, n_layers, source.n_frames)
         result = register_bin_frames(source, nbr_frames.reshape(1, -1), sec=sec, reg_on_ch=reg_on_ch,
                                      template_frames=_TEMPLATE_FRAMES)
+    check_unchanged(path, before)
     save_register_bin_results(path, result, aux_files=_paths(info, "aux_files"), fnames=fnames,
                               mouse_id=str(info["mouse_id"]), user_id=str(info["userID"]))
     if check_figure_dir is not None and "mean_data" not in result:
@@ -630,6 +632,7 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     path = site.adata_path(exp_id)
     if not path.is_file():
         raise FileNotFoundError("Found no Adata file - register data and select ROIs first")
+    before = file_state(path)
     adata = Adata(path)
     names = set(adata.variables)
     if "mean_data" in names:
@@ -672,6 +675,7 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     log.info("Calculating activity")
     res = calc_act(main.data, rois, sec_data=sec, calc_on_ch=calc_on_ch,
                    n_pixels=int(template0.size), recalc_rois=not skip_act_calc)
+    check_unchanged(path, before)
     save_calc_act_results(path, res, rois_recalculated=not skip_act_calc)
     log.info("----Done calculating activity of Exp!----")
     return path
@@ -761,6 +765,7 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
     if not path.is_file():
         log.info("Found no Adata file - skipping")
         return path, None
+    before = file_state(path)
     adata = Adata(path)
     names = set(adata.variables)
     if "ROIs" not in names:
@@ -800,5 +805,6 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
     log.info("ExpID %d %s quality control (activity similarity %s, image similarity %s)", exp_id,
              "passed" if chk["passed"] else "failed", np.ravel(chk["act_similarity"]),
              chk["roi_similarity"])
+    check_unchanged(path, before)
     save_tpi_adata_check_results(path, MatStruct(check_raw=chk))
     return path, bool(chk["passed"])

@@ -97,6 +97,34 @@ class SaveReport:
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
+FILE_TIME_S = 2.0
+"""File servers round the time of a change, and show it a little later."""
+
+
+def file_state(path: Path) -> tuple[int, float] | None:
+    """Size and time of a file, None when there is none; for :func:`check_unchanged`."""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_size, st.st_mtime
+
+
+def check_unchanged(path: Path, before: tuple[int, float] | None) -> None:
+    """Refuse to save results of a long calculation into an adata file that is not as it was at the start.
+
+    Raises
+    ------
+    RuntimeError
+        Another window, program or person has made or changed the file since :func:`file_state` gave ``before``.
+    """
+    now = file_state(path)
+    same = now == before if None in (now, before) else now[0] == before[0] and abs(now[1] - before[1]) <= FILE_TIME_S
+    if not same:
+        raise RuntimeError(f"{path.name} was {'made' if before is None else 'changed'} by someone else during the calculation; "
+                           "nothing was saved into it")
+
+
 def _stack_tables(parts: list[MatStruct]) -> MatStruct:
     """ExpLog parts without common rows as one table, ordered by stack ID."""
     if len(parts) == 1:
@@ -260,13 +288,14 @@ class Site:
                     table = get_exp_log(connection=con, suppress_warning=True)
                 finally:
                     con.close()
-            self._exp_log = as_exp_log(table)
+            self._exp_log = table = as_exp_log(table)
+            return table
         return self._exp_log
 
     def forget(self) -> None:
         """Forget what was read from the ExpLog: the next use reads it again, after something was saved."""
         self._exp_log = None
-        self._parts.clear()
+        self._parts = {}  # a job may be looking through the old one
 
     def exp_log_of(self, exp_id: int) -> MatStruct:
         """An ExpLog table that holds at least every row of the experiment's site.
@@ -276,7 +305,7 @@ class Site:
         """
         if not self.reads_parts:
             return self.exp_log()
-        for part in self._parts.values():
+        for part in list(self._parts.values()):  # another thread may add one
             if exp_log_rows(part, exp_id).size:
                 return part
         part = get_exp_log_part(self.connection, site_of=int(exp_id))
@@ -373,6 +402,21 @@ class Site:
         """File types recorded for an experiment (:func:`calliopy.data.list_file_types`)."""
         self._rows(exp_id)
         return list_file_types(exp_id, self.raw_data_dir, self.exp_log_of(exp_id))
+
+    def raw_bytes(self, exp_ids: Iterable[int]) -> dict[int, int]:
+        """Bytes of the images (``.bin``, ``.wid``, ``.roi``) of experiments; each folder is listed once."""
+        listed: dict[Path, dict[int, int]] = {}
+        out = {}
+        for e in map(int, exp_ids):
+            folder = self.raw_data_folder(e)
+            if folder not in listed:
+                sizes = listed[folder] = {}
+                with contextlib.suppress(OSError), os.scandir(folder) as files:
+                    for f in files:
+                        if f.name.endswith((".bin", ".wid", ".roi")) and (m := re.match(r"S1-T(\d+)", f.name)):
+                            sizes[int(m[1])] = sizes.get(int(m[1]), 0) + f.stat().st_size
+            out[e] = sum(listed[folder].get(s, 0) for s in self.stack_ids(e).tolist())
+        return out
 
     # ------------------------------------------------------------------ adata
     def adata_path(self, exp_id: int) -> Path:
