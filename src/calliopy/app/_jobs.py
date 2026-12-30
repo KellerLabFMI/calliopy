@@ -24,8 +24,8 @@ log = logging.getLogger(__name__)
 
 WAITING, RUNNING, DONE, STOPPED, FAILED = "waiting", "running", "done", "stopped", "failed"
 
-FIRST_GUESS = {"register": 120.0}
-"""Seconds per experiment before any was measured on this computer. A guess."""
+FIRST_SPEED = {"register": 5e-9}
+"""Seconds per byte before anything was measured on this computer: a two-photon recording of 24 GB on a file server took 111 s."""
 OTHER_SPEED = 2.0
 """Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""
 
@@ -198,12 +198,10 @@ class JobList:
             self.speeds[job.kind] = (old + new) / 2 if similar else new
 
     def _expected(self, job: Job, exp_id: int) -> float | None:
-        size, speed = job.size_of.get(exp_id), self.speeds.get(job.kind)
+        size, speed = job.size_of.get(exp_id), self.speeds.get(job.kind, FIRST_SPEED.get(job.kind))
         if size == 0:
             return 0.0
-        if size is None or speed is None:
-            return FIRST_GUESS.get(job.kind)
-        return size * speed
+        return None if size is None or speed is None else size * speed
 
     def time_left(self, job: Job) -> float | None:
         """Seconds until ``job`` is done, with all that run before it; None if that is not known."""
