@@ -113,15 +113,16 @@ class BinFrames:
 
 
 def open_bin_frames(paths: Any, n_layers: int, *, max_frames: int | None = None,
-                    order: Sequence[int] | None = None) -> BinFrames:
+                    order: Sequence[int] | None = None, purpose: str | None = None) -> BinFrames:
     """:class:`BinFrames` of one or several files; only their headers are read here.
 
     ``max_frames``: read at most this many frames of each file (whole cycles of the layers).
+    ``purpose``: what they are read for, for the log.
     """
     paths = [paths] if isinstance(paths, (str, os.PathLike)) else list(paths)
     counts, shapes = [], set()
     for path in paths:
-        b = load_bin(path, n_layers)  # memory-mapped: no frame is read
+        b = load_bin(path, n_layers, purpose=purpose)  # memory-mapped: no frame is read
         n = int(b.nbr_frames[0, 0])
         counts.append(n if max_frames is None else min(n, max_frames // n_layers * n_layers))
         shapes.add(b.data[0].shape[:2])
