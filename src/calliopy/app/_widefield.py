@@ -47,7 +47,7 @@ from ..widefield import (
     save_wid_adata_check_results,
     wid_adata_check,
 )
-from ._site import Site
+from ._site import Site, check_unchanged, file_state
 
 __all__ = [
     "calc_widefield_act_exp",
@@ -536,6 +536,7 @@ def register_wid_exp(
                      "either SUCCESS or ORIGIN", exp_id)
             return adata_path
 
+    before = file_state(adata_path)
     stacks = site.stack_ids(exp_id)
     chans = _wid_channels(info)
     trace = has_roi and not has_wid
@@ -579,6 +580,7 @@ def register_wid_exp(
         initialize_translation=initialize_translation,
     )
     result["meta_info"] = _remap_file_id(result["meta_info"], kept)
+    check_unchanged(adata_path, before)
     path = save_register_wid_results(adata_path, result, overwrite=adata_path.is_file(),
                                      create_dir=True)
     log.info("Saved Adata (%s)", path.name)
@@ -693,6 +695,7 @@ def calc_widefield_act_exp(
     if not path.is_file():
         raise FileNotFoundError(
             f"experiment {exp_id}: found no Adata file - register data and select ROIs first")
+    before = file_state(path)
     got = _load_variables(path, ["ROIs"])
     if "ROIs" not in got:
         raise LookupError(f"ExpID {exp_id} does not have ROIs")
@@ -749,6 +752,7 @@ def calc_widefield_act_exp(
                                 chunk_frames=chunk_frames, **regp, **kwargs)
     if "meta_info" in result:
         result["meta_info"] = _remap_file_id(result["meta_info"], kept)
+    check_unchanged(path, before)
     save_calc_widefield_act_results(path, result)
     log.info("ExpID %d: ROI activity saved (%s)", exp_id, path.name)
     return path
@@ -865,6 +869,7 @@ def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=N
     path = site.adata_path(exp_id)
     if not path.is_file():
         raise FileNotFoundError(f"experiment {exp_id}: found no Adata file")
+    before = file_state(path)
     got = _load_variables(path, ["ROIs", "first_frame", "first_frame_ch525",
                                  "first_frame_ch610"])
     if "ROIs" not in got:
@@ -922,6 +927,7 @@ def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=N
     result = wid_adata_check(rois, wid, first_frame=first_frame, tform=tform, site_first_frame=site_first,
                   is_site=is_site, img_similarity=img_similarity, rng=rng,
                   chunk_frames=chunk_frames)
+    check_unchanged(path, before)
     save_wid_adata_check_results(path, result)
     log.info("ExpID %d: check_raw saved (%s)", exp_id, path.name)
     return path, bool(result["passed"])

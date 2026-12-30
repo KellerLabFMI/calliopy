@@ -107,31 +107,28 @@ def test_the_list_of_users_opens_with_everybody(open_window):
 
 
 # ---------------------------------------------------------------- long steps
-def test_register_runs_in_worker_thread(open_window, monkeypatch):
+def test_register_runs_beside_the_window(open_window, monkeypatch):
     gate = threading.Event()
-    rec = Recorder([ExpResult(30, ("register_bin",), None, None)], gate=gate, log_line="Now processing exp 30")
+    rec = Recorder([ExpResult(30, ("register_bin",), None, None)], gate=gate, log_line="Now processing an exp")
     monkeypatch.setattr(kpkg, "register_exp", rec, raising=False)
     win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    assert win.busy and lamp(win) == "Working"
-    assert all(state(win, n) == "disabled" for n in win.buttons)
-    for _ in range(250):  # the window keeps processing events while the worker runs
+    for _ in range(250):
         process()
         win.drain()
-        if "Now processing exp 30" in info_text(win):
+        if "Now processing an exp" in info_text(win):
             break
         time.sleep(0.02)
-    assert "Now processing exp 30" in info_text(win) and win.busy
-    with pytest.raises(RuntimeError, match="busy"):
-        win.run_job("other", lambda: None)
+    assert "Now processing an exp" in info_text(win) and not win.busy
+    assert state(win, "load") == state(win, "register") == "normal"
+    assert win.job_list.texts() == ["Register data: 1 of 6, AA_1"]
     gate.set()
     win.wait()
-    assert not win.busy and lamp(win) == "Ready" and state(win, "register") == "normal"
-    (args, kwargs), = rec.calls
-    assert args[1] == [10, 20, 30, 32, 40, 50]
-    assert kwargs == {"reg_on_ch": 1, "missing": "error", "stop_on_error": True}
-    assert "done: 1 ExpIDs, 0 failed" in info_text(win)
+    assert state(win, "register") == "normal" and win.job_list.words()[0].startswith("done ")
+    assert [args[1] for args, _ in rec.calls] == [[10], [20], [30], [32], [40], [50]]
+    assert rec.calls[0][1] == {"reg_on_ch": 1, "missing": "error", "stop_on_error": True}
+    assert "done: 6 ExpIDs, 0 failed" in info_text(win)
 
 
 def test_only_selected_and_present_only(open_window, monkeypatch):
@@ -144,8 +141,8 @@ def test_only_selected_and_present_only(open_window, monkeypatch):
     win.present_box.setChecked(True)
     win.continue_box.setChecked(True)
     win.on_register()
-    (args, kwargs), = rec.calls
-    assert args[1] == [10, 30, 50]
+    assert [args[1] for args, _ in rec.calls] == [[10], [30], [50]]
+    kwargs = rec.calls[0][1]
     assert kwargs["missing"] == "skip" and kwargs["stop_on_error"] is False
 
 
@@ -166,7 +163,7 @@ def test_error_is_shown(open_window, monkeypatch):
     win.on_calc_act()
     win.wait()
     msg, = errors(win)
-    assert "Calc act failed: RuntimeError: raw files of stack 31 are absent" == msg
+    assert "Calculate activity failed: RuntimeError: raw files of stack 31 are absent" == msg
     assert msg in info_text(win)
     assert lamp(win) == "Ready" and state(win, "calc_act") == "normal"
 
@@ -190,14 +187,14 @@ def test_what_a_step_runs_on(open_window, monkeypatch):
     win = open_window()
     choose(win, exp=30)
     win.on_check_adata()
-    assert rec.calls[0][0][1] == [30]  # Enter takes the smallest
+    assert [args[1] for args, _ in rec.calls] == [[30]]  # Enter takes the smallest
     assert win.dialogs.kinds("questdlg")[-1][2] == ("Only selected (1)", "Only this animal (6)", "All project experiments (7)", "Cancel")
     win.dialogs.q["Check adata"] = "All project experiments (7)"
     win.on_check_adata()
-    assert rec.calls[1][0][1] == [10, 20, 30, 32, 40, 50, 80]
+    assert [args[1] for args, _ in rec.calls[1:]] == [[e] for e in (10, 20, 30, 32, 40, 50, 80)]
     win.dialogs.q["Check adata"] = "Cancel"
     win.on_check_adata()
-    assert len(rec.calls) == 2
+    assert len(rec.calls) == 8
 
 
 def test_load_list_failed_reload(open_window, monkeypatch):

@@ -6,8 +6,9 @@ ExpIDs, StackIDs and Files lists, the data buttons and the info area. All state 
 :class:`~calliopy.app._session.CalliopySession`; this module turns widget events into session calls,
 asks MATLAB's questions with dialogs and redraws the lists. The look comes from :mod:`calliopy.labstyle`.
 
-Long steps (Load, Register data, Calc act, check adata, Reload adata, List failed, the data
-part of Check reg) run in a worker thread: the window says "Working" while it runs, the action
+Register data, Calculate activity, Check adata and Fix registration go into a list of jobs
+(:mod:`calliopy.app._jobs`), which run one after the other while the window is used. Other steps that
+take a moment (Load, Reload adata, List failed, the data part of Check reg) run in a worker thread: the window says "Working" while it runs, the action
 buttons are disabled, log lines appear in the info area, and an error is shown in the red strip
 until it is acknowledged, and in the info area.
 
@@ -53,6 +54,7 @@ from ..protect import ProtectedError, check_write, save_records
 from ..twophoton import plot_check_registration, plot_shift_outliers
 from . import _report as report
 from ._dispatch import inspect_adata
+from ._jobs import RUNNING, Job, JobList, duration_text
 from ._metafile_tab import Choice, MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._project_tab import ProjectTab
@@ -139,6 +141,13 @@ class CalliopyWindow(qt.Window):
         self.threaded = threaded
         self.reading: set[str] = set()  # projects that are read again while the window is used
         self.busy = False
+        self._queue: queue.Queue = queue.Queue()
+        self._speeds = qt.settings("jobs")  # how fast this computer was, for the estimated time
+        speeds = {k: float(self._speeds.value(k)) for k in self._speeds.childKeys()}
+        self.jobs = JobList(lambda job: self._queue.put(("job", job)), speeds, threaded=threaded)
+        self._ended: list[Job] = []  # jobs that have ended while something else was going on
+        self._shown_jobs: list[Job] = []
+        self.closing = False  # calliopy closes when no job is left
         self.signed_in_as = ""
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, QFrame] = {}
@@ -148,7 +157,6 @@ class CalliopyWindow(qt.Window):
         self.figures: list = []
         self.ask: Callable[..., Any] = ask_choices
         self.roiquest = None
-        self._queue: queue.Queue = queue.Queue()
         self._handler = _QueueHandler(self._queue)
         self._handler.setFormatter(logging.Formatter("%(message)s"))
         self._logger = logging.getLogger("calliopy")
@@ -161,7 +169,7 @@ class CalliopyWindow(qt.Window):
         self._timer.timeout.connect(self._poll)
 
         self._build()
-        self.resize(1200, 860)
+        self.resize(1500, 860)
         if session.site.testing:
             self.notify("testing", "Testing version: raw data cannot be changed, and existing files in the adata folder "
                         "neither. Only files that calliopy has made itself can be changed.")
@@ -241,6 +249,11 @@ class CalliopyWindow(qt.Window):
         layout.setSpacing(0)
         layout.addWidget(bar)
         layout.addLayout(content, 1)
+
+    def on_stay_open(self) -> None:
+        """Do not close after the jobs."""
+        self.closing = False
+        self.notify("closing", "")
 
     def _build_data(self) -> QWidget:
         gap, session = SIZE["gap"], self.session
@@ -355,7 +368,21 @@ class CalliopyWindow(qt.Window):
                 column.addWidget(panel)
             column.addStretch(1)
             layout.addLayout(column)
+        layout.addWidget(self._build_jobs())
         return page
+
+    def _build_jobs(self) -> QWidget:
+        panel = Panel("Jobs")
+        panel.setFixedWidth(330)
+        self.job_list = qt.TextList()
+        self.job_list.changed.connect(self._show_jobs)
+        panel.body.addWidget(self.job_list, 1)
+        self.jobs_text = qt.label("", wrap=True)
+        panel.body.addWidget(self.jobs_text)
+        self.remove_button = qt.button("Remove", self.on_remove_job)
+        panel.body.addWidget(self.remove_button)
+        self._show_jobs()
+        return panel
 
     # ------------------------------------------------------------------ redraw
     def refresh(self) -> None:
@@ -432,6 +459,112 @@ class CalliopyWindow(qt.Window):
                 ok = ok and not self.session.site.testing
             b.setEnabled(ok)
 
+    # ------------------------------------------------------------------ jobs
+    def add_job(self, title: str, kind: str, exp_ids: Sequence[int], run: Callable[[int], Any],
+                done: Callable[[list], None] | None = None) -> None:
+        """Put a long step into the list of jobs. It runs beside the window, after the jobs before it.
+
+        Experiments that a waiting or running job of the same ``kind`` still has are left out. ``done(results)``
+        replaces what the window does when a job has ended.
+        """
+        site, session = self.session.site, self.session
+        held = self.jobs.held(exp_ids, kind)
+        ids = [int(e) for e in exp_ids if int(e) not in held]
+        if not ids:
+            self.dialogs.msgbox(title, "These experiments are in the list of jobs already.", "warn")
+            return
+        if held:
+            session.update_info(f"{title}: {len(held)} experiments are in the list of jobs already and were left out")
+
+        def sizes(exp_ids):
+            found = site.raw_bytes(exp_ids)
+            if kind == "register":  # those with an adata file are not registered again
+                folders = {(p.parent.parent.name, p.parent.name) for p in map(site.adata_path, exp_ids)}
+                found.update(dict.fromkeys(set(site.adata_exp_ids(folders).tolist()) & set(found), 0))
+            return found
+
+        whose = str(ids[0]) if len(ids) == 1 else session.mouse if set(ids) <= set(session.exp_ids.tolist()) else session.project
+        self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {title}")
+        job = Job(title, kind, ids, run, whose, session.stop_on_error, sizes, site.adata_path, done)
+        self.jobs.add(job)
+        self._show_jobs()
+        self._update_buttons()
+        if not self.threaded:
+            self.drain()
+
+    def _job_line(self, job: Job) -> tuple[str, tuple[str, str]]:
+        """Text of a job, and the word at its right end with its role."""
+        n, failed = len(job.exp_ids), sum(r.error is not None for r in job.results)
+        if job.state == RUNNING:
+            text = f"{job.title}: {min(job.n_done + 1, n)} of {n}, {job.whose}"
+            return text, ("stops after this one" if job.stopping else duration_text(self.jobs.time_left(job)), "active")
+        text = f"{job.title}: {n}, {job.whose}" if n > 1 else f"{job.title}: {job.whose}"
+        if job.active:
+            return text, (duration_text(self.jobs.time_left(job)), "text_secondary")
+        when = f"{job.ended:%H:%M}"
+        if failed:
+            return text, (f"{failed} failed {when}", "error")
+        return text, (f"{job.state} {when}", "ok" if job.n_done == n else "idle")
+
+    def _show_jobs(self) -> None:
+        chosen = [self._shown_jobs[i] for i in self.job_list.chosen() if i < len(self._shown_jobs)]
+        self._shown_jobs = jobs = list(self.jobs.jobs)
+        lines = [self._job_line(j) for j in jobs]
+        self.job_list.fill([text for text, _ in lines], [state for _, state in lines])
+        self.job_list.choose([i for i, j in enumerate(jobs) if j in chosen])
+        for i, job in enumerate(jobs):
+            ids = [str(e) for e in job.exp_ids]
+            more = f" and {len(ids) - 20} more" if len(ids) > 20 else ""
+            self.job_list.topLevelItem(i).setToolTip(0, f"ExpID {', '.join(ids[:20])}{more}")
+        active = self.jobs.active()
+        if not active:
+            text = "Long steps run here, one after the other. The window can be used meanwhile."
+        else:
+            left = self.jobs.time_left(active[-1])
+            end = None if left is None else datetime.datetime.now() + datetime.timedelta(seconds=left)
+            text = ("The time is known when the first experiment is done." if end is None else
+                    f"All done in about {duration_text(left)}, {end:%H:%M}" + (f" on {end:%d %b}" if end.date() != datetime.date.today() else ""))
+        self.jobs_text.setText(text)
+        job = chosen[0] if chosen and chosen[0] in jobs else None
+        self.remove_button.setText("Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
+        self.remove_button.setEnabled(job is not None and not job.stopping)
+
+    def on_remove_job(self) -> None:
+        """Take the selected job off the list; one that runs stops after the present experiment."""
+        for i in self.job_list.chosen():
+            self.jobs.remove(self._shown_jobs[i])
+        self._show_jobs()
+        self._update_buttons()
+
+    def in_jobs(self, title: str, exp_ids: Sequence[int]) -> bool:
+        """Say that a running or waiting job still has one of these experiments, if so: its adata may change."""
+        held = self.jobs.held(exp_ids)
+        if held:
+            what = "\n".join(f"{e}: {job}" for e, job in list(held.items())[:20])
+            self.dialogs.msgbox(title, f"Not possible now, because these experiments are in the list of jobs:\n\n{what}\n\n"
+                                       "Wait until they are done, or remove the job.", "warn")
+        return bool(held)
+
+    def _end_jobs(self) -> None:
+        """What follows on a job that has ended, when nothing else is going on in the window."""
+        while self._ended and not self.busy and qt.application().activeModalWidget() is None:
+            job = self._ended.pop(0)
+            for kind, speed in self.jobs.speeds.copy().items():
+                self._speeds.setValue(kind, speed)
+            self.jobs.forget_ended(10)
+            errors = [r for r in job.results if r.error is not None]
+            if errors and job.stop_on_error:
+                self._error(job.title, errors[0].error)
+            left = len(job.exp_ids) - job.n_done
+            if left:
+                self.session.update_info(f"{job.title}: stopped, {left} experiments were not processed")
+            self._guard(lambda job=job: (job.done or self._batch_done)(job.results), job.title)
+            self._show_jobs()
+            self._update_buttons()
+            self._show_info()
+        if self.closing and not self.jobs.works and self._queue.empty() and not self._ended and not self.busy:
+            self.close()
+
     def set_ready(self, ready: bool) -> None:
         """MATLAB ``app.Ready.Color``: "Ready" or "Working"."""
         self.lamp.set_status(*(("ok", "Ready") if ready else ("active", "Working")))
@@ -472,7 +605,7 @@ class CalliopyWindow(qt.Window):
         else:
             self.who_text.setText("Signing in ..." if self.busy else "Not signed in")
             self.sign_in_button.setText("Sign in")
-        can = not self.busy and (not self.signed_in_as or account.sign_out is not None)
+        can = not self.busy and not self.jobs.active() and (not self.signed_in_as or account.sign_out is not None)
         self.sign_in_button.setEnabled(can)
 
     def sign_in(self, *, as_someone_else: bool = False) -> None:
@@ -552,6 +685,8 @@ class CalliopyWindow(qt.Window):
                     else:
                         on_error(err)
                     changed = True
+                elif kind == "job":
+                    self._ended.append(payload)
                 elif kind == "again":
                     self._guard(lambda p=payload: self._show_again(*p), "ExpLog")
                     changed = True
@@ -565,6 +700,9 @@ class CalliopyWindow(qt.Window):
             pass
         if changed:
             self._show_info()
+        self._end_jobs()
+        if self.jobs.active():
+            self._show_jobs()
 
     def _finish(self) -> None:
         self.busy = False
@@ -626,9 +764,9 @@ class CalliopyWindow(qt.Window):
         self._poll()
 
     def wait(self, timeout: float = 60.0) -> None:
-        """Wait until the running job and quiet reading have finished and were processed (tests)."""
+        """Wait until running steps, jobs and quiet reading have finished and were processed (tests)."""
         end = time.monotonic() + timeout
-        while (self.busy or self.reading) and time.monotonic() < end:
+        while (self.busy or self.reading or self._ended or self.jobs.works or not self._queue.empty()) and time.monotonic() < end:
             qt.application().processEvents()
             time.sleep(0.02)
             self.drain()
@@ -811,7 +949,8 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        self.run_job("Register data", lambda: self.session.register_data(ids, reg_on_ch=ch), self._batch_done)
+        missing = self.session.missing  # as it was set when the job was added
+        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing=missing))
 
     def on_calc_act(self) -> None:
         """MATLAB ``CalcactButtonPushed``."""
@@ -821,14 +960,24 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        self.run_job("Calc act", lambda: self.session.calc_act(ids, calc_on_ch=ch), self._batch_done)
+        missing = self.session.missing
+        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing=missing))
 
     def on_check_adata(self) -> None:
         """MATLAB ``checkadataButtonPushed``."""
         ids = self._ask_batch("Check adata", _MSG_CHECK)
         if ids is None:
             return
-        self.run_job("check adata", lambda: self.session.check_adata(ids), self._batch_done)
+        self.add_job("Check adata", "check", ids, lambda e: self.session.check_adata([e], forget=False), self._checked)
+
+    def _checked(self, results) -> None:
+        """Show the saved status: read the ExpLog again, beside the window if that takes long."""
+        if is_client(self.session.site.connection):
+            self._batch_done(results)
+            self._read_quietly()
+        else:
+            self.session.site.forget()
+            self._batch_done(results)
 
     # ------------------------------------------------------------------ what saves
     def check_and_save(self, title: str, name: str, form: Mapping[str, Any], done: Callable[[], None],
@@ -917,6 +1066,8 @@ class CalliopyWindow(qt.Window):
         """
         title = "Mark for deletion"
         ids = self.session.selected_exp_ids.tolist()
+        if self.in_jobs(title, ids):
+            return
         status = self._guard(lambda: self.session.raw_data_status(ids), title)
         if status is None:
             return
@@ -931,7 +1082,7 @@ class CalliopyWindow(qt.Window):
         """MATLAB ``inspectfailedButtonPushed``: one experiment after the other."""
         title = "Inspect failed"
         ids = self._ask_batch(title, _MSG_INSPECT, self.session.failed_exp_ids)
-        if ids is not None:
+        if ids is not None and not self.in_jobs(title, ids):
             self._inspect(ids)
 
     def _inspect(self, exp_ids: list[int]) -> None:
@@ -1030,6 +1181,8 @@ class CalliopyWindow(qt.Window):
     def on_fix_reg(self) -> None:
         """MATLAB ``FixregButtonPushed``: register the selected ExpIDs again in the chosen way."""
         method, ids = self.fix_method_box.text(), [int(e) for e in self.session.selected_exp_ids]
+        if self.in_jobs("Fix registration", ids):
+            return
         if method == "Wid - Manual":
             self._fix_reg_manual()
             return
@@ -1040,7 +1193,12 @@ class CalliopyWindow(qt.Window):
         options = self._guard(lambda: questions[method](ids), "Fix reg") if method in questions else {}
         if options is None:
             return
-        self.run_job("Fix reg", lambda: self.session.fix_registration(ids, method, **options), self._fix_reg_done)
+        layers = options.pop("layers", None)
+
+        def fix(e):
+            return self.session.fix_registration([e], method, **options, **({} if layers is None else {"layers": layers}))
+
+        self.add_job("Fix registration", f"fix {method}", ids, fix, self._fix_reg_done)
 
     def _ask_downsample(self, _ids) -> dict | None:
         answer = self.dialogs.askstring("Downsample in time", "How many frames do you want to average (start with 3 or 5)?", "3")
@@ -1118,7 +1276,7 @@ class CalliopyWindow(qt.Window):
             return
         ch = self._ask_channel(old)
         if ch is not None:
-            self.run_job("Calc act", lambda: self.session.recalc_act(old, calc_on_ch=ch), self._batch_done)
+            self.add_job("Calculate activity", "activity", old, lambda e: self.session.recalc_act([e], calc_on_ch=ch))
 
     def _show_registration(self, result) -> None:
         adata = Adata(result.adata_path)
@@ -1145,6 +1303,8 @@ class CalliopyWindow(qt.Window):
 
     def on_roi_data(self) -> None:
         """MATLAB ``ROIdataButtonPushed``: open RoiQuest, or load the ExpID into the open one."""
+        if self.in_jobs("ROI data", self.session.selected_exp_ids[:1].tolist()):
+            return
         res = self._guard(self.session.roi_data_target, "ROI data")
         if res is None:
             return
@@ -1180,7 +1340,20 @@ class CalliopyWindow(qt.Window):
         super().mainloop()
 
     def closeEvent(self, event) -> None:
-        """Close the figure windows too. A step that is running goes on until Python ends."""
+        """Close the figure windows too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
+        Another step that is running goes on until Python ends."""
+        if self.jobs.active():
+            event.ignore()
+            when_done, soon = "Close when all are done", "Close after this experiment"
+            answer = self.dialogs.questdlg(TITLE, f"{self.jobs_text.text()}\n\nJobs are running. When should calliopy close?",
+                                           [when_done, soon, CANCEL], CANCEL)
+            if answer == soon:
+                for job in reversed(self.jobs.active()):
+                    self.jobs.remove(job)
+            if answer in (when_done, soon):
+                self.closing = True
+                self.notify("closing", "calliopy closes when the jobs are done.", "Stay open", self.on_stay_open)
+            return
         if self.busy and self.threaded and self.dialogs.questdlg(
                 TITLE, f"This is still running: {self.steps[-1].partition('  ')[2] if self.steps else 'a step'}. Close calliopy and stop it?",
                 ["Close calliopy", CANCEL], CANCEL) != "Close calliopy":

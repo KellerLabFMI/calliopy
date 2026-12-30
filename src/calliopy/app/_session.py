@@ -688,27 +688,26 @@ class CalliopySession:
             raise ValueError(f"no files of the selected types for experiment {exp_id}")
         return files
 
-    def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1) -> list:
+    def register_data(self, exp_ids: Sequence[int], *, reg_on_ch: int = 1, missing: str | None = None) -> list:
         """MATLAB ``RegisterdataButtonPushed`` after the question: register.
 
-        :func:`calliopy.app.register_exp` with this session's ``missing`` and
-        ``stop_on_error``.
+        :func:`calliopy.app.register_exp` with this session's ``stop_on_error`` and, if not given,
+        ``missing``.
         """
         from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
-        log.info("Batch registering %d ExpIDs", len(ids))
         self.last_results = _k.register_exp(self.site, ids, reg_on_ch=reg_on_ch,
-                                            missing=self.missing, stop_on_error=self.stop_on_error)
+                                            missing=missing or self.missing, stop_on_error=self.stop_on_error)
         return self.last_results
 
-    def calc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
+    def calc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1, missing: str | None = None) -> list:
         """MATLAB ``CalcactButtonPushed`` after the questions (:func:`calliopy.app.calc_act`)."""
         from .. import app as _k
 
         ids = [int(e) for e in exp_ids]
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch,
-                                        missing=self.missing, stop_on_error=self.stop_on_error)
+                                        missing=missing or self.missing, stop_on_error=self.stop_on_error)
         return self.last_results
 
     def recalc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
@@ -725,13 +724,16 @@ class CalliopySession:
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch, override=True, stop_on_error=self.stop_on_error)
         return self.last_results
 
-    def check_adata(self, exp_ids: Sequence[int]) -> list:
+    def check_adata(self, exp_ids: Sequence[int], *, forget: bool = True) -> list:
         """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.app.adata_check`).
 
         If the installation can save the raw-data status (``set_raw_data_status``), each
         result is saved as such, and experiments that have a status are left out (MATLAB:
         "already checked"); reset the status to check them again. Without it the result is
         only in the adata file.
+
+        ``forget=False``: what was read from the ExpLog is kept although a status was saved, for a
+        caller that reads it again by itself. The experiments can be of any project.
 
         Differences from MATLAB
         -----------------------
@@ -746,7 +748,7 @@ class CalliopySession:
             if save is None:
                 self.last_results = _k.adata_check(self.site, ids, stop_on_error=self.stop_on_error)
                 return self.last_results
-            status, self.last_results = self.raw_data_status(ids), []
+            status, self.last_results = {e: self._saved_status(e) for e in ids}, []
             for e in ids:
                 if status[e] is not None:
                     log.info("ExpID %d is already checked - skipping", e)
@@ -765,7 +767,7 @@ class CalliopySession:
                         result = result._replace(error=problem)
                 self.last_results.append(result)
         finally:
-            if saved:
+            if saved and forget:
                 self.site.forget()
         return self.last_results
 
@@ -780,6 +782,15 @@ class CalliopySession:
                 raise LookupError(f"experiment {e} is not in project {self.project}")
             out[e] = None if np.isnan(status[rows[0]]) else int(status[rows[0]])
         return out
+
+    def _saved_status(self, exp_id: int) -> int | None:
+        """Raw-data status of an experiment of any project."""
+        table = self.site.exp_log_of(exp_id)
+        rows = exp_log_rows(table, exp_id)
+        if rows.size == 0:
+            raise LookupError(f"no experiment {exp_id} in the ExpLog")
+        value = np.asarray(table["rawdatastatus"], dtype=np.float64)[rows[0]]
+        return None if np.isnan(value) else int(value)
 
     def failed_exp_ids(self, answer: str) -> list[int]:
         """ExpIDs for "Inspect failed" (MATLAB ``inspectfailedButtonPushed``).

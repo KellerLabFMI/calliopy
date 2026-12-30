@@ -291,6 +291,8 @@ class MetafileTab(QWidget):
 
         def ask_files(new: NewMetafile):
             self.win.status.setText("")
+            if self.win.in_jobs(title, new.exp_ids):
+                return
             try:
                 new.align(ask_channel)
             except _Stopped:
