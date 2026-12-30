@@ -17,7 +17,6 @@ from calliopy.app import Site
 from calliopy.app._session import (
     BATCH_CHOICES,
     CHECK_REG_CHOICES,
-    FIX_REG_METHODS,
     CalliopySession,
     _tform_matrix,
     parse_exp_ids,
@@ -454,13 +453,7 @@ def test_tform_matrix():
         _tform_matrix(np.zeros((2, 2)))
 
 
-def test_fix_reg(session, site):
-    assert CalliopySession.fix_reg_available("Wid - Manual") == (True, "")
-    for m in FIX_REG_METHODS[:-1]:
-        ok, why = CalliopySession.fix_reg_available(m)
-        assert not ok and "ExpID-level" in why
-    with pytest.raises(ValueError):
-        CalliopySession.fix_reg_available("Magic")
+def test_fix_reg_manual_paths(session, site):
     session.user_changed("usera")
     session.project_changed("PRA")
     session.mice_changed("AA_1")

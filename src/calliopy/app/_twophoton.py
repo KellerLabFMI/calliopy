@@ -2,7 +2,9 @@
 
 Ports of the ExpID-level parts of calliope ``05_LoadData/register_bin.m`` (as called by
 ``04_Calliope/kalliope_callback_register_exp.m``), ``11_TwoPhoton/calc_act.m`` and
-``11_TwoPhoton/tpi_adata_check.m``. Each function finds the files of an experiment through a
+``11_TwoPhoton/tpi_adata_check.m``, and of the functions behind "Fix registration"
+(``21_Analysis/register_exp_avgplanes.m``, ``register_exp_downsample.m``,
+``register_exp_fixoutliers.m``, ``correct_dxdy.m``). Each function finds the files of an experiment through a
 :class:`~calliopy.app.Site`, reads them with :mod:`calliopy.io`, calls the array core
 in :mod:`calliopy.twophoton` and writes the adata file with the matching ``save_*``
 function.
@@ -35,11 +37,20 @@ from ..io import Adata, MatStruct, load_bin, load_lvd
 from ..preprocessing import get_frame_times
 from ..twophoton import (
     calc_act,
+    correct_dxdy,
+    fix_shift_outliers,
     plot_check_registration,
     register_bin,
+    register_exp_avgplanes,
+    register_exp_downsample,
+    register_exp_fixoutliers,
     save_calc_act_results,
     save_check_registration_figure,
+    save_correct_dxdy_results,
     save_register_bin_results,
+    save_register_exp_avgplanes_results,
+    save_register_exp_downsample_results,
+    save_register_exp_fixoutliers_results,
     save_tpi_adata_check_results,
     tpi_adata_check,
     tpi_adata_incomplete,
@@ -48,7 +59,18 @@ from ..twophoton._registration import _ini_layer_settings
 from ..widefield._frames import shift_data
 from ._site import Site
 
-__all__ = ["calc_act_exp", "register_bin_exp", "tpi_adata_check_exp"]
+__all__ = [
+    "ShiftOutliers",
+    "calc_act_exp",
+    "correct_dxdy_exp",
+    "find_shift_outliers_exp",
+    "has_roi_activity",
+    "register_avgplanes_exp",
+    "register_bin_exp",
+    "register_downsample_exp",
+    "register_fixoutliers_exp",
+    "tpi_adata_check_exp",
+]
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +138,22 @@ def _rotate_layers(layers: list, fnames: Sequence[str]) -> list:
             k = k % len(layers)
             return layers[-k:] + layers[:-k] if k else layers
     return layers
+
+
+def _read_channel(names: Sequence[str], present: Sequence[int], n_layers: int,
+                  max_frames: int | None = None) -> tuple[list[np.ndarray], np.ndarray]:
+    """The files ``present`` of one channel joined per layer, and the frames read of each file (0: absent)."""
+    layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
+    nbr = np.zeros(len(names))
+    for i in present:
+        n_file = int(np.ravel(load_bin(names[i], n_layers).nbr_frames)[0])
+        n_read = _frames_to_read(n_file, n_layers, max_frames)
+        lay, _ = _read_layers(names[i], n_layers, n_read)
+        for k in range(n_layers):
+            layers[k].append(lay[k])
+        nbr[i] = n_read
+    out = [np.concatenate(x, axis=2) if len(x) > 1 else x[0] for x in layers]
+    return _rotate_layers(out, names), nbr
 
 
 def _cells(value: Any) -> list:
@@ -311,21 +349,8 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
         reg_on_ch = 1
     n_layers, zstep, flayer = _ini_layer_settings(fnames[present[0]][:-3] + "ini")
 
-    def read(names):
-        layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
-        nbr = np.zeros(len(names))
-        for i in present:
-            n_file = int(np.ravel(load_bin(names[i], n_layers).nbr_frames)[0])
-            n_read = _frames_to_read(n_file, n_layers, max_frames)
-            lay, _ = _read_layers(names[i], n_layers, n_read)
-            for k in range(n_layers):
-                layers[k].append(lay[k])
-            nbr[i] = n_read
-        out = [np.concatenate(x, axis=2) if len(x) > 1 else x[0] for x in layers]
-        return _rotate_layers(out, names), nbr
-
-    data, nbr_frames = read(fnames)
-    sec_data = read(sec_fnames)[0] if sec_fnames else None
+    data, nbr_frames = _read_channel(fnames, present, n_layers, max_frames)
+    sec_data = _read_channel(sec_fnames, present, n_layers, max_frames)[0] if sec_fnames else None
     if zstep <= 0 and data[0].shape[2] < _TEMPLATE_FRAMES[-1] + 1:
         raise ValueError(f"at least {_TEMPLATE_FRAMES[-1] + 1} frames per layer are needed "
                          f"for the registration template, {data[0].shape[2]} were read")
@@ -342,6 +367,176 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
         folder = Path(check_figure_dir) / str(info["userID"]) / str(info["mouse_id"])
         save_check_registration_figure(fig, folder, int(info["site_id"]))
     return path
+
+
+# ----------------------------------------------------------------------------- fix registration
+class ShiftOutliers(NamedTuple):
+    """What :func:`find_shift_outliers_exp` finds in the adata file of an experiment."""
+
+    dx: list
+    """Stored shifts ``[nFrames x 1]`` per layer."""
+    dy: list
+    layers: list[int]
+    """0-based layers with outliers."""
+
+
+def has_roi_activity(path: str | Path) -> bool:
+    """Whether a ROI of the adata file has ``activity``."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    adata = Adata(path)
+    return "ROIs" in adata.variables and any(_has_field(r, "activity") for r in _cells(adata["ROIs"]))
+
+
+class _Raw(NamedTuple):
+    data: list
+    sec_data: list | None
+    nbr_frames: np.ndarray
+    files: dict[str, Any]
+
+
+def _raw_of(site: Site, exp_id: int) -> _Raw:
+    """All unregistered two-photon data of an experiment, both channels, and what a new adata file needs."""
+    info = site.exp_info(exp_id)
+    fnames, sec_fnames = _paths(info, "fnames"), _paths(info, "sec_fnames")
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id} has no two-photon (.bin) files")
+    everything = _present(fnames, "error", ".bin file")
+    if sec_fnames:
+        if len(sec_fnames) != len(fnames):
+            raise ValueError("main and second channel list different numbers of files")
+        _present(sec_fnames, "error", "second-channel .bin file")
+    n_layers = _ini_layer_settings(fnames[0][:-3] + "ini")[0]
+    data, nbr = _read_channel(fnames, everything, n_layers)
+    sec = _read_channel(sec_fnames, everything, n_layers)[0] if sec_fnames else None
+    return _Raw(data, sec, nbr.reshape(1, -1),
+                {"fnames": fnames, "aux_files": _paths(info, "aux_files"),
+                 "mouse_id": str(info["mouse_id"]), "user_id": str(info["userID"])})
+
+
+def _refuse_z_stack(path: Path) -> None:
+    if path.is_file() and "mean_data" in Adata(path).variables:
+        raise ValueError(f"{path.name} is a z stack: there is no registration over time to fix")
+
+
+def _for_template(raw: _Raw) -> _Raw:
+    if raw.data[0].shape[2] < _TEMPLATE_FRAMES[-1] + 1:
+        raise ValueError(f"at least {_TEMPLATE_FRAMES[-1] + 1} frames per layer are needed "
+                         f"for the registration template, there are {raw.data[0].shape[2]}")
+    return raw
+
+
+def _stored_shifts(path: Path) -> tuple[list, list]:
+    if not path.is_file():
+        raise FileNotFoundError("Found no Adata file - register the data first")
+    _refuse_z_stack(path)
+    adata = Adata(path)
+    if not {"dx", "dy"} <= set(adata.variables):
+        raise ValueError(f"{path.name} has no two-photon registration (dx, dy)")
+    return tuple([np.asarray(v, dtype=np.float64).reshape(-1, 1) for v in _cells(adata[n])] for n in ("dx", "dy"))
+
+
+def _matching(raw: _Raw, dx: list) -> _Raw:
+    if len(raw.data) != len(dx) or raw.data[0].shape[2] != dx[0].size:
+        raise ValueError(f"the raw data have {len(raw.data)} layer(s) of {raw.data[0].shape[2]} frames, the adata "
+                         f"file has shifts for {len(dx)} layer(s) of {dx[0].size} frames: register the data again")
+    return raw
+
+
+def register_avgplanes_exp(site: Site, exp_id: int) -> Path:
+    """Register all z-planes on their average and save (calliopy's "2p - Average z-planes").
+
+    Port of the ExpID shell of calliope ``21_Analysis/register_exp_avgplanes.m`` with its defaults
+    around :func:`calliopy.twophoton.register_exp_avgplanes`. The ROIs of the adata file stay; their
+    activity is still that of the old registration (as in MATLAB), see :func:`has_roi_activity`.
+
+    Differences from MATLAB: a z stack is refused, as are fewer than 30 frames per layer.
+    """
+    path = site.adata_path(exp_id)
+    _refuse_z_stack(path)
+    raw = _for_template(_raw_of(site, exp_id))
+    log.info("Now registering exp %d using a z-plane average", exp_id)
+    result = register_exp_avgplanes(raw.data, template_frames=_TEMPLATE_FRAMES, nbr_frames=raw.nbr_frames,
+                                    sec_data=raw.sec_data)
+    return save_register_exp_avgplanes_results(path, result, template_frames=_TEMPLATE_FRAMES, **raw.files)
+
+
+def register_downsample_exp(site: Site, exp_id: int, *, fta: int = 3) -> Path:
+    """Register on averages of ``fta`` frames and save (calliopy's "2p - Downsample in time").
+
+    Port of the ExpID shell of calliope ``21_Analysis/register_exp_downsample.m`` around
+    :func:`calliopy.twophoton.register_exp_downsample`; for the ROIs see :func:`register_avgplanes_exp`.
+
+    Differences from MATLAB: a z stack is refused, as are fewer than 30 frames per layer.
+    """
+    if int(fta) != fta or fta < 1:
+        raise ValueError("the number of frames to average must be a whole number of 1 or more")
+    path = site.adata_path(exp_id)
+    _refuse_z_stack(path)
+    raw = _for_template(_raw_of(site, exp_id))
+    if fta > raw.data[0].shape[2]:
+        raise ValueError(f"cannot average {fta} frames: there are {raw.data[0].shape[2]} per layer")
+    log.info("Now registering exp %d on averages of %d frames", exp_id, fta)
+    result = register_exp_downsample(raw.data, fta=int(fta), template_frames=_TEMPLATE_FRAMES,
+                                     nbr_frames=raw.nbr_frames, sec_data=raw.sec_data)
+    return save_register_exp_downsample_results(path, result, fta=int(fta), template_frames=_TEMPLATE_FRAMES, **raw.files)
+
+
+def find_shift_outliers_exp(site: Site, exp_id: int) -> ShiftOutliers:
+    """The stored shifts of an experiment and the layers where some are more than 5 SD from the mean.
+
+    First half of calliope ``21_Analysis/register_exp_fixoutliers.m``: what it plots before it asks
+    "Do you want to correct?". Reads only the adata file.
+    """
+    dx, dy = _stored_shifts(site.adata_path(exp_id))
+    return ShiftOutliers(dx, dy, [k for k, (x, y) in enumerate(zip(dx, dy))
+                                  if fix_shift_outliers(x, y, 5, correct=False).corrected])
+
+
+def register_fixoutliers_exp(site: Site, exp_id: int, *, layers: Sequence[int] | None = None) -> Path:
+    """Replace outlying shifts by the mean of their neighbours and save (calliopy's "2p - Fix outliers").
+
+    Port of the ExpID shell of calliope ``21_Analysis/register_exp_fixoutliers.m`` around
+    :func:`calliopy.twophoton.register_exp_fixoutliers`. ``layers``: the **0-based** layers to correct
+    (default all); MATLAB asks for each. Nothing is read or written when there is nothing to correct.
+    """
+    path = site.adata_path(exp_id)
+    dx, dy, found = find_shift_outliers_exp(site, exp_id)
+    wanted = [k in found and (layers is None or k in layers) for k in range(len(dx))]
+    if not any(wanted):
+        log.info("exp %d: no fixing necessary", exp_id)
+        return path
+    raw = _matching(_raw_of(site, exp_id), dx)
+    result = register_exp_fixoutliers(dx, dy, correct=wanted, data=raw.data, sec_data=raw.sec_data,
+                                      nbr_frames=raw.nbr_frames)
+    save_register_exp_fixoutliers_results(path, result)
+    return path
+
+
+def correct_dxdy_exp(site: Site, exp_id: int, *, z_plane: int, z_to_correct: Sequence[int]) -> Path:
+    """Give layers the shifts of another layer and save (calliopy's "2p - Replace layers").
+
+    Port of the ExpID shell of calliope ``21_Analysis/correct_dxdy.m`` with ``recalc = 1`` and
+    ``'z_plane'`` around :func:`calliopy.twophoton.correct_dxdy`. ``z_plane``: the **0-based** layer
+    whose shifts are used, ``z_to_correct``: the **0-based** layers that get them.
+
+    Differences from MATLAB: kalliope calls ``correct_dxdy(ExpID, 1)`` without saying which layers, which
+    always fails; here they are arguments.
+    """
+    path = site.adata_path(exp_id)
+    dx, dy = _stored_shifts(path)
+    targets = sorted({int(k) for k in z_to_correct})
+    if len(dx) < 2:
+        raise ValueError(f"experiment {exp_id} has one layer: there is no other to take the shifts from")
+    if not targets or z_plane in targets or not all(0 <= k < len(dx) for k in (z_plane, *targets)):
+        raise ValueError(f"choose one layer to take the shifts from and others to replace, from 1 to {len(dx)}")
+    raw = _matching(_raw_of(site, exp_id), dx)
+    log.info("Now registering exp %d, layer(s) %s with the shifts of layer %d", exp_id,
+             ", ".join(str(k + 1) for k in targets), z_plane + 1)
+    result = correct_dxdy(dx, dy, z_plane=int(z_plane), z_to_correct=targets, data=raw.data, sec_data=raw.sec_data,
+                          nbr_frames=raw.nbr_frames)
+    return save_correct_dxdy_results(path, result, z_plane=int(z_plane), z_to_correct=targets)
 
 
 # ----------------------------------------------------------------------------- calc_act

@@ -104,16 +104,6 @@ def test_the_list_of_users_opens_with_everybody(open_window):
     win.user_box.hidePopup()
 
 
-def test_fix_reg_button_follows_method(open_window):
-    win = open_window()
-    choose(win, exp=30)
-    assert state(win, "fix_reg") == "disabled"
-    assert "Not available in calliopy" in win.buttons["fix_reg"].toolTip()
-    assert "not available" in win.status.text()
-    win.fix_method_box.set_text("Wid - Manual")
-    assert state(win, "fix_reg") == "normal" and win.buttons["fix_reg"].toolTip() == ""
-
-
 # ---------------------------------------------------------------- long steps
 def test_register_runs_in_worker_thread(open_window, monkeypatch):
     gate = threading.Event()
@@ -261,9 +251,6 @@ def test_fix_reg_manual(open_window, monkeypatch, site):  # noqa: F811
     monkeypatch.setattr(vw, "run_register_widefield_exp_manual", rec)
     win = open_window()
     choose(win, exp=30)
-    win.fix_method_box.set_text("2p - Fix outliers")
-    win.on_fix_reg()
-    assert rec.calls == [] and win.dialogs.kinds("msgbox")
     win.fix_method_box.set_text("Wid - Manual")
     win.on_fix_reg()
     (args, kwargs), = rec.calls

@@ -19,7 +19,7 @@ from ..projmeta._struct import as_cell_list
 from ..protect import check_write, save_records
 from ._site import Site
 
-__all__ = ["ExpResult", "adata_check", "calc_act", "inspect_adata", "register_exp"]
+__all__ = ["ExpResult", "adata_check", "calc_act", "fix_registration", "inspect_adata", "register_exp"]
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ def _ids(exp_ids) -> list[int]:
     if isinstance(exp_ids, Iterable):
         return [int(e) for e in exp_ids]
     return [int(exp_ids)]
+
+
+def _changed_at(path: Path) -> int | None:
+    return path.stat().st_mtime_ns if path.is_file() else None
 
 
 def register_exp(
@@ -110,8 +114,64 @@ def register_exp(
     return out
 
 
+def fix_registration(site: Site, exp_ids, method: str, *, stop_on_error: bool = True, **options) -> list[ExpResult]:
+    """Register experiments again whose registration failed (kalliope's "Fix reg" button, ``FixregButtonPushed``).
+
+    Parameters
+    ----------
+    site, exp_ids, stop_on_error
+        As :func:`register_exp`.
+    method : str
+        One of :data:`FIX_REG_METHODS` except ``'Wid - Manual'``, which is a window
+        (:func:`calliopy.viewers.run_register_widefield_exp_manual`).
+    options
+        ``'2p - Downsample in time'``: ``fta``, frames to average (default 3).
+        ``'2p - Fix outliers'``: ``layers``, per ExpID the **0-based** layers to correct (default: all).
+        ``'2p - Replace layers'``: ``z_plane`` and ``z_to_correct``, **0-based** layers.
+
+    Notes
+    -----
+    ``'Wid - Boundary20'`` registers only experiments whose registration status is ``'FAILED'``, with a boundary of
+    20 %, and replaces their adata file as a whole, with the ROIs in it, as MATLAB. All raw files have to be there.
+
+    ``steps`` of a result is empty when the adata file was left as it is, because there was nothing to fix.
+    """
+    from . import _twophoton as tp
+    from ._widefield import register_wid_exp
+
+    layers = options.pop("layers", None) or {}
+    todo = {
+        "2p - Average z-planes": lambda e: tp.register_avgplanes_exp(site, e, **options),
+        "2p - Downsample in time": lambda e: tp.register_downsample_exp(site, e, **options),
+        "2p - Fix outliers": lambda e: tp.register_fixoutliers_exp(site, e, layers=layers.get(e), **options),
+        "2p - Replace layers": lambda e: tp.correct_dxdy_exp(site, e, **options),
+        "Wid - Boundary20": lambda e: register_wid_exp(site, e, frac_boundary=0.2, overwrite_flag=2, **options),
+    }
+    if method not in todo:
+        raise ValueError(f"unknown Fix reg method {method!r}")
+    out = []
+    for exp_id in _ids(exp_ids):
+        log.info("Now fixing the registration of exp %d (%s)", exp_id, method)
+        path = error = None
+        changed = False
+        try:
+            before = _changed_at(site.adata_path(exp_id))
+            check_write(site.adata_path(exp_id))  # before the long calculation
+            path = todo[method](exp_id)
+            changed = _changed_at(path) != before
+        except Exception as err:
+            if stop_on_error:
+                raise
+            log.error("exp %d failed: %s", exp_id, err)
+            error = err
+        save_records()
+        out.append(ExpResult(exp_id, (method,) if changed else (), path, error))
+    return out
+
+
 def calc_act(
-    site: Site, exp_ids, *, calc_on_ch: int = 1, missing: str = "error", stop_on_error: bool = True
+    site: Site, exp_ids, *, calc_on_ch: int = 1, missing: str = "error", stop_on_error: bool = True,
+    override: bool = False,
 ) -> list[ExpResult]:
     """Calculate the ROI activity of experiments and write it into their adata files.
 
@@ -125,6 +185,8 @@ def calc_act(
         As :func:`register_exp`.
     calc_on_ch : int, default 1
         Channel of two-photon data, 1 or 2.
+    override : bool, default False
+        Calculate the activity of two-photon data again if there is one (MATLAB ``override`` of ``calc_act.m``).
 
     Returns
     -------
@@ -151,7 +213,7 @@ def calc_act(
                 path = calc_widefield_act_exp(site, exp_id, missing=missing)
                 steps.append("calc_widefield_act")
             else:
-                path = calc_act_exp(site, exp_id, calc_on_ch=calc_on_ch, missing=missing)
+                path = calc_act_exp(site, exp_id, calc_on_ch=calc_on_ch, missing=missing, override=override)
                 steps.append("calc_act")
         except Exception as err:
             if stop_on_error:

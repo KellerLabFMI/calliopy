@@ -45,11 +45,14 @@ from PySide6.QtWidgets import (
 
 from .. import _qt as qt
 from ..dataviewer import launch_viewer
+from ..io import Adata
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
+from ..projmeta._struct import as_cell_list
 from ..protect import ProtectedError, check_write, save_records
+from ..twophoton import plot_check_registration, plot_shift_outliers
 from . import _report as report
 from ._dispatch import inspect_adata
-from ._metafile_tab import MetafileTab
+from ._metafile_tab import Choice, MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._project_tab import ProjectTab
 from ._report_window import ReportWindow
@@ -66,6 +69,7 @@ from ._session import (
     CalliopySession,
 )
 from ._site import SaveReport, Site
+from ._twophoton import find_shift_outliers_exp, has_roi_activity
 
 __all__ = ["CalliopyWindow", "run"]
 
@@ -141,6 +145,7 @@ class CalliopyWindow(qt.Window):
         self.steps: deque[str] = deque(maxlen=15)
         self.report_window: ReportWindow | None = None
         self.figures: list = []
+        self.ask: Callable[..., Any] = ask_choices
         self.roiquest = None
         self._queue: queue.Queue = queue.Queue()
         self._handler = _QueueHandler(self._queue)
@@ -284,7 +289,6 @@ class CalliopyWindow(qt.Window):
         button(reg, "register", "Register data", self.on_register)
         button(reg, "check_reg", "Check registration", self.on_check_reg)
         self.fix_method_box = qt.Choice(FIX_REG_METHODS)
-        self.fix_method_box.currentTextChanged.connect(lambda _: self._update_fix_button())
         reg.body.addWidget(self.fix_method_box)
         button(reg, "fix_reg", "Fix registration", self.on_fix_reg)
 
@@ -375,14 +379,6 @@ class CalliopyWindow(qt.Window):
         if text != self.info.toPlainText():
             self.info.setPlainText(text)
 
-    def _update_fix_button(self) -> None:
-        method = self.fix_method_box.text()
-        ok, why = self.session.fix_reg_available(method)
-        self.buttons["fix_reg"].setToolTip("" if ok else f"Not available in calliopy: {why}")
-        if not self.busy:
-            self.buttons["fix_reg"].setEnabled(ok and self._has_exp())
-        self.status.setText("" if ok else f"Fix registration '{method}' is not available: {why}")
-
     def _has_exp(self) -> bool:
         return bool(self.session.exp_selection)
 
@@ -417,10 +413,8 @@ class CalliopyWindow(qt.Window):
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
-        need_exp = {"load", "check_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
+        need_exp = {"load", "check_reg", "fix_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
         for name, b in self.buttons.items():
-            if name == "fix_reg":
-                continue
             ok = has_exp if name in need_exp else has_project
             if name == "reload_adata":
                 ok = True
@@ -429,7 +423,6 @@ class CalliopyWindow(qt.Window):
             if name == "mark_deletion":
                 ok = ok and not self.session.site.testing
             b.setEnabled(ok)
-        self._update_fix_button()
 
     def set_ready(self, ready: bool) -> None:
         """MATLAB ``app.Ready.Color``: "Ready" or "Working"."""
@@ -961,12 +954,105 @@ class CalliopyWindow(qt.Window):
         return window
 
     def on_fix_reg(self) -> None:
-        """MATLAB ``FixregButtonPushed`` ("Wid - Manual" only, see :data:`FIX_REG_UNAVAILABLE`)."""
-        method = self.fix_method_box.text()
-        ok, why = self.session.fix_reg_available(method)
-        if not ok:
-            self.dialogs.msgbox("Fix reg", f"'{method}' is not available in calliopy: {why}", "warn")
+        """MATLAB ``FixregButtonPushed``: register the selected ExpIDs again in the chosen way."""
+        method, ids = self.fix_method_box.text(), [int(e) for e in self.session.selected_exp_ids]
+        if method == "Wid - Manual":
+            self._fix_reg_manual()
             return
+        if self._guard(lambda: [check_write(self.session.site.adata_path(e)) for e in ids], "Fix reg") is None:
+            return
+        questions = {"2p - Downsample in time": self._ask_downsample, "2p - Fix outliers": self._ask_outliers,
+                     "2p - Replace layers": self._ask_layers, "Wid - Boundary20": self._ask_boundary}
+        options = self._guard(lambda: questions[method](ids), "Fix reg") if method in questions else {}
+        if options is None:
+            return
+        self.run_job("Fix reg", lambda: self.session.fix_registration(ids, method, **options), self._fix_reg_done)
+
+    def _ask_downsample(self, _ids) -> dict | None:
+        answer = self.dialogs.askstring("Downsample in time", "How many frames do you want to average (start with 3 or 5)?", "3")
+        if not answer:
+            return None
+        if not answer.strip().isdigit() or int(answer) < 1:
+            raise ValueError(f"the number of frames has to be 1 or more, not {answer!r}")
+        return {"fta": int(answer)}
+
+    def _ask_outliers(self, ids) -> dict | None:
+        """Show the shifts of each layer with outliers and ask whether to correct them."""
+        layers = {}
+        for e in ids:
+            found = find_shift_outliers_exp(self.session.site, e)
+            layers[e] = []
+            if not found.layers:
+                self.session.update_info(f"exp {e}: no shifts to correct")
+                continue
+            shown = self.show_figure(plot_shift_outliers(found.dx, found.dy, found.layers, title=f"Exp {e}"),
+                                     f"Fix outliers - exp {e}")
+            try:
+                for k in found.layers:
+                    answer = self.dialogs.questdlg(
+                        "Fix outliers", f"Exp {e}, layer {k + 1}: some shifts are far from the others. Replace them by "
+                                        "the mean of the shifts before and after?", ["Yes", "No", CANCEL], "Yes")
+                    if answer in (None, CANCEL):
+                        return None
+                    if answer == "Yes":
+                        layers[e].append(k)
+            finally:
+                shown.close()
+        self._show_info()
+        return {"layers": layers} if any(layers.values()) else None
+
+    def _ask_layers(self, ids) -> dict | None:
+        """Which layer has the good shifts, and which get them (kalliope does not ask, and fails)."""
+        n = len(find_shift_outliers_exp(self.session.site, ids[0]).dx)
+        if n < 2:
+            raise ValueError(f"exp {ids[0]} has one layer: there is no other to take the shifts from")
+        names = [f"Layer {k + 1}" for k in range(n)]
+        source = self.dialogs.listdlg("Replace layers", "Which layer has the good registration?", names)
+        if source is None:
+            return None
+        others = [name for k, name in enumerate(names) if k != source]
+        answer = self.ask(self, "Replace layers", f"Which layers get the shifts of layer {source + 1}?",
+                          [Choice("Layers", others)])
+        return None if answer is None else {"z_plane": source, "z_to_correct": [names.index(a) for a in answer[0][0]]}
+
+    def _ask_boundary(self, ids) -> dict | None:
+        answer = self.dialogs.questdlg(
+            "Boundary 20 %", f"Register the failed ones of {len(ids)} selected ExpIDs again without the outer 20 % of the "
+                             "image?\n\nTheir adata files are made new: ROIs and activity in them are lost.",
+            ["Register again", CANCEL], CANCEL)
+        return {} if answer == "Register again" else None
+
+    def _fix_reg_done(self, results) -> None:
+        """Show the new registration, and offer to calculate activity that belongs to the old one again."""
+        self._batch_done(results)
+        for r in results:
+            if not r.steps and r.error is None:
+                self.session.update_info(f"exp {r.exp_id}: not changed, there was nothing to fix")
+        changed = [r for r in results if r.steps and r.steps[0].startswith("2p")]
+        for r in changed:
+            self._guard(lambda r=r: self._show_registration(r), "Fix reg")
+        self._show_info()
+        old = [r.exp_id for r in changed if has_roi_activity(r.adata_path)]
+        if not old:
+            return
+        answer = self.dialogs.questdlg(
+            "Calculate activity again", f"The activity of the ROIs in exp {', '.join(map(str, old))} was calculated with the "
+                                        "old registration. Calculate it again now?", ["Calculate", "Keep the old one"], "Calculate")
+        if answer != "Calculate":
+            self.session.update_info("ROI activity is still that of the old registration: exp " + ", ".join(map(str, old)))
+            self._show_info()
+            return
+        ch = self._ask_channel(old)
+        if ch is not None:
+            self.run_job("Calc act", lambda: self.session.recalc_act(old, calc_on_ch=ch), self._batch_done)
+
+    def _show_registration(self, result) -> None:
+        adata = Adata(result.adata_path)
+        self.show_figure(plot_check_registration(*(as_cell_list(adata[n]) for n in ("dx", "dy", "template")),
+                                                 title=f"Exp {result.exp_id}"), f"Fix reg - exp {result.exp_id}")
+
+    def _fix_reg_manual(self) -> None:
+        """The window behind "Wid - Manual"."""
         res = self._guard(self.session.fix_reg_manual_paths, "Fix reg")
         if res is None:
             return
