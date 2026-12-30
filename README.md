@@ -23,7 +23,7 @@ Some packages are needed only by some functions, and are installed as extras:
 |---|---|---|
 | `xlsx` | openpyxl | reading and writing score sheets (`calliopy.twophoton`, the Mice tab of `calliopy.app`) |
 | `video` | Pillow | preprocessing overhead-camera videos in Motion-JPEG (`.avi`), for example from the calliopy window |
-| `gui` | PySide6-Essentials, pyqtgraph | all windows: calliopy, RoiQuest, the viewers and the data viewer |
+| `gui` | PySide6-Essentials, pyqtgraph, imageio-ffmpeg | all windows: calliopy, RoiQuest, the viewers and the data viewer, and its videos (MP4) |
 
 `uv sync --all-extras` installs all of them in a clone. In another environment:
 
@@ -49,7 +49,16 @@ text files have a tab of their own. It also opens by itself, with any number of 
 uv run --all-extras python -m calliopy.dataviewer S1-T1234.lvd S1-T1234_ch525.bin S1-T1234.eye
 ```
 
-The space bar plays, the arrow keys step by one frame, with Shift by ten. Nothing is written.
+The space bar plays, the arrow keys step by one frame, with Shift by ten.
+
+- **Registered images:** two-photon images are shown as the registration in the adata file moves them. Load finds that file;
+  by hand give `--adata FILE --stacks ID,ID,...`. View > "Show unregistered images" shows them as recorded.
+- **Areas:** "Add area" puts a rectangle on an image. Its mean in every frame is drawn above the aux traces, again after
+  each move.
+- **View menu:** the average of all frames, and the first against the last frames.
+- **Export menu:** the image as shown (PNG), its values (TIFF), the activity of the areas (CSV), and a video (MP4, H.264).
+
+The files of the recording are never changed.
 
 ## Develop
 

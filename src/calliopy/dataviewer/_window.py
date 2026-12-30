@@ -7,14 +7,13 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-import pyqtgraph
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
+    QInputDialog,
     QLabel,
     QListWidget,
     QMainWindow,
@@ -23,178 +22,34 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from ..data import FrameSeries, Recording, open_recording
-from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, StatusDot, icon, plot_pen, set_kind
+from ..data import Recording, open_recording
+from ..labstyle import SIZE, ProblemStrip, StatusDot, icon, set_kind
+from ._analysis import Progress, Stopped, area_activity, average
+from ._dialogs import StillsWindow, VideoDialog, add_image_exports, ask_file, choose_view
 from ._engine import Position, Trace, group_files, load_traces, mean_image
+from ._export import save_areas, save_video
+from ._panels import Area, ImagePanel, TracePanel, color_tables
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
-_COLORMAPS = {"Grey": "CET-L1", "Magma": "magma"}
 _TICK_MS = 33
-_SHOWN_AT_FIRST = 6  # aux channels
 _TEXT_LIMIT = 2_000_000  # characters of a text file
-
-
-class ImagePanel(Panel):
-    """The images of one series, with their histogram and the number of the frame."""
-
-    def __init__(self, series: FrameSeries):
-        super().__init__(series.name)
-        self.series = series
-        self.shown: tuple[int, int] | None = None  # frame and average on the screen
-        self.pending: tuple[tuple[int, int], Future] | None = None
-        self.image = pyqtgraph.ImageItem(axisOrder="row-major")
-        self.histogram = pyqtgraph.HistogramLUTItem(self.image)
-        self.histogram.gradient.hide()
-        area = pyqtgraph.GraphicsLayoutWidget()
-        self.view = area.addViewBox(lockAspect=True, invertY=True, enableMenu=False)
-        self.view.addItem(self.image)
-        area.addItem(self.histogram)
-        self.frame_box = QSpinBox()
-        self.frame_box.setRange(1, max(series.n_frames, 1))
-        self.frame_box.setKeyboardTracking(False)
-        self.frame_box.setPrefix("Frame ")
-        self.frame_box.setSuffix(f" of {series.n_frames}")
-        self.state = StatusDot()
-        row = QHBoxLayout()
-        row.addWidget(self.frame_box)
-        row.addStretch()
-        row.addWidget(self.state)
-        self.body.addWidget(area, 1)
-        self.body.addLayout(row)
-
-    def show_position(self, frame: int | None) -> None:
-        """Say which frame belongs to the present time."""
-        if not self.series.linked:
-            self.state.set_status("warning", "Not linked in time")
-        elif frame is None:
-            self.state.set_status("idle", "No image at this time")
-        else:
-            self.state.set_status("ok", "Linked")
-        if frame is None:
-            self.image.hide()
-            return
-        self.image.show()
-        if not self.frame_box.hasFocus() or self.frame_box.value() != frame + 1:
-            self.frame_box.blockSignals(True)
-            self.frame_box.setValue(frame + 1)
-            self.frame_box.blockSignals(False)
-
-    def set_image(self, image: np.ndarray, what: tuple[int, int]) -> None:
-        first = self.shown is None
-        self.shown = what
-        self.image.setImage(image, autoLevels=False)
-        if first:
-            self.adjust_contrast()
-            self.view.autoRange(padding=0)
-
-    def adjust_contrast(self) -> None:
-        """Black and white at the 0.5th and 99.7th percentile of the image on the screen."""
-        if self.image.image is not None:
-            low, high = np.percentile(self.image.image, (0.5, 99.7))
-            self.histogram.setLevels(low, max(high, low + 1))
-            self.histogram.autoHistogramRange()
-
-
-class TracePanel(Panel):
-    """The aux channels above each other, each on its own scale, with the time cursor."""
-
-    def __init__(self, rec: Recording):
-        super().__init__("Aux traces")
-        self.rec = rec
-        self.pending: tuple[list[int], Future] | None = None
-        self.loaded: dict[int, Trace] = {}
-        self.curves: list[tuple] = []  # curve, trace, height of its zero line
-        self.plot = pyqtgraph.PlotWidget()
-        self.plot.setLabel("bottom", "Time (s)")
-        self.plot.hideButtons()
-        self.plot.setMouseEnabled(x=True, y=False)
-        self.plot.setLimits(xMin=0, xMax=max(rec.duration, 1e-3))
-        self.plot.setXRange(0, max(rec.duration, 1e-3), padding=0)
-        self.plot.getAxis("left").setWidth(130)
-        self.cursor = pyqtgraph.InfiniteLine(0, movable=True, pen=pyqtgraph.mkPen(COLOR["accent"], width=2))
-        self.cursor.setZValue(10)
-        self.plot.addItem(self.cursor)
-        self.table = QTableWidget(len(rec.aux_names), 2)
-        self.table.setHorizontalHeaderLabels(["Channel", "Value (V)"])
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
-        for k, name in enumerate(rec.aux_names):
-            item = QTableWidgetItem(name)
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if k < _SHOWN_AT_FIRST else Qt.CheckState.Unchecked)
-            value = QTableWidgetItem()
-            value.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.table.setItem(k, 0, item)
-            self.table.setItem(k, 1, value)
-        split = QSplitter()
-        split.addWidget(self.plot)
-        split.addWidget(self.table)
-        split.setStretchFactor(0, 1)
-        split.setSizes([900, 260])
-        self.body.addWidget(split)
-        self.plot.getViewBox().sigXRangeChanged.connect(lambda *_: self.draw_range())
-        self.table.itemChanged.connect(lambda item: self.draw() if item.column() == 0 else None)
-
-    def chosen(self) -> list[int]:
-        return [k for k in range(self.table.rowCount())
-                if self.table.item(k, 0).checkState() == Qt.CheckState.Checked]
-
-    def draw(self) -> None:
-        """Draw the chosen channels that have been read; the first one is at the top."""
-        for curve, *_ in self.curves:
-            self.plot.removeItem(curve)
-        self.curves = []
-        chosen = self.chosen()
-        ticks = []
-        for row, k in enumerate(chosen):
-            base = len(chosen) - 1 - row
-            ticks.append((base + 0.45, self.rec.aux_names[k]))
-            if k in self.loaded:
-                self.curves.append((self.plot.plot(pen=plot_pen(k)), self.loaded[k], base))
-        self.plot.getAxis("left").setTicks([ticks])
-        self.plot.setYRange(-0.05, max(len(chosen), 1), padding=0)
-        self.draw_range()
-
-    def draw_range(self) -> None:
-        """Only the part in view, with as many points as the screen can show."""
-        start, stop = self.plot.getViewBox().viewRange()[0]
-        for curve, trace, base in self.curves:
-            x, y = trace.points(start, stop)
-            curve.setData(x, base + 0.9 * (y - trace.low) / ((trace.high - trace.low) or 1.0))
-
-    def show_time(self, at: float) -> None:
-        self.cursor.blockSignals(True)
-        self.cursor.setValue(at)
-        self.cursor.blockSignals(False)
-        if not self.rec.aux.size:
-            return
-        sample = self.rec.sample_at(at)
-        self.table.blockSignals(True)
-        for k in range(self.table.rowCount()):
-            text = f"{self.loaded[k].values[sample]:.3f}" if k in self.loaded else ""
-            if self.table.item(k, 1).text() != text:
-                self.table.item(k, 1).setText(text)
-        self.table.blockSignals(False)
 
 
 class ViewerWindow(QMainWindow):
     """Images and aux traces of a recording, moved together; see :func:`calliopy.dataviewer.open_viewer`."""
 
-    def __init__(self, paths, parent=None):
+    def __init__(self, paths, parent=None, *, adata_file=None, stack_ids=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("calliopy data viewer")
         self.resize(1280, 820)
         self.groups = group_files(paths)
+        self.adata_file, self.stack_ids = adata_file, stack_ids
         self.position: Position | None = None
         self.images: list[ImagePanel] = []
         self.traces: TracePanel | None = None
@@ -202,6 +57,9 @@ class ViewerWindow(QMainWindow):
         self._drawn = None
         self._images_pool = ThreadPoolExecutor(1, "images")
         self._traces_pool = ThreadPoolExecutor(1, "traces")
+        self._areas_pool = ThreadPoolExecutor(1, "areas")
+        self._jobs_pool = ThreadPoolExecutor(1, "jobs")
+        self._job: tuple[str, Progress, Future, object] | None = None  # what, how far, result, what to do with it
 
         self.status = StatusDot("idle", "No recording")
         self.recordings = QComboBox()
@@ -212,6 +70,13 @@ class ViewerWindow(QMainWindow):
         row.addWidget(self._label("Recording"))
         row.addWidget(self.recordings)
         row.addWidget(self.status)
+        self.job_status = StatusDot("active", "")
+        self.job_stop = QPushButton("Stop")
+        self.job_stop.setIcon(icon("stop"))
+        self.job_stop.clicked.connect(self._stop_job)
+        for part in (self.job_status, self.job_stop):
+            part.hide()
+            row.addWidget(part)
         row.addStretch()
         self.time_label = QLabel()
         set_kind(self.time_label, "numbers")
@@ -236,6 +101,8 @@ class ViewerWindow(QMainWindow):
         layout.addLayout(content, 1)
         self.setCentralWidget(middle)
 
+        self._menus()
+
         for key, act in ((Qt.Key.Key_Space, self.toggle_play), (Qt.Key.Key_Left, lambda: self.step(-1)),
                          (Qt.Key.Key_Right, lambda: self.step(1)),
                          ("Shift+Left", lambda: self.step(-10)), ("Shift+Right", lambda: self.step(10))):
@@ -257,6 +124,31 @@ class ViewerWindow(QMainWindow):
         set_kind(label, "secondary")
         return label
 
+    def _menus(self) -> None:
+        view = self.menuBar().addMenu("View")
+        self.unregistered = view.addAction("Show unregistered images")
+        self.unregistered.setCheckable(True)
+        self.unregistered.toggled.connect(lambda _: self._compute_areas())
+        view.addSeparator()
+        self.average_action = view.addAction("Average of all frames", self.show_average)
+        self.ends_action = view.addAction("First and last frames...", self.show_ends)
+        view.addSeparator()
+        self.clear_action = view.addAction("Remove all areas", self.remove_areas)
+        export = self.menuBar().addMenu("Export")
+        add_image_exports(export, self, self.problems, lambda: self.images, self._export_name)
+        self.csv_action = export.addAction("Activity of the areas (CSV)...", self.export_areas)
+        self.video_action = export.addAction("Video (MP4)...", self.export_video)
+        for menu in (view, export):
+            menu.aboutToShow.connect(self._update_menus)
+
+    def _update_menus(self) -> None:
+        areas = self.traces.areas if self.traces is not None else []
+        self.unregistered.setEnabled(any(p.series.shifts is not None for p in self.images))
+        for action in (self.average_action, self.ends_action, self.video_action):
+            action.setEnabled(bool(self.images) and self._job is None)
+        self.clear_action.setEnabled(bool(areas))
+        self.csv_action.setEnabled(bool(areas) and all(a.future is not None and a.future.done() for a in areas))
+
     def _playback_tab(self) -> QWidget:
         self.play_button = QPushButton("Play")
         self.play_button.setIcon(icon("play", "on_accent"))
@@ -272,7 +164,7 @@ class ViewerWindow(QMainWindow):
         self.average.setRange(1, 200)
         self.average.setSuffix(" frames")
         self.colormap = QComboBox()
-        self.colormap.addItems(list(_COLORMAPS))
+        self.colormap.addItems(list(color_tables()))
         contrast = QPushButton("Adjust contrast")
         row = QHBoxLayout()
         row.setSpacing(SIZE["gap"])
@@ -319,6 +211,8 @@ class ViewerWindow(QMainWindow):
         """Open the recording number ``k`` (0-based) of the files; the present one closes."""
         group = self.groups[k]
         self.play_button.setChecked(False)
+        self._stop_job()
+        self.remove_areas()
         self.problems.clear()
         self.position, self._drawn = None, None
         for panel in self.images:
@@ -340,7 +234,8 @@ class ViewerWindow(QMainWindow):
             self.text_list.setCurrentRow(0)
         if self._opening is not None:
             self._opening.cancel()
-        self._opening = self._images_pool.submit(open_recording, group.aux_file, files=group.images)
+        self._opening = self._images_pool.submit(
+            open_recording, group.aux_file, files=group.images, adata_file=self.adata_file, stack_ids=self.stack_ids)
 
     def _opened(self, rec: Recording) -> None:
         self.position = Position(rec)
@@ -349,17 +244,21 @@ class ViewerWindow(QMainWindow):
         for series in rec.series.values():
             panel = ImagePanel(series)
             panel.frame_box.valueChanged.connect(lambda n, name=series.name: self._frame_typed(name, n - 1))
+            panel.area_button.clicked.connect(lambda _=False, panel=panel: self.add_area(panel))
+            if self.position.by_time and not series.linked:
+                panel.area_button.setEnabled(False)
+                panel.area_button.setToolTip("These images have no times, so there is no place for them "
+                                             "among the traces.")
             self.images.append(panel)
             self.image_area.addWidget(panel)
         self.image_area.setVisible(bool(self.images))
         self.image_area.setSizes([1000] * len(self.images))
         self._set_colormap(self.colormap.currentText())
-        if rec.aux.size:
-            self.traces = TracePanel(rec)
-            self.traces.cursor.sigDragged.connect(lambda line: self.go_to_time(line.value()))
-            self.traces.plot.scene().sigMouseClicked.connect(self._plot_clicked)
-            self.main_split.addWidget(self.traces)
-            self.main_split.setSizes([500, 300])
+        self.traces = TracePanel(rec, self.position.by_time)
+        self.traces.moved.connect(self._cursor_moved)
+        self.traces.area_changed.connect(self._compute_area)
+        self.main_split.addWidget(self.traces)
+        self.main_split.setSizes([500, 300])
         self.slider.blockSignals(True)
         if self.position.by_time:
             self.slider.setRange(0, round(rec.duration * 1000))
@@ -406,15 +305,146 @@ class ViewerWindow(QMainWindow):
         if self.position is not None:
             self.position.go_to_frame(name, frame)
 
-    def _plot_clicked(self, event) -> None:
-        view = self.traces.plot.getViewBox()
-        if event.button() == Qt.MouseButton.LeftButton and view.sceneBoundingRect().contains(event.scenePos()):
-            self.go_to_time(view.mapSceneToView(event.scenePos()).x())
+    def _cursor_moved(self, to: float) -> None:
+        if self.position is None:
+            return
+        if self.position.by_time:
+            self.position.go_to_time(to)
+        else:
+            self.position.go_to_loose(round(to) - 1)
+
+    # ------------------------------------------------------------------ areas, averages, export
+    @property
+    def registered(self) -> bool:
+        """Images are shown as the registration moves them, where there is one."""
+        return not self.unregistered.isChecked()
+
+    def add_area(self, panel: ImagePanel) -> Area:
+        """Draw a rectangle on an image and compute its activity; again whenever the user has moved it."""
+        area = self.traces.add_area(panel)
+        self._compute_area(area)
+        return area
+
+    def remove_areas(self) -> None:
+        for area in list(self.traces.areas if self.traces is not None else []):
+            self.traces.remove_area(area)
+
+    def _compute_areas(self) -> None:
+        for area in self.traces.areas if self.traces is not None else []:
+            self._compute_area(area)
+
+    def _compute_area(self, area: Area) -> None:
+        if area.progress is not None:
+            area.progress.stop = True
+        area.progress, area.drawn, area.reported = Progress(), -1, False
+        area.values = np.full(area.panel.series.n_frames, np.nan, np.float32)
+        area.future = self._areas_pool.submit(area_activity, area.panel.series, *area.pixels(),
+                                              registered=self.registered, out=area.values, progress=area.progress)
+
+    def _start_job(self, what: str, done, function, *args, **kwargs) -> None:
+        """Run ``function(..., progress=)`` in a thread; ``done(result)`` in the window when it has ended."""
+        if self._job is not None:
+            return
+        progress = Progress()
+        self._job = what, progress, self._jobs_pool.submit(function, *args, progress=progress, **kwargs), done
+        self.job_status.set_status("active", what)
+        self.job_status.show()
+        self.job_stop.show()
+
+    def _stop_job(self) -> None:
+        if self._job is not None:
+            self._job[1].stop = True
+
+    def _look_at_job(self) -> None:
+        if self._job is None:
+            return
+        what, progress, future, done = self._job
+        if not future.done():
+            self.job_status.set_status("active", f"{what}, {progress.percent} %")
+            return
+        self._job = None
+        self.job_status.hide()
+        self.job_stop.hide()
+        try:
+            result = future.result()
+        except Stopped:
+            return
+        except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
+            self.problems.add(f"{what} did not work: {err}")
+        else:
+            done(result)
+
+    def _show_stills(self, title: str, images, same_contrast: bool) -> None:
+        name = self.groups[self.recordings.currentIndex()].name
+        self.stills = StillsWindow(f"{title} - {name}", name, images, color_tables()[self.colormap.currentText()],
+                                   same_contrast=same_contrast, parent=self)
+        self.stills.show()
+
+    def show_average(self) -> None:
+        """The mean of all frames of every series, in a window of its own (key ``t`` of ``view_stack.m``)."""
+        def compute(series, registered, progress):
+            progress.total = sum(s.n_frames for s in series)
+            return [(f"{s.name}, average", average(s, registered=registered, progress=progress)) for s in series]
+
+        self._start_job("Averaging", lambda images: self._show_stills("Average of all frames", images, False),
+                        compute, [p.series for p in self.images if p.series.n_frames], self.registered)
+
+    def show_ends(self, n: int | None = None) -> None:
+        """The means of the first and of the last ``n`` frames of an image, beside each other (key ``r``)."""
+        panel = choose_view(self, "First and last frames", self.images)
+        if panel is None:
+            return
+        series = panel.series
+        most = max(series.n_frames // 2, 1)
+        if n is None:
+            n, yes = QInputDialog.getInt(self, "First and last frames", "Frames to average at each end",
+                                         min(100, most), 1, most)
+            if not yes:
+                return
+
+        def compute(registered, progress):
+            progress.total = 2 * n
+            ends = ((f"{series.name}, first {n} frames", 0), (f"{series.name}, last {n} frames", series.n_frames - n))
+            return [(title, average(series, a, a + n, registered=registered, progress=progress)) for title, a in ends]
+
+        self._start_job("Averaging", lambda images: self._show_stills("First and last frames", images, True),
+                        compute, self.registered)
+
+    def _export_name(self) -> str:
+        return self.groups[self.recordings.currentIndex()].name
+
+    def export_areas(self) -> None:
+        path = ask_file(self, "Export the activity of the areas", f"{self._export_name()}_areas", ".csv", "CSV")
+        if path is None:
+            return
+        try:
+            save_areas(path, [(a.name, a.panel.series, *a.pixels(), a.values) for a in self.traces.areas])
+        except OSError as err:
+            self.problems.add(f"The activity was not saved: {err}")
+
+    def export_video(self) -> None:
+        panel = choose_view(self, "Export video", self.images)
+        if panel is None:
+            return
+        dialog = VideoDialog(panel.series, self.average.value(), self.traces.isVisible(), self)
+        if not dialog.exec():
+            return
+        path = ask_file(self, "Export video", f"{self._export_name()}_{panel.title}".replace(" ", "_"), ".mp4", "MP4")
+        if path is None:
+            return
+        self._start_job("Writing the video", lambda _: self.job_done(f"{path.name} is saved"), save_video, path,
+                        panel.series, *dialog.frames(), levels=panel.levels, lut=panel.lut,
+                        average=dialog.average.value(), rate=dialog.rate.value(), registered=self.registered,
+                        label=dialog.label.isChecked(), strip=self.traces.strip() if dialog.traces.isChecked() else None)
+
+    def job_done(self, text: str) -> None:
+        self.job_status.set_status("ok", text)
+        self.job_status.show()
 
     # ------------------------------------------------------------------ showing
     def _set_colormap(self, name: str) -> None:
         for panel in self.images:
-            panel.image.setColorMap(pyqtgraph.colormap.get(_COLORMAPS[name]))
+            panel.set_colors(color_tables()[name])
 
     def _show_text(self, row: int) -> None:
         group = self.groups[max(self.recordings.currentIndex(), 0)]
@@ -435,6 +465,7 @@ class ViewerWindow(QMainWindow):
                 self.problems.add(f"The recording cannot be opened: {err}")
             else:
                 self._opened(rec)
+        self._look_at_job()
         if self.position is None:
             return
         if self.play_button.isChecked() and not self.position.play(
@@ -443,14 +474,20 @@ class ViewerWindow(QMainWindow):
         frames = self.position.frames()
         self._read_images(frames)
         self._read_traces()
-        state = (self.position.time, tuple(frames.items()), len(self.traces.loaded) if self.traces else 0)
+        for area in self.traces.areas:
+            if not area.reported and area.future.done() and area.future.exception() is not None:
+                area.reported = True
+                self.problems.add(f"{area.name} cannot be computed: {area.future.exception()}")
+        self.traces.draw_areas()
+        self.traces.show_frames(frames)
+        state = (self.position.time, tuple(frames.items()), len(self.traces.loaded), self.registered)
         if state == self._drawn:
             return
         self._drawn = state
         for panel in self.images:
-            panel.show_position(frames[panel.series.name])
-        if self.traces is not None:
-            self.traces.show_time(self.position.time)
+            panel.show_position(frames[panel.series.name], self.registered)
+        self.traces.show_time(self.position.time if self.position.by_time
+                              else next(iter(self.position.loose.values()), 0) + 1)
         self.slider.blockSignals(True)
         if self.position.by_time:
             self.slider.setValue(round(self.position.time * 1000))
@@ -470,14 +507,13 @@ class ViewerWindow(QMainWindow):
                     panel.shown = what
                     self.problems.add(f"{panel.series.name}, frame {what[0] + 1} cannot be read: {err}")
             frame = frames[panel.series.name]
-            what = (frame, self.average.value())
+            what = (frame, self.average.value(), self.registered)
             if frame is not None and panel.pending is None and panel.shown != what:
-                panel.pending = what, self._images_pool.submit(mean_image, panel.series, *what)
+                panel.pending = what, self._images_pool.submit(
+                    mean_image, panel.series, *what[:2], registered=what[2])
 
     def _read_traces(self) -> None:
         traces = self.traces
-        if traces is None:
-            return
         if traces.pending is not None and traces.pending[1].done():
             (channels, future), traces.pending = traces.pending, None
             try:
@@ -493,7 +529,10 @@ class ViewerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.timer.stop()
-        for pool in (self._images_pool, self._traces_pool):
+        self._stop_job()
+        for area in self.traces.areas if self.traces is not None else []:
+            area.progress.stop = True
+        for pool in (self._images_pool, self._traces_pool, self._areas_pool, self._jobs_pool):
             pool.shutdown(wait=False, cancel_futures=True)
         event.accept()
 

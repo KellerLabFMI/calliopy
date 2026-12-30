@@ -33,7 +33,8 @@ only location that is written down: where a working copy sits on a machine is ne
 3. **No new dependency without the user's yes.** The runtime dependencies are numpy, scipy,
    matplotlib, h5py, tifffile, openpyxl (xlsx score sheets only, imported lazily) and Pillow
    (JPEG frames of Motion-JPEG videos only, imported lazily), and PySide6-Essentials with
-   pyqtgraph (extra `gui`, imported only by code that opens a window). See
+   pyqtgraph and imageio-ffmpeg (extra `gui`, imported only by code that opens a window or saves a
+   video). See
    "Dependencies" below for how to decide.
 4. **The existing public API does not change.** Add names; do not rename, move or change the
    behaviour of what `calliopy.io` (or any released subpackage) already exports.
