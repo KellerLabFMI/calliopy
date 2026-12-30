@@ -41,8 +41,8 @@ from typing import Any
 
 import numpy as np
 
+from ._h5 import _save_file
 from ._mat import MatFile, MatStruct, load_mat
-from ._save import save_mat
 from ._update import delete_mat_variables, update_mat
 
 __all__ = ["HISTORY_VARIABLE", "history_line", "read_history", "recording", "set_person", "write_adata"]
@@ -223,7 +223,7 @@ def write_adata(adata_path: str | PathLike, variables: Mapping[str, Any], step: 
     path = Path(adata_path)
     if replace or not path.is_file():
         old = read_history(path) if path.is_file() else []
-        save_mat(path, {**variables, HISTORY_VARIABLE: as_text([*old, new_entry(step, settings, variables)])})
+        _save_file(path, {**variables, HISTORY_VARIABLE: as_text([*old, new_entry(step, settings, variables)])})
         return path
     with MatFile(path) as f:
         stored = set(f.keys())

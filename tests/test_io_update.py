@@ -313,7 +313,7 @@ def test_v5_file_rejected(tmp_path):
 def test_other_files_rejected(tmp_path):
     txt = tmp_path / "x.mat"
     txt.write_text("hello")
-    with pytest.raises(ValueError, match="not a MATLAB v7.3"):
+    with pytest.raises(ValueError, match="not an HDF5 file"):
         update_mat(txt, {"a": 1.0})
     h5 = tmp_path / "plain.h5"
     with h5py.File(h5, "w") as f:

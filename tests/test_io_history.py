@@ -40,8 +40,9 @@ def nobody():
     set_person("")
 
 
-def test_an_entry_says_who_when_where_and_how(tmp_path):
-    path = tmp_path / "Adata-S1-T1.mat"
+@pytest.mark.parametrize("ending", ["mat", "h5"])
+def test_an_entry_says_who_when_where_and_how(tmp_path, ending):
+    path = tmp_path / f"Adata-S1-T1.{ending}"
     set_person("usera")
     with recording(channel=2, stacks=np.array([1, 3])):
         write_adata(path, {"dx": np.ones((3, 1))}, "Register", settings={"frames": range(3)})
@@ -63,8 +64,9 @@ def test_an_entry_says_who_when_where_and_how(tmp_path):
     assert f"usera on {HERE}  |  Register (channel: 2, stacks: [1, 3], frames: [0, 1, 2])  |  saved dx" in line
 
 
-def test_nothing_is_recorded_when_nothing_changes(tmp_path):
-    path = tmp_path / "Adata-S1-T1.mat"
+@pytest.mark.parametrize("ending", ["mat", "h5"])
+def test_nothing_is_recorded_when_nothing_changes(tmp_path, ending):
+    path = tmp_path / f"Adata-S1-T1.{ending}"
     write_adata(path, {"dx": 1.0}, "Register")
     write_adata(path, {}, "Tidy up", remove=["not there"])
     assert len(read_history(path)) == 1

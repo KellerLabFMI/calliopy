@@ -5,9 +5,9 @@ configuration and ExpLog access exist. See docs/porting_guide.md for the convent
 and docs/matlab_map.csv for the MATLAB function each reader replaces.
 
 - MAT-files (v7.3): load_mat, MatFile, load_metafile, load_metafile_records, metafile_info,
-  load_adata, save_mat (writer), update_mat / delete_mat_variables (in-place writers), load_meta (search the metafile folder)
+  load_adata, save_h5 (writer of new files) / save_mat (MAT-files), update_mat / delete_mat_variables (in-place writers), load_meta (search the metafile folder)
 - adata files: WritableAdata (create, add and change variables, save_changes), save_adata,
-  adata_file_path, adata_file_path_from_fnames
+  adata_file_path, adata_file_in, adata_file_path_from_fnames
 - auxiliary files: read_ini, load_lvd, load_wcp, load_ach_chans, parse_ach, parse_vrd,
   read_sidecar_csv
 - imaging and video: load_bin, load_wid_data, load_roi_data, load_wii_data,
@@ -18,6 +18,7 @@ and docs/matlab_map.csv for the MATLAB function each reader replaces.
 from ._adata_write import (
     MODIFICATION_LOG_VARIABLE,
     WritableAdata,
+    adata_file_in,
     adata_file_path,
     adata_file_path_from_fnames,
     save_adata,
@@ -42,6 +43,7 @@ from ._eeg import (
     load_heeg,
     load_heyetracking,
 )
+from ._h5 import save_h5
 from ._history import (
     HISTORY_VARIABLE,
     history_line,
@@ -105,6 +107,7 @@ __all__ = [
     "WidData",
     "WiiData",
     "WritableAdata",
+    "adata_file_in",
     "adata_file_path",
     "adata_file_path_from_fnames",
     "delete_mat_variables",
@@ -136,6 +139,7 @@ __all__ = [
     "read_tif",
     "recording",
     "save_adata",
+    "save_h5",
     "save_mat",
     "set_person",
     "update_mat",

@@ -290,7 +290,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     :func:`calliopy.io.load_bin`, the piezo layer count and z-step settings come from the
     ``.ini`` file of the first file, :func:`calliopy.twophoton.register_bin` registers
     them and :func:`calliopy.twophoton.save_register_bin_results` writes
-    ``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.mat``.
+    ``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.h5``.
 
     Parameters
     ----------
@@ -331,7 +331,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     Differences from MATLAB
     -----------------------
     - Locations come from ``site``; the adata file is found by name only
-      (``Adata-S1-T<exp_id>.mat``; MATLAB's ``find_adata_file`` also finds other names).
+      (``Adata-S1-T<exp_id>.h5``; MATLAB's ``find_adata_file`` also finds other names).
     - The ``.ini`` file is read as MATLAB's ``readini`` reads it also when
       :func:`calliopy.io.read_ini` rejects it (conflicting tags).
     - The registration check figure is saved only when ``check_figure_dir`` is given,

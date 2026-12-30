@@ -484,7 +484,7 @@ def list_all_adata_files(adata_dir) -> list[str]:
 
     Looks in ``<adata_dir>/<user>/<animal>/*Adata*`` for every user folder that does not
     start with '_' and returns, per file, the name from its last run of digits up to the
-    4-character extension (``Adata-S1-T1234.mat`` -> ``'1234'``), in sorted folder order.
+    extension (``Adata-S1-T1234.h5`` -> ``'1234'``; 4 characters unless ``.h5``), in sorted folder order.
 
     Differences from MATLAB
     -----------------------
@@ -501,10 +501,9 @@ def list_all_adata_files(adata_dir) -> list[str]:
             for f in sorted(animal.iterdir(), key=lambda p: p.name):
                 if "adata" not in f.name.lower():
                     continue
-                starts = [m.start() for m in re.finditer(r"\d+", f.name)]
-                if not starts:
-                    continue
-                out.append(f.name[max(starts): len(f.name) - 4])
+                name = f.name[:-3] if f.suffix.lower() == ".h5" else f.name[:-4]
+                if starts := [m.start() for m in re.finditer(r"\d+", name)]:
+                    out.append(name[max(starts):])
     return out
 
 

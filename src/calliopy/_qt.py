@@ -586,7 +586,7 @@ class Dialogs:
         done = top.exec() == QDialog.DialogCode.Accepted
         return box.chosen()[0] if done and box.chosen() else None
 
-    def askopenfilename(self, title: str, initialdir=None, filetypes=(("MAT-files", "*.mat"), ("All files", "*.*"))):
+    def askopenfilename(self, title: str, initialdir=None, filetypes=(("Data files", "*.h5 *.mat"), ("All files", "*.*"))):
         """MATLAB ``uigetfile``; ``None`` when cancelled."""
         name, _ = QFileDialog.getOpenFileName(self.parent, title, str(initialdir or ""), _filter(filetypes))
         return name or None

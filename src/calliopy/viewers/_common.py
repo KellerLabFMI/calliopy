@@ -19,7 +19,7 @@ import h5py
 import matplotlib.colors
 import numpy as np
 
-from calliopy.io import MatlabObject, MatStruct, load_mat
+from calliopy.io import MatFile, MatlabObject, MatStruct, load_mat
 
 __all__: list[str] = []
 
@@ -65,9 +65,9 @@ def read_mat_variable(path: str | PathLike, name: str) -> Any:
 
 
 def mat_variable_names(path: str | PathLike) -> tuple[str, ...]:
-    """Names of the variables of a v7.3 MAT-file (HDF5 objects not starting with ``#``)."""
-    with h5py.File(Path(path), "r") as f:
-        return tuple(k for k in f if not k.startswith("#"))
+    """Names of the variables of a v7.3 MAT-file or calliopy HDF5 file."""
+    with MatFile(path) as f:
+        return tuple(f.keys())
 
 
 def tform_from(value: Any, name: str, given: Mapping[str, Any] | None) -> np.ndarray:

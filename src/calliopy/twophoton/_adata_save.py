@@ -653,7 +653,7 @@ def save_spiny_regions(
     path = ad.path
     if rename_old_name and "mean_data" in path.name:
         m = _OLD_NAME.fullmatch(path.name)
-        target = path.with_name(f"Adata-S1-T{m.group(1)}.mat") if m else None
+        target = path.with_name(f"Adata-S1-T{m.group(1)}{path.suffix}") if m else None
         if target is None:
             logger.error("Error: cannot rename %s (not mean_data-S1-T<ExpID>.mat)", path.name)
         elif target.exists():

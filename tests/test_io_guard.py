@@ -4,18 +4,19 @@ import threading
 
 import pytest
 
-from calliopy.io import delete_mat_variables, load_mat, save_mat, update_mat
+from calliopy.io import delete_mat_variables, load_mat, save_h5, save_mat, update_mat
 from calliopy.io._guard import WritingStoppedError, changing, is_writing, stop_writing
 
 
-def test_a_stopped_thread_begins_no_file(tmp_path):
-    path, go, seen = tmp_path / "a.mat", threading.Event(), []
-    save_mat(path, {"a": 1.0, "b": 2.0})
+@pytest.mark.parametrize(("save", "ending"), [(save_mat, "mat"), (save_h5, "h5")])
+def test_a_stopped_thread_begins_no_file(tmp_path, save, ending):
+    path, go, seen = tmp_path / f"a.{ending}", threading.Event(), []
+    save(path, {"a": 1.0, "b": 2.0})
 
     def work():
         go.wait(20)
-        for write in (lambda: update_mat(path, {"a": 3.0}), lambda: delete_mat_variables(path, "b"),
-                      lambda: save_mat(path, {"c": 1.0}), lambda: save_mat(tmp_path / "new.mat", {"c": 1.0})):
+        for write in (lambda: update_mat(path, {"a": 3.0}), lambda: delete_mat_variables(path, ["b"]),
+                      lambda: save(path, {"c": 1.0}), lambda: save(tmp_path / f"new.{ending}", {"c": 1.0})):
             with pytest.raises(WritingStoppedError):
                 write()
         seen.append(True)
@@ -25,7 +26,7 @@ def test_a_stopped_thread_begins_no_file(tmp_path):
     stop_writing(thread)
     go.set()
     thread.join(20)
-    assert seen and load_mat(path) == {"a": 1.0, "b": 2.0} and [p.name for p in tmp_path.iterdir()] == ["a.mat"]
+    assert seen and load_mat(path) == {"a": 1.0, "b": 2.0} and [p.name for p in tmp_path.iterdir()] == [f"a.{ending}"]
     update_mat(path, {"a": 4.0})  # other threads can
     assert load_mat(path)["a"] == 4.0
 
