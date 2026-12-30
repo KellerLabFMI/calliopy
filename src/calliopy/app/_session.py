@@ -1031,6 +1031,18 @@ class CalliopySession:
         files = [(k, Path(self.site.adata_path(k))) for k in entries]
         return [(k, p) for k, p in files if p.is_file()]
 
+    def roi_widefield_file(self) -> tuple[list[int], Path] | None:
+        """ExpIDs of the widefield site of the first selected ExpID and the adata file of the first; None for other data."""
+        from ..roiquest._load import var_names
+        from ._regcheck import site_entries
+
+        e = self._first_selected()
+        names = var_names(self.site.adata_path(e))
+        if not names & {"first_frame", "first_frame_ch525"} or "is_eeg" in names:
+            return None
+        ids = sorted(entry.exp_id for entry in site_entries(self.site, [e]))
+        return ids, Path(self.site.adata_path(ids[0]))
+
     def roi_data_target(self) -> tuple[int, Path, Path | None]:
         """Adata file RoiQuest opens for the first selected ExpID, and its chronic original.
 

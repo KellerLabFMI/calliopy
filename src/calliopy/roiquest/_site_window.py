@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from calliopy.io import update_mat
 from calliopy.protect import check_write
 from calliopy.rois import default_filter_size, filter_template
 from calliopy.rois._cells import CellCandidates
@@ -47,7 +46,7 @@ from calliopy.rois._cells import CellCandidates
 from .. import _qt as qt
 from ..dataviewer._panels import ImageView
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, SliderWithBox, StatusDot, set_kind
-from . import _site
+from . import _persist, _site
 from ._site import SiteCells
 
 __all__ = ["SiteWindow"]
@@ -203,9 +202,9 @@ class SiteWindow(qt.Window):
         super().__init__("ROIs")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
-        self.write = write if write is not None else lambda path, variables, _step: update_mat(path, variables)
+        self.backups: dict[Path, Path] = {}  # RoiQuest's: a copy of each file before it is written first
+        self.write = write if write is not None else lambda path, variables, _step: _persist.write(self, path, variables)
         self.older, self.may_save = older, may_save
-        self.files = list(files)
         self.site: SiteCells | None = None
         self.day = self.layer = 0
         self.chosen: set[int] = set()
@@ -277,7 +276,7 @@ class SiteWindow(qt.Window):
                           ("-", lambda: self.resize_cell(-1)), ("Escape", lambda: self.choose(set())), ("Return", self.row_right), ("Enter", self.row_right),
                           ("Up", lambda: self.go_to_row(self.row - 1)), ("Down", lambda: self.go_to_row(self.row + 1)),
                           ("Space", self.blink), ("N", self.toggle_here)):
-            QShortcut(QKeySequence(keys), self, act)
+            QShortcut(QKeySequence(keys), self, lambda act=act: act() if self.isEnabled() else None)
 
     def _select_page(self) -> QWidget:
         self.picture = CellImage("")
@@ -419,10 +418,13 @@ class SiteWindow(qt.Window):
             self.older()
 
     def closeEvent(self, event) -> None:
+        if not self.isEnabled():  # it is saving
+            event.ignore()
+            return
         if self.site is not None and self.site.unsaved:
             answer = self.dialogs.questdlg("ROIs", "The changes are not saved.", ("Save", "Do not save", "Cancel"), "Save")
             if answer == "Save":
-                self.save()
+                self.save(wait=True)
             if answer not in ("Save", "Do not save") or (answer == "Save" and self.site.unsaved):
                 event.ignore()
                 return
@@ -732,8 +734,8 @@ class SiteWindow(qt.Window):
         self.refresh()
 
     # ------------------------------------------------------------------ saving
-    def save(self) -> None:
-        """Ask what has to be asked, and write the files."""
+    def save(self, *, wait: bool = False) -> None:
+        """Ask what has to be asked, and write the files beside the window. ``wait``: return when they are written."""
         site = self.site
         if site is None or self._waiting:
             return
@@ -754,12 +756,22 @@ class SiteWindow(qt.Window):
                          "Calculate it again afterwards. This needs the raw data.")
         if notes and self.dialogs.questdlg("Save ROIs", notes, ("Save", "Cancel"), "Save") != "Save":
             return
-        self.state.set_status("active", "Saving")
-        self.repaint()
-        try:
-            written = site.save(self.write)
-        except Exception as err:  # noqa: BLE001 - shown
-            self.problem("The ROIs are not saved", err)
+
+        def write() -> Exception | None:
+            try:
+                log.info("ROIs saved in %d adata files", len(site.save(self.write)))
+            except Exception as err:  # noqa: BLE001 - shown
+                return err
+            return None
+
+        def done(err: Exception | None) -> None:
+            self.setEnabled(True)
+            if err is not None:
+                self.problem("The ROIs are not saved", err)
+            self.refresh()
+
+        self.setEnabled(False)  # the cells must not change meanwhile
+        if wait:
+            done(write())
         else:
-            log.info("ROIs saved in %d adata files", len(written))
-        self.refresh()
+            self.work(write, done, "Saving")

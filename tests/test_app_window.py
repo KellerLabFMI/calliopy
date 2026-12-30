@@ -275,6 +275,7 @@ def test_roi_data_opens_then_reloads(open_window, monkeypatch, site):  # noqa: F
     rec = Recorder(fake)
     monkeypatch.setattr(rq, "run", rec)
     win = open_window()
+    monkeypatch.setattr(win.session, "roi_widefield_file", lambda: None)  # such as EEG
     choose(win, exp=30)
     win.on_roi_data()
     (args, kwargs), = rec.calls

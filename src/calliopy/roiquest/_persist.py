@@ -29,6 +29,7 @@ from calliopy.rois import (
     save_rois_chronic,
     wf_save_rois,
 )
+from calliopy.rois._wf import _status_failed
 
 from ._load import _cells, _has_var, _struct_items, _var, adata_file_of, is_zstack_name, var_names
 from ._load import tform_matrix as _tform_matrix
@@ -206,6 +207,19 @@ def _save_chronic(s: RoiQuestSession, written: dict,
 def _save_wf(s: RoiQuestSession, written: dict, overwrite_activity: bool,
              overwrite_policy: str | None, tforms: Mapping | None) -> None:
     """MATLAB ``utils.wfSaveRois``."""
+    out, paths = wf_variables(s, overwrite_activity, overwrite_policy, tforms)
+    _check_all(paths.get(exp) for exp in out)
+    for exp, variables in out.items():
+        p = paths.get(exp)
+        if p is None:
+            continue
+        write(s, p, variables, written)
+        log.info("\t- ROIs saved to ExpID %u.", exp)
+
+
+def wf_variables(s: RoiQuestSession, overwrite_activity: bool = False, overwrite_policy: str | None = None,
+                 tforms: Mapping | None = None) -> tuple[dict[int, Any], dict[int, Path | None]]:
+    """What :func:`_save_wf` writes into the file of each ExpID, and these files."""
     group = [int(v) for v in s.exp_group] or (
         [] if s.curr_exp_id is None else [int(s.curr_exp_id)])
     if s.curr_exp_id is None:
@@ -237,7 +251,8 @@ def _save_wf(s: RoiQuestSession, written: dict, overwrite_activity: bool,
                       "registration_parameters_ch610", "ROIs"):
                 if n in names:
                     tp[n] = ad[n]
-            needs_tform = i > 0 and (overwrite_policy == "overwrite" or "ROIs" not in names)
+            failed = any(_status_failed(v) for n, v in tp.items() if n.startswith("registration_parameters"))  # gets no ROIs
+            needs_tform = i > 0 and not failed and (overwrite_policy == "overwrite" or "ROIs" not in names)
             given = None if tforms is None else tforms.get(exp)
             for n in ("tform", "tform_ch525", "tform_ch610"):
                 mat = None
@@ -261,13 +276,7 @@ def _save_wf(s: RoiQuestSession, written: dict, overwrite_activity: bool,
                        template_hw=hw, roi_template_parameters=s.roi_template_parameters,
                        timepoints=timepoints, overwrite_policy=overwrite_policy,
                        rois_ch610=red, overwrite_activity=overwrite_activity)
-    _check_all(paths.get(exp) for exp in out)
-    for exp, variables in out.items():
-        p = paths.get(exp)
-        if p is None:
-            continue
-        write(s, p, variables, written)
-        log.info("\t- ROIs saved to ExpID %u.", exp)
+    return out, paths
 
 
 # ---------------------------------------------------------------------------------------

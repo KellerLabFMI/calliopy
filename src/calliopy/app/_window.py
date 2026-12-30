@@ -173,6 +173,7 @@ class CalliopyWindow(qt.Window):
         self.ask: Callable[..., Any] = ask_choices
         self.roiquest = None
         self.rois = None
+        self._rois_of: list[int] = []
         self._handler = _QueueHandler(self._queue)
         self._handler.setFormatter(logging.Formatter("%(message)s"))
         self._logger = logging.getLogger("calliopy")
@@ -1382,25 +1383,37 @@ class CalliopyWindow(qt.Window):
             self.add_job("Calculate activity", "activity", old, lambda e: self.session.recalc_act([e], calc_on_ch=ch))
 
     def on_roi_data(self) -> None:
-        """MATLAB ``ROIdataButtonPushed``: the cells of a two-photon site on all of its days, or RoiQuest for widefield data."""
+        """MATLAB ``ROIdataButtonPushed``: the ROIs of a two-photon or widefield site on all of its days; RoiQuest for other data."""
         files = self._guard(self.session.roi_site_files, "ROI data")
-        if files is None or self.in_jobs("ROI data", [e for e, _ in files] or self.session.selected_exp_ids[:1].tolist()):
+        if files is None:
             return
-        if not files:
+        wide = None if files else self._guard(self.session.roi_widefield_file, "ROI data")
+        ids = [e for e, _ in files] or (wide[0] if wide else [])
+        if not ids:
             self.open_roiquest()
             return
-        from ..roiquest._site_window import SiteWindow
-
-        exp_id = int(self.session.selected_exp_ids[0])
-        self.note_action("ROI data", [e for e, _ in files], state="opened")
+        if self.in_jobs("ROI data", ids):
+            return
+        self.note_action("ROI data", ids, state="opened")
         if self.rois is not None and self.rois.exists():
-            if self.rois.files == files:
+            if self._rois_of == ids:
                 self.rois.raise_window()
                 return
             if not self.rois.close():  # it has changes that the person wants to keep
                 return
-        self.rois = SiteWindow(files, exp_id, dialogs=self.dialogs if self._fake_dialogs() else None, threaded=self.threaded,
-                               older=self.open_roiquest, may_save=lambda ids: not self.in_jobs("Save ROIs", ids))
+        common = {"dialogs": self.dialogs if self._fake_dialogs() else None, "older": self.open_roiquest,
+                  "may_save": lambda exp_ids: not self.in_jobs("Save ROIs", exp_ids)}
+        if files:
+            from ..roiquest._site_window import SiteWindow
+
+            self.rois = SiteWindow(files, int(self.session.selected_exp_ids[0]), threaded=self.threaded, **common)
+        else:
+            from ..roiquest._wf_window import WidefieldSite, WidefieldWindow
+            from ._widefield import read_adata_tform
+
+            site = self.session.site
+            self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform), **common)
+        self._rois_of = ids
 
     def open_roiquest(self) -> None:
         """Open RoiQuest, or load the ExpID into the open one."""
