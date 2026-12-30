@@ -42,7 +42,7 @@ from ._engine import (
     mean_image,
 )
 from ._export import save_areas, save_video
-from ._panels import Area, ImagePanel, TracePanel, color_tables, link_contrast
+from ._panels import Area, ImagePanel, TracePanel, color_tables
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _TICK_MS = 33
@@ -181,9 +181,9 @@ class ViewerWindow(QMainWindow):
         self.colormap.addItems(list(color_tables()))
         self.contrast = QPushButton("Contrast")
         self.contrast.setCheckable(True)
-        self.contrast.setToolTip("Show the histograms, on which black and white can be moved")
+        self.contrast.setToolTip("Show the histograms, on which black and white of each image can be moved")
         self.adjust = QPushButton("Adjust to image")
-        self.adjust.setToolTip("Black and white from the images that are on the screen now")
+        self.adjust.setToolTip("Black and white from the images that are on the screen now, the same for all layers")
         self.adjust.hide()
         row = QHBoxLayout()
         row.setSpacing(SIZE["gap"])
@@ -279,8 +279,6 @@ class ViewerWindow(QMainWindow):
                 panel.set_levels(*levels[channel(series)])
             self.images.append(panel)
             self.image_area.addWidget(panel)
-        for panels in self._channels():
-            link_contrast(panels)
         self._show_contrast(self.contrast.isChecked())
         self._set_square(self.square.isChecked())
         self.image_area.setVisible(bool(self.images))
@@ -488,7 +486,7 @@ class ViewerWindow(QMainWindow):
 
     # ------------------------------------------------------------------ showing
     def _channels(self) -> list[list[ImagePanel]]:
-        """The panels that share a contrast: all layers of a channel."""
+        """The panels that get the same contrast at first: all layers of a channel."""
         groups: dict[str, list[ImagePanel]] = {}
         for panel in self.images:
             groups.setdefault(channel(panel.series), []).append(panel)

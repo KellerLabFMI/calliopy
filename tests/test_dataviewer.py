@@ -420,7 +420,10 @@ def test_layers_have_one_contrast_that_stays(tmp_path, show):
     window.contrast.setChecked(True)
     assert all(p.histogram.scene() is not None for p in window.images) and not window.adjust.isHidden()
     window.images[2].histogram.setLevels(100, 5000)
-    assert [p.levels for p in window.images] == [(100, 5000)] * 4
+    assert [p.levels for p in window.images] == [levels, levels, (100, 5000), levels]  # only this one
+    window.go_to_time(4.5)
+    wait(lambda: window.images[2].shown[0] == window.images[2].series.frame_at(4.5))
+    assert window.images[2].levels == (100, 5000)
     window.adjust.click()
     assert len({p.levels for p in window.images}) == 1 and window.images[0].levels != (100, 5000)
     window.contrast.setChecked(False)
