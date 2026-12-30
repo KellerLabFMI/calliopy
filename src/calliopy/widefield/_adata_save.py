@@ -56,7 +56,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-_CALC_ACT_VARIABLES = ("ROIs", "ROIs_wid", "meta_info", "registration_parameters")
+_CALC_ACT_VARIABLES = ("ROIs", "ROIs_wid", "meta_info", "registration_parameters",
+                       "registration_parameters_ch525", "registration_parameters_ch610")
 
 
 _EPOCH = datetime.datetime(1970, 1, 1)
@@ -205,10 +206,9 @@ def save_calc_widefield_act_results(adata_path: str | PathLike, result: Mapping[
 
     Notes
     -----
-    Kept from MATLAB (suspected bug): for two-channel data MATLAB saves a new
-    ``registration_parameters`` that holds only ``activity_calculated = 1`` and leaves
-    ``registration_parameters_ch525`` / ``_ch610`` unchanged; ``calc_widefield_act``
-    reproduces that and this function saves what it returns.
+    Difference from MATLAB: for two-channel data ``registration_parameters_ch525`` and
+    ``_ch610`` are saved, not a new ``registration_parameters`` (see
+    :func:`calliopy.widefield.calc_widefield_act`).
     """
     path = _existing_v73(adata_path)
     extra = [k for k in result if k not in _CALC_ACT_VARIABLES]

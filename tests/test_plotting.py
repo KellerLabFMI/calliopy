@@ -75,17 +75,17 @@ def test_plot_bstrp_omit_nan_and_errors():
 def test_cmap_centered_symmetric_and_asymmetric():
     cm = cmap_centered("RdBu", 11, 0, clim=(-1, 1))
     assert cm.shape == (11, 3)
-    np.testing.assert_allclose(cm[5], 255 / 256)  # white (MATLAB divides by 256)
-    np.testing.assert_allclose(cm[0], np.array([5, 48, 97]) / 256)  # dark blue for negative
-    np.testing.assert_allclose(cm[-1], np.array([103, 0, 31]) / 256)
+    np.testing.assert_allclose(cm[5], 1)  # white
+    np.testing.assert_allclose(cm[0], np.array([5, 48, 97]) / 255)  # dark blue for negative
+    np.testing.assert_allclose(cm[-1], np.array([103, 0, 31]) / 255)
     cm = cmap_centered("RdBu", 100, 0, clim=(-1, 3))
     # round(100 * 1/4) = 25 negative rows; white is the last of them and the first positive
-    np.testing.assert_allclose(cm[24], 255 / 256)
-    np.testing.assert_allclose(cm[25], 255 / 256)
+    np.testing.assert_allclose(cm[24], 1)
+    np.testing.assert_allclose(cm[25], 1)
     cm = cmap_centered("RdBu", 10, 0, clim=(1, 3))
-    np.testing.assert_allclose(cm[0], 255 / 256)  # positive half only, white first
+    np.testing.assert_allclose(cm[0], 1)  # positive half only, white first
     cm = cmap_centered("RdBu", 10, 5, clim=(1, 3))
-    np.testing.assert_allclose(cm[-1], 255 / 256)  # negative half only, white last
+    np.testing.assert_allclose(cm[-1], 1)  # negative half only, white last
 
 
 def test_cmap_centered_reads_current_axes_and_defaults():
@@ -93,7 +93,7 @@ def test_cmap_centered_reads_current_axes_and_defaults():
     _, ax = plt.subplots()
     ax.imshow(np.zeros((2, 2)), vmin=-2, vmax=2)
     cm = cmap_centered("PuOr", 21)
-    np.testing.assert_allclose(cm[10], 255 / 256)
+    np.testing.assert_allclose(cm[10], 1)
     with pytest.raises(ValueError, match="unknown"):
         cmap_centered("viridis", 10, clim=(0, 1))
 

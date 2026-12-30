@@ -283,10 +283,12 @@ def test_wf_commodore_shapes_and_values():
     assert m2[0].shape == (818, 11)
 
 
-def test_wf_commodore_matlab_quirks():
+def test_wf_commodore_one_window_and_824_rois():
     sites = _commodore_pm(stacks=(600,))  # 200 usable frames
     one = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=15.0)  # one window
-    assert one[0].shape == (818, 2)  # MATLAB squeeze: one column per site (kept)
+    ps = [pmt._avg_psd_in_range(s.rd[0, 0].act[:, 200:350], 10.0, (1, 2), axis=1)[:, 0] for s in sites]
+    assert one[0].shape == (818, 1)
+    np.testing.assert_allclose(one[0][:, 0], np.mean(ps, axis=0), rtol=1e-12)
     with pytest.warns(UserWarning, match="larger than recording"):
         long_win = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=100.0)
     assert long_win[0].shape == (818, 1) and np.isnan(long_win[0]).all()
@@ -299,6 +301,18 @@ def test_wf_commodore_matlab_quirks():
     np.testing.assert_allclose(r[0][:, 0], (p + p1) / 2, rtol=1e-12)
     with pytest.warns(UserWarning):
         assert wf.wf_commodore(sites, site_id=[99]) == []
+
+
+def test_wf_commodore_site_without_timepoint_and_short_stack():
+    rng = np.random.default_rng(5)
+    two = make_site([make_rd(rng.standard_normal((818, 1000)), [1000]),
+                     make_rd(rng.standard_normal((818, 1000)), [1000])], site_id=1)
+    one = make_site([make_rd(rng.standard_normal((818, 700)), [700])], site_id=2)
+    res = wf.wf_commodore([two, one], frame_rate=10.0, analysis_window=10.0)
+    assert res[0].shape == (818, 3) and res[1].shape == (818, 6)
+    short = make_site([make_rd(rng.standard_normal((818, 1001)), [600, 401])], site_id=3)
+    res = wf.wf_commodore([short], frame_rate=10.0, analysis_window=20.1)
+    assert res[0].shape == (818, 1) and np.isfinite(res[0]).all()
 
 
 def test_plot_wf_commodore_fallback_and_template():

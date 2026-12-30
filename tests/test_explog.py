@@ -128,8 +128,12 @@ def test_read_info_without_and_with_data_dir(tmp_path):
     info, ddir = read_info_from_exp_log(501, False, el, data_dir=tmp_path)
     assert ddir == tmp_path
     assert [p.split("S1-T")[1] for p in info.fnames] == ["502_ch525.bin", "503_ch525.bin"]
-    assert [p.endswith(".lvd") for p in info.aux_files] == [True, True]  # kept from MATLAB
+    assert [p.endswith(".lvd") for p in info.aux_files] == [True, True]  # the first decides
     assert info.sec_fnames == []
+    for sid in (502, 503):
+        (folder / f"S1-T{sid}_ch610.wid").write_bytes(b"")
+    info, _ = read_info_from_exp_log(501, False, el, data_dir=tmp_path, secondary_channels=["ch610"])
+    assert [p.split("S1-T")[1] for p in info.sec_fnames] == ["502_ch610.wid", "503_ch610.wid"]
     with pytest.warns(UserWarning, match="failed to find any data file"):
         read_info_from_exp_log(600, False, el, data_dir=tmp_path)
     with pytest.warns(UserWarning, match="No matching"):

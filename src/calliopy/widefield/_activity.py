@@ -362,7 +362,9 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
                        wid_fnames_ch525: Any = None, wid_fnames_ch610: Any = None,
                        frame_size_ch610: Sequence[int] | None = None,
                        registration_parameters: Any = None, wii_fnames: Any = None,
-                       chunk_frames: int | None = None) -> MatStruct:
+                       chunk_frames: int | None = None,
+                       registration_parameters_ch525: Any = None,
+                       registration_parameters_ch610: Any = None) -> MatStruct:
     """ROI activity of a widefield recording, computed stack by stack.
 
     Port of the computation in ``calc_widefield_act.m`` (calliope ``12_Widefield``). Appends
@@ -401,8 +403,11 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         ``size(first_frame_ch610)``, two-channel data only; must equal ``frame_size``.
     registration_parameters
         The adata variable ``registration_parameters`` (copied, ``activity_calculated`` is
-        set to 1). ``None`` gives a new struct, as MATLAB does when the variable is absent
-        (always in two-channel data, see Notes).
+        set to 1). ``None`` gives a new struct, as MATLAB does when the variable is absent.
+        One-channel ROIs only.
+    registration_parameters_ch525, registration_parameters_ch610
+        The adata variables of the same names, for two-channel ROIs. They are returned with
+        ``activity_calculated`` = 1; one that is not given is not returned.
     wii_fnames
         ``.wii`` files for the ``.roi`` files (default: same name, see
         :func:`calliopy.io.load_roi_data`).
@@ -415,7 +420,8 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         What MATLAB appends to the adata file, with MATLAB names: ``ROIs`` (a ``(1, 1)``
         object array holding the ``(1, n+4)`` struct array, with the corner ROIs and the
         activity fields), in mode 2 ``ROIs_wid``, in modes 2/3 ``meta_info`` (``.roi`` meta
-        info of all files without ``dimension``), and ``registration_parameters``.
+        info of all files without ``dimension``), and ``registration_parameters`` (two
+        channels: ``registration_parameters_ch525`` / ``_ch610``).
         ``indices`` are 1-based. Activities are ``[nFrames x 1]`` columns: float32, or
         float64 NaN for an empty ROI (MATLAB ``NaN(n, 1)`` is double).
 
@@ -441,9 +447,9 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
     - An empty ``wid_fnames`` list means mode 3; MATLAB's ``all(cellfun(...))`` of an empty
       list is true and would have chosen mode 2 with no ``.wid`` stack.
     - Means are exact sums rounded once to float32 (see :func:`roi_activity`).
-    - In two-channel data MATLAB never loads ``registration_parameters`` (it loads the
-      ``_ch525``/``_ch610`` variants) and saves a new ``registration_parameters`` holding only
-      ``activity_calculated = 1``; with ``registration_parameters=None`` this is reproduced.
+    - In two-channel data MATLAB marked the activity as calculated in a new
+      ``registration_parameters`` instead of in the ``_ch525``/``_ch610`` variants, where
+      other code looks for it (an error, corrected).
     """
     items = _struct_list(rois)
     if not items:
@@ -459,9 +465,17 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
             raise ValueError("frame sizes of the two channels are not identical")
         _append_corners(items, frame_size, ["indices_ch525", "indices_ch610"], two_channel=True)
 
-    regp = MatStruct() if registration_parameters is None else MatStruct(
-        dict(registration_parameters))
-    regp["activity_calculated"] = np.float64(1.0)
+    def calculated(params) -> MatStruct:
+        out = MatStruct({} if params is None else dict(params))
+        out["activity_calculated"] = np.float64(1.0)
+        return out
+
+    if is1ch:
+        regp = {"registration_parameters": calculated(registration_parameters)}
+    else:
+        given = {"registration_parameters_ch525": registration_parameters_ch525,
+                 "registration_parameters_ch610": registration_parameters_ch610}
+        regp = {k: calculated(v) for k, v in given.items() if v is not None}
     result = MatStruct()
 
     roi_list = _paths(roi_fnames)
@@ -478,7 +492,7 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
             _wid_activity(items, _paths(wid_fnames_ch610), "indices_ch610", "activity_ch610",
                           chunk_frames)
         result["ROIs"] = _as_cell(_finalize_structs(items))
-        result["registration_parameters"] = regp
+        result.update(regp)
         return result
 
     if not is1ch:
@@ -498,7 +512,7 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
     if mode2:
         result["ROIs_wid"] = _as_cell(_finalize_structs(items_wid))
     result["meta_info"] = meta_out
-    result["registration_parameters"] = regp
+    result.update(regp)
     return result
 
 
@@ -564,11 +578,9 @@ def frame_times_widefield(trig_ch: Any, shutter_ch: Any, meta_info: Any,
 
     Notes
     -----
-    The midnight branch adds ``86400 * (day(t) - day(t_first))`` with ``day`` the day of the
-    month, as MATLAB does; a stack spanning the end of a month therefore gets wrong
-    timestamps (kept as in MATLAB). Branching compares the first and last frame only.
-
-    Differences from MATLAB: errors instead of MATLAB index/size errors; messages go to
+    Differences from MATLAB: a recording over midnight at the end of a month gets the right
+    times (MATLAB counted days with the day of the month, so they jumped by a month; an
+    error, corrected). Errors instead of MATLAB index/size errors; messages go to
     ``logging`` / :mod:`warnings`.
     """
     trig = np.asarray(trig_ch, dtype=np.float64)
@@ -606,13 +618,13 @@ def frame_times_widefield(trig_ch: Any, shutter_ch: Any, meta_info: Any,
     if not stamps:
         raise ValueError("meta_info is empty")
 
-    def sec(t) -> float:
-        return t.hour * 3600 + t.minute * 60 + (t.second + t.microsecond / 1e6)
+    first_day = stamps[0].date()
 
-    if stamps[0].day == stamps[-1].day:
-        s = np.array([sec(t) for t in stamps])
-    else:
-        s = np.array([3600 * 24 * (t.day - stamps[0].day) + sec(t) for t in stamps])
+    def sec(t) -> float:
+        return (3600 * 24 * (t.date() - first_day).days
+                + t.hour * 3600 + t.minute * 60 + (t.second + t.microsecond / 1e6))
+
+    s = np.array([sec(t) for t in stamps])
     dt = mround((s - s[0]) * aux_sample_rate)
     fts = (dt + ft[0]).reshape(1, -1)
     if fts.size != ft.size:

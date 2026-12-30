@@ -71,15 +71,29 @@ def test_wf_corrmat_per_site_tp_list_zero_fill():
     assert np.all(cm[:, :, 1, 1] == 0)  # never written: zero, as MATLAB growth
 
 
-def test_median_division_matlab_stack_offsets():
+def test_median_division_per_stack():
     pm = _small_pm()
     rd = pm[0].rd[0, 0]
     rd.median_act = np.full((12, 1), 2.0)
     cm, _ = wf.wf_corrmat(pm, median_div_on=True, tp_list=[0])
     a = rd.act * 2.0
-    s1 = a[:, 0:29] / np.median(a[:, 0:29], axis=1, keepdims=True)  # frms(1):frms(2)-1
-    s2 = a[:, 29:49] / np.median(a[:, 29:49], axis=1, keepdims=True)  # 30:49, last dropped
+    s1 = a[:, :30] / np.median(a[:, :30], axis=1, keepdims=True)
+    s2 = a[:, 30:] / np.median(a[:, 30:], axis=1, keepdims=True)
     np.testing.assert_allclose(cm[:, :, 0, 0], np.corrcoef(np.hstack([s1, s2])), rtol=1e-12)
+    # with a selection of frames each stack is still divided by its own median
+    run = np.arange(50) % 2
+    rd.Running = run.reshape(1, -1).astype(float)
+    cm, _ = wf.wf_corrmat(pm, median_div_on=True, tp_list=[0], site_id=[1], running_state="running")
+    np.testing.assert_allclose(cm[:, :, 0, 0], np.corrcoef(np.hstack([s1, s2])[:, run == 1]),
+                               rtol=1e-12)
+
+
+def test_one_text_for_all_stacks():
+    pm = _small_pm()
+    rd = pm[0].rd[0, 0]
+    rd.comments = "FB all stacks"
+    cm, _ = wf.wf_corrmat(pm, comment="FB", tp_list=[0], site_id=[1])
+    np.testing.assert_allclose(cm[:, :, 0, 0], np.corrcoef(rd.act), rtol=1e-12)
 
 
 def test_wf_corrmat_bandpass_uuid_skip(monkeypatch):
@@ -142,6 +156,37 @@ def test_wf_corrmat_roi_filter():
     fig = wf.plot_wf_corrmat_roi_filter(res, exclude_rois=["VISp"])
     assert isinstance(fig, plt.Figure)
     plt.close("all")
+
+
+def test_roi_filter_824_rois():
+    """The mask of the 818 brain ROIs is applied to the right rows, also with a roi_mask."""
+    pm = _small_pm(n_roi=824)
+    info = pm[0].rd[0, 0].ROIinfo.ravel()
+    brain = np.arange(2, 820)
+    keep = np.array([i for i in brain if info[i].Allen_acronym != "VISp"])
+    full = wf.wf_corrmat_roi_filter(pm, exclude_rois=["VISp"], tp_list=[0])
+    np.testing.assert_array_equal(full.roi_index, keep)
+    np.testing.assert_array_equal(full.corrmat_all_filtered,
+                                  full.corrmat_all[np.ix_(keep, keep, [0, 1], [0])])
+    mask = np.zeros(824, bool)
+    mask[brain] = True
+    part = wf.wf_corrmat_roi_filter(pm, exclude_rois=["VISp"], tp_list=[0], roi_mask=mask)
+    np.testing.assert_array_equal(part.roi_index, keep)
+    np.testing.assert_allclose(part.corrmat_all_filtered, full.corrmat_all_filtered, rtol=1e-9)
+    # the distances belong to the ROIs in the matrix
+    c = np.full((818, 818), 0.5)
+    np.testing.assert_array_equal(
+        wf.corr_distance_histogram(c, pm).normalized_data,
+        wf.corr_distance_histogram(c, pm, roi_index=brain).normalized_data)
+    with pytest.raises(ValueError, match="roi_index"):
+        wf.corr_distance_histogram(c[:5, :5], pm)
+
+
+def test_corrmat_matrix_roi_without_acronym():
+    pm = _pm(n_sites=1, n_tp=1, nbr=(50,))
+    full = wf.wf_corrmat_matrix(pm, allen_regions=["RSP"]).corrmat_all
+    pm[0].rd[0, 0].ROIinfo.ravel()[0].Allen_acronym = np.zeros((0, 0))
+    np.testing.assert_array_equal(wf.wf_corrmat_matrix(pm, allen_regions=["RSP"]).corrmat_all, full)
 
 
 def test_wf_corrmat_matrix_regions():
@@ -211,21 +256,22 @@ def test_significance_stars():
 # --- WF_findLowCorrcoef --------------------------------------------------------------------
 
 
-def test_wf_find_low_corrcoef_matlab_and_fixed():
+def test_wf_find_low_corrcoef():
     c = np.array([[1, 0.05, 0.5], [0.05, 1, 0.02], [0.5, 0.02, 1]])
     cm = c[:, :, None, None]
-    res = wf.wf_find_low_corrcoef(cm)
+    res = wf.wf_find_low_corrcoef(cm, lower_triangle_only=False)  # the counts of MATLAB
     np.testing.assert_array_equal(res.idx_counts_sort_all[0], [[1, 6], [0, 5], [2, 5]])
-    fixed = wf.wf_find_low_corrcoef(cm, lower_triangle_only=True)
+    fixed = wf.wf_find_low_corrcoef(cm)
     np.testing.assert_array_equal(fixed.idx_counts_sort_all[0], [[1, 2], [0, 1], [2, 1]])
     none = wf.wf_find_low_corrcoef(cm, cc_range=(0.9, 0.95), lower_triangle_only=True)
     assert none.idx_counts_sort_all[0].shape == (0, 0)
     with pytest.warns(DeprecationWarning):
         wf.wf_find_low_corrcoef(cm, cc_th=0.1)
-    # tp_list values are ignored, only its length counts (MATLAB loop counter)
     cm2 = np.concatenate([cm, np.eye(3)[:, :, None, None]], axis=3)
-    a = wf.wf_find_low_corrcoef(cm2, tp_list=[1], lower_triangle_only=True)
-    np.testing.assert_array_equal(a.idx_counts_sort_all[0], fixed.idx_counts_sort_all[0])
+    first = wf.wf_find_low_corrcoef(cm2, tp_list=[0])
+    np.testing.assert_array_equal(first.idx_counts_sort_all[0], fixed.idx_counts_sort_all[0])
+    second = wf.wf_find_low_corrcoef(cm2, tp_list=[1])  # the values of tp_list count
+    np.testing.assert_array_equal(second.idx_counts_sort_all[0], [[0, 2], [1, 2], [2, 2]])
 
 
 def test_plot_roi_counts_by_location():

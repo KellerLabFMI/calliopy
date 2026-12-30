@@ -177,13 +177,14 @@ def oii_normalize(dat: Any, method: str = "Mean", int_profile: Any = None) -> np
 
     ``'Mean'``: divide by the frame mean; ``'Median'``: by the median of the column medians;
     ``'GlobalSmooth'``: by :func:`smooth2` (window 300) of the mean brightness profile;
-    ``'minmax'``: see Notes; ``'None'``.
+    ``'minmax'``: the 2nd percentile of the frame becomes 0, the 98th 1, and values below 0
+    are set to 0; ``'None'``.
 
     Notes
     -----
-    Kept from MATLAB (suspected bug): ``'minmax'`` computes ``x - prctile(x, 2) ./
-    (prctile(x, 98) - prctile(x, 2))`` (division before subtraction) with column-wise
-    percentiles, then clips the whole stack to 0..255.
+    Difference from MATLAB (an error corrected): for ``'minmax'`` MATLAB divided before it
+    subtracted (``x - p2 ./ (p98 - p2)``) and took the percentiles of every column instead of
+    the frame, so the frames were hardly normalised.
     """
     d = np.asarray(dat, dtype=np.float32)
     if method == "Mean":
@@ -199,9 +200,8 @@ def oii_normalize(dat: Any, method: str = "Mean", int_profile: Any = None) -> np
         out = np.empty_like(d)
         for i in range(d.shape[2]):
             x = d[:, :, i].astype(np.float64)
-            p2 = prctile(x, 2, axis=0)
-            p98 = prctile(x, 98, axis=0)
-            out[:, :, i] = (x - p2 / (p98 - p2)).astype(np.float32)
+            p2, p98 = prctile(x.ravel(), [2, 98])
+            out[:, :, i] = ((x - p2) / (p98 - p2)).astype(np.float32)
         return np.clip(out, 0, 255).astype(np.float32)
     if method == "None":
         return d

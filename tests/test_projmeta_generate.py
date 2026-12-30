@@ -159,6 +159,35 @@ def test_two_photon(tmp_path, fakes):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
 
 
+def test_owl_and_one_roi(tmp_path, fakes):
+    """Nothing is taken over from the experiment before, and a single ROI with activity counts."""
+    raw, adir = tmp_path / "raw", tmp_path / "adata"
+    folder = raw / PI / MOUSE
+    folder.mkdir(parents=True)
+    (adir / PI / MOUSE).mkdir(parents=True)
+    for exp in (800, 802):
+        g = galvo(6)
+        write_lvd(folder / f"S1-T{exp}.lvd", np.vstack((np.arange(g.size) * 0.01, g)))
+        write_ach(folder / f"S1-T{exp}.ach", ["Running", "FrameGalvo"])
+        (folder / f"S1-T{exp}_ch525.ini").write_text("[main]\npiezo.nbrlayers = 1\n")
+        (folder / f"S1-T{exp}_ch525.bin").write_bytes(b"")
+        activity = np.arange(6.0).reshape(-1, 1) if exp == 800 else np.zeros((0, 0))
+        saved = {"ROIs": _cell(struct_array([MatStruct(indices=np.array([[1.0, 2.0]]), activity=activity)])),
+                 "template": _cell(np.ones((4, 3))), "act_map": _cell(np.zeros((4, 3))),
+                 "dx": _cell(np.zeros((1, 6))), "dy": _cell(np.zeros((1, 6))),
+                 "nbr_frames": np.full((1, 1), 6.0), "fnames": _cell(f"S1-T{exp}_ch525.bin")}
+        if exp == 800:
+            saved["owl"] = MatStruct(x=1.0)
+        save_mat(adir / PI / MOUSE / f"Adata-S1-T{exp}.mat", saved)
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log([800, 802], [800, 802]), adata_dir=adir, raw_data_dir=raw,
+                            file_types=["525.ini", ".lvd", ".ach", "owl.avi"], chans_to_include=[0])
+    first, second = pm[0, 0].rd[0]
+    assert first.owl.x == 1 and np.size(second.owl) == 0  # MATLAB: the values of the first one
+    cur = np.arange(6.0) + 10
+    np.testing.assert_allclose(first.act, [cur / np.median(cur)])  # MATLAB: "No ROIs selected"
+    assert np.size(second.act) == 0
+
+
 def eye_video(path, images, start_ms, step_ms=50):
     """``images`` as in ``idata`` (x, y, n). The meta values 3 and 4 are the whisker position."""
     x, y, n = images.shape

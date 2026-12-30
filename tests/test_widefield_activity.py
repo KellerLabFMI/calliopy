@@ -295,10 +295,13 @@ def test_calc_widefield_act_two_channels(tmp_path):
     write_wid(p610, s610)
     cell = _rois(rois, field=("indices_ch525", "indices_ch610"), extra=False)
     res = calc_widefield_act(cell, (h, w), wid_fnames_ch525=[p525], wid_fnames_ch610=[p610],
-                             frame_size_ch610=(h, w))
+                             frame_size_ch610=(h, w),
+                             registration_parameters_ch525=MatStruct(status="SUCCESS"))
     arr = res.ROIs[0, 0]
     assert arr.shape == (1, len(rois) + 4)
-    assert list(res.registration_parameters.keys()) == ["activity_calculated"]
+    assert set(res) == {"ROIs", "registration_parameters_ch525"}
+    assert res.registration_parameters_ch525.status == "SUCCESS"
+    assert res.registration_parameters_ch525.activity_calculated == 1
     last = arr[0, -1]
     assert last.name == "bottom right corner"
     np.testing.assert_array_equal(last.indices_ch525, last.indices_ch610)
@@ -436,16 +439,14 @@ def test_frame_times_rounding_midnight_and_plain_datetimes():
     np.testing.assert_array_equal(res.frame_times_timestamp[0], want)
 
 
-def test_frame_times_month_end_kept_as_matlab():
+def test_frame_times_over_the_end_of_a_month():
     trig = _pulses(100, range(10, 90, 20), 5)
     shutter = _pulses(100, [1], 98)
     stamps = [datetime(2025, 1, 31, 23, 59, 59, 995000), datetime(2025, 2, 1, 0, 0, 0, 15000)]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = frame_times_widefield(trig, shutter, stamps, 1000.0)
-    # MATLAB: 86400 * (day 1 - day 31) + ... -> large negative offset (month end not handled)
-    assert res.frame_times_timestamp[0, 1] == 10 + round((-30 * 86400 + 0.015 - 86399.995)
-                                                         * 1000)
+    assert res.frame_times_timestamp[0].tolist() == [10, 30]  # 20 ms
 
 
 def test_frame_times_messages():

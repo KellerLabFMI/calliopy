@@ -299,11 +299,11 @@ def cortex_grid(
 
     Notes
     -----
-    Suspected MATLAB bug, kept: ``shift = min(abs(y_ticks - VEC_LAMBDA(1)))`` is subtracted
-    from every tick, which moves the ticks *away* from lambda when the closest tick lies
-    below lambda; no tick then equals lambda and ``AP_index`` becomes empty (MATLAB
-    ``ind_y - []``). With the shipped parameters a tick falls on lambda (``shift = 0``).
-    The same applies to ``x_ticks`` (``ind_lambda_x``), which is not shifted at all.
+    Difference from MATLAB (an error corrected): the ticks along the midline are shifted so
+    that the closest one falls on lambda. MATLAB subtracted the size of the distance without
+    its sign, which moved them away from lambda when the closest tick lies below it, and
+    ``AP_index`` was empty. With the shipped parameters a tick falls on lambda anyway.
+    ``ML_index`` is empty, as in MATLAB, for an odd ``n_w`` (no tick on the midline).
     """
     n_rows, n_cols = float(size_template[0]), float(size_template[1])
     lam1, lam2 = float(vec_lambda[0]), float(vec_lambda[1])
@@ -314,8 +314,7 @@ def cortex_grid(
     y_ticks = mround(
         linspace(lam1 - lbd * l_back, lam1 - lbd * l_back + l_w * (n_l - 1), n_l)
     )
-    shift = np.min(np.abs(y_ticks - lam1))
-    y_ticks = y_ticks - shift
+    y_ticks = y_ticks - (y_ticks[np.argmin(np.abs(y_ticks - lam1))] - lam1)
     ind_lambda_x = np.flatnonzero(x_ticks == lam2) + 1
     ind_lambda_y = np.flatnonzero(y_ticks == lam1) + 1
     front = math.ceil(lbd * (1 + tan_ant * w_hem))

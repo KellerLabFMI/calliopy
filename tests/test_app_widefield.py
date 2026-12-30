@@ -321,7 +321,10 @@ def test_calc_act_two_channels(wsite):
     items = list(np.asarray(ad.ROIs).ravel()[0].ravel())
     np.testing.assert_array_equal(np.asarray(items[1].activity_ch610).ravel(),
                                   _mean_act(wsite.frames["S1-T300_ch610.wid"], r[0, 1].indices_ch525))
-    assert dict(ad.registration_parameters) == {"activity_calculated": 1.0}  # as MATLAB
+    assert "registration_parameters" not in ad
+    for ch in ("ch525", "ch610"):
+        params = ad[f"registration_parameters_{ch}"]
+        assert params.activity_calculated == 1 and params.status == "ORIGIN"
 
 
 def test_calc_act_trace_imaging(wsite):

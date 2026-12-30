@@ -312,9 +312,8 @@ def generate_template_only_eeg_electrode_positions_lambda_bregma(
 
     Notes
     -----
-    Suspected MATLAB bug, kept: the loop sets ``potROIs(ind_ROI).type = 0`` with
-    ``ind_ROI`` fixed at 1, so only the first electrode ROI has ``type = 0``; the others
-    have ``type = []``. Other differences: as
+    Difference from MATLAB: all electrode ROIs have ``type = 0``; in MATLAB only the first
+    (the others ``[]``, an error, corrected). Other differences: as
     :func:`generate_template_grid_whole_cortex_lambda_bregma`.
     """
     discs, _ = eeg_electrode_discs(size_template, vec_bregma, r_inner=None, r_outer=radius)
@@ -323,7 +322,7 @@ def generate_template_only_eeg_electrode_positions_lambda_bregma(
         hem = "right" if chan <= 15 else "left"
         roi = MatStruct(
             indices=_mat_col(idx) if idx.size else np.empty((0, 1)),
-            type=np.float64(0.0) if chan == 1 else _empty(),
+            type=np.float64(0.0),
             shift=_row([0, 0]),
             ML_index=np.float64(chan),
             AP_index=_empty(),
@@ -381,10 +380,8 @@ def generate_template_grid_plus_eeg_circles_lambda_bregma(
 
     Notes
     -----
-    MATLAB's ``description`` (``'Combines ROItemplate_generate_grid_whole_cortex_lambda_bregma
-    and '``) and ``code_to_generate`` (``'ROItemplate_generate_eeg_circles_lambda_bregma'``)
-    are copied as they are, although unfinished / naming another generator. Other
-    differences: as :func:`generate_template_grid_whole_cortex_lambda_bregma`.
+    In MATLAB ``code_to_generate`` names another generator and ``description`` ends in the
+    middle of the sentence; both are corrected. Other differences: as :func:`generate_template_grid_whole_cortex_lambda_bregma`.
     """
     p = _grid_params(w_hem=w_hem, l_back=l_back, l_front=l_front, n_w=n_w, tan_ant=tan_ant,
                      tan_post=tan_post, l_corner=l_corner, d_border=d_border)
@@ -396,9 +393,10 @@ def generate_template_grid_plus_eeg_circles_lambda_bregma(
                               (vec_lambda, vec_bregma), size_template, rng, False)
     return _struct_rois(
         "Grid whole cortex plus Ring Rois around electrode positions based on lambda-bregma",
-        "Combines ROItemplate_generate_grid_whole_cortex_lambda_bregma and ",
-        _MIRROR_COMMENT,
+        "Combines ROItemplate_generate_grid_whole_cortex_lambda_bregma and "
         "ROItemplate_generate_eeg_circles_lambda_bregma",
+        _MIRROR_COMMENT,
+        "ROItemplate_generate_grid_plus_eeg_circles_lambda_bregma",
         _cortex_parameters(size_template, vec_lambda, "VEC_BREGMA", vec_bregma, p), rois, img,
     )
 
@@ -600,7 +598,7 @@ _14C_INFO = (
     ("lM1", "lMOp", "left primary motor area"),
     ("rM1", "rMOp", "right primary motor area"),
     ("lACC", "lACA", "left anterior cingulate area"),
-    ("rACC", "rACA", "left anterior cingulate area"),
+    ("rACC", "rACA", "right anterior cingulate area"),
     ("lM2", "lMOs", "left secondary motor area"),
     ("rM2", "rMOs", "right secondary motor area"),
 )
@@ -648,9 +646,9 @@ def generate_template_14rois_cortex_lambda_bregma(
     positions from the experiment's ``.wii`` file through ExpLog lookups and an undefined
     ``ROI_mask_daq``/``ExpIDinfo`` (it cannot run as written).
 
-    Kept from MATLAB: ``code_to_generate`` is ``'ROItemplate_generate_14ROIs_lambda_bregma'``
-    (another generator's name) and the description of ``rACC`` reads ``'left anterior
-    cingulate area'``. Differences: no ``dir_ROItemplate`` field, no figure, nothing saved.
+    Differences from MATLAB: ``code_to_generate`` names this generator (MATLAB: another one)
+    and ``rACC`` is described as ``'right anterior cingulate area'`` (MATLAB: ``'left
+    ...'``), both errors, corrected; no ``dir_ROItemplate`` field, no figure, nothing saved.
     """
     d = float(roi_diameter)
     master = np.asarray(rois_master, dtype=np.float64)
@@ -700,7 +698,7 @@ def generate_template_14rois_cortex_lambda_bregma(
         "Template of 14 regions of interest across dorsal cortex. Alignment is done via "
         "lambda and bregma",
         "",
-        "ROItemplate_generate_14ROIs_lambda_bregma",
+        "ROItemplate_generate_14ROIs_cortex_lambda_bregma",
         params, _struct_array(rois), binary_roi_image(rois, size_template, value=0.5),
     )
 

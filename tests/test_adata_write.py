@@ -312,9 +312,9 @@ def test_save_adata_if_exists(tmp_path):
     from calliopy.io import update_mat
 
     update_mat(path, {"extra": 1.0})
-    save_adata(**_save_adata_args(tmp_path, mouse_id="M1"), if_exists="append")
+    save_adata(**_save_adata_args(tmp_path))  # default: appended
     assert "extra" in info(path)
-    save_adata(**_save_adata_args(tmp_path))  # default: replaced, as MATLAB effectively does
+    save_adata(**_save_adata_args(tmp_path), if_exists="replace")
     assert "extra" not in info(path)
     with pytest.raises(FileExistsError):
         save_adata(**_save_adata_args(tmp_path), if_exists="error")

@@ -118,7 +118,7 @@ def test_qexp_outputs(el, tmp_path):
     assert res.exp_log_matched.comment[0] == "day1 gratings"
     assert res.exp_log_matched.comment[2] == "day2 " + "x" * 65 + " ..."
     assert res.exp_log_matched.stackid.tolist() == ["100", "101", "102", "103", "105"]
-    assert res.idx.tolist() == [False, False, True, False, False]  # MATLAB reuses idx (kept)
+    assert res.idx.tolist() == [True, True, True, True, False, True]  # the matching rows
     sub = qexp("pi", "greta", ["stackid", "comment"], exp_log=el).exp_log_matched
     assert list(sub) == ["stackid", "comment"]
     assert qexp("pi", "hans", "animalid", exp_log=el).exp_log_matched.tolist() == ["AA_240101_001",
@@ -158,11 +158,17 @@ def test_qexp_add_callable_and_quirks(el):
     handler, logger = _Collect(), logging.getLogger("calliopy.explog._query")
     logger.addHandler(handler)
     try:
-        res = qexp("mouse", "AA_240101_003", "stackid", exp_log=el)  # 'mouse' -> 'mouseid' (kept)
+        res = qexp("mouse", "AA_240101_002", "stackid", exp_log=el)
+        assert not handler.messages
+        qexp("nonsense", 1, "stackid", exp_log=el)
     finally:
         logger.removeHandler(handler)
-    assert any("mouseid" in m for m in handler.messages)
-    assert res.exp_log_matched.size == 6
+    assert any("nonsense" in m for m in handler.messages)
+    np.testing.assert_array_equal(res.exp_log_matched, [103, 105])
+    named = MatStruct(el)
+    named["project"] = np.array(["myproj", *["other"] * 5], dtype=object)
+    for args in (("project", "myproj"), ("proj", "myproj"), ("myproj",)):  # a value is not a shorthand
+        assert qexp(*args, "stackid", exp_log=named).exp_log_matched.tolist() == [100]
     # 'ExpLog' inside the arguments, as in MATLAB
     np.testing.assert_array_equal(qexp("pi", "greta", "explog", el, "stackid").exp_log_matched, [104])
 

@@ -70,8 +70,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFERRED_LFT = ("vid", "vid3")
-_CAMERA = ("idata", "imeta_data", "iframe_times", "idataR", "imeta_dataR", "iframe_timesR", "ldata", "lmeta_data",
-           "nbr_lframes")
 
 
 # --------------------------------------------------------------------------------------
@@ -288,15 +286,16 @@ def align_aux_channels(chans, exp_index, unique_stacks, resolution: Mapping | Ca
     Raises
     ------
     RuntimeError
-        Channels differ in number between the stacks of one experiment (MATLAB: 'Fatal
-        problem').
+        Channels differ in number or names between the stacks of one experiment (MATLAB:
+        'Fatal problem').
     ValueError
         A new channel name without an answer in ``resolution``.
 
     Notes
     -----
-    Kept from MATLAB: within an experiment, stacks with the same number of channels are
-    only rejected when a single-channel list matches nowhere (``~sum(...) == length``).
+    Difference from MATLAB (an error corrected): MATLAB meant to stop when the channel names
+    differ between the stacks of an experiment, but did so only for a single channel
+    (``~sum(...) == length``), and then took the channels of all stacks as those of the first.
     """
     exp_index = np.asarray(exp_index, dtype=np.int64)
     unique_stacks = np.asarray(unique_stacks, dtype=np.int64)
@@ -305,13 +304,9 @@ def align_aux_channels(chans, exp_index, unique_stacks, resolution: Mapping | Ca
         stacks = np.flatnonzero(exp_index == e)
         ref = chans[stacks[0]]
         for k in stacks[1:]:
-            if len(ref) == len(chans[k]):
-                n_eq = sum(a == b for a, b in zip(ref, chans[k], strict=True))
-                if int(n_eq == 0) == len(ref):
-                    raise RuntimeError("Fatal problem - channels are not consistent within an ExpID - panic")
-            else:
-                raise RuntimeError("Fatal problem - channels are not consistent within an ExpID - "
-                                   "now is a good time to panic")
+            if ref != chans[k]:
+                raise RuntimeError("Fatal problem - channels are not consistent within an ExpID: "
+                                   f"{ref} in its first stack, {chans[k]} in another one")
     total = list(chans[unique_stacks[0]])
     chan_id: list = [np.arange(len(total), dtype=np.int64)]
     curr_list, curr_id = list(total), np.arange(len(total), dtype=np.int64)
@@ -588,9 +583,9 @@ def heeg_proj_meta(proj_id: str, uuid: str, exp_log, acodes, site_ids, exp_ids, 
 
     Notes
     -----
-    Kept from MATLAB: the folder of site ``i`` is ``file_paths[i]`` (an experiment
-    index used for a site; equal when every site has one experiment), and once a site
-    is eye-tracking only, all later sites are too.
+    Differences from MATLAB (errors corrected): MATLAB took the folder of experiment ``i``
+    for site ``i``, which is the wrong one when a site before it has several experiments;
+    and after a site with eye tracking only it treated all later sites as such.
     """
     el = as_exp_log(exp_log)
     expid = np.asarray(el["expid"], dtype=np.int64)
@@ -598,19 +593,17 @@ def heeg_proj_meta(proj_id: str, uuid: str, exp_log, acodes, site_ids, exp_ids, 
     stack = np.asarray(el["stackid"], dtype=np.int64)
     paradigm = np.asarray(el["paradigm"], dtype=object) if "paradigm" in el else np.full(len(expid), "", object)
     exp_ids = np.asarray(exp_ids, dtype=np.int64).reshape(-1, 2)
-    eye_only = False
     sites = []
-    for ind, s in enumerate(np.ravel(site_ids)):
+    for s in np.ravel(site_ids):
         cur = exp_ids[exp_ids[:, 0] == s, 1]
         rows = np.flatnonzero(expid == cur[0])
-        folder = Path(file_paths[ind])
+        folder = Path(file_paths[int(np.flatnonzero(exp_ids[:, 0] == s)[0])])
         pm = MatStruct(projID=proj_id, uuid=uuid, Acode=_acode_str(acodes), animal=animal[rows[0]],
                        ExpGroup=cur.reshape(1, -1))
         ini = read_ini(folder / f"S1-T{int(cur[0])}.ini")
         pm["p"] = ini["p"]
         pm["MM"] = ini["MM"]
-        if "eye_tracking_only" in ini and float(np.ravel(ini["eye_tracking_only"])[0]) == 1:
-            eye_only = True
+        eye_only = "eye_tracking_only" in ini and float(np.ravel(ini["eye_tracking_only"])[0]) == 1
         para, rd = [], []
         for st in stack[rows]:
             para.append(paradigm[rows][len(para)])
@@ -848,10 +841,12 @@ def generate_proj_meta(
       layers), and its times are right in every stack (:func:`calliopy.behavior.get_lick_times`).
     - Kept from MATLAB: without image data the eye fields are empty, because there
       are no frame times.
-    - Kept from MATLAB: other variables loaded for one experiment stay available for the next
-      ones (MATLAB loads into its workspace), the number of layers of non-two-photon data
-      is ``length(ROIs)``, and the 'No ROIs' test uses the ROI counts of earlier
-      experiments for layers the current one does not have.
+    - Data that an experiment does not have are left out. MATLAB loads all experiments into the
+      same workspace and used those of the experiment before (an error, corrected).
+    - One ROI per layer is used when it has activity. MATLAB took it for "no ROIs" and left
+      out the activity; its count of ROIs also included layers of earlier experiments (errors,
+      corrected).
+    - Kept from MATLAB: the number of layers of non-two-photon data is ``length(ROIs)``.
     """
     el = as_exp_log(exp_log)
     uid = str(_uuid.uuid4()) if uuid is None else str(uuid)
@@ -913,8 +908,6 @@ def generate_proj_meta(
 
     exp_type, has_image_data, has_secondary_2p = proj_meta_exp_type(file_types)
     nbr_piezo_layers = 1
-    ws: dict = {"frame_times": np.zeros((0, 0))}
-    n_rois_hist: list[int] = []
     paradigms = sel.paradigms
     nan_paradigm = paradigms is None or all(
         (x is None) or (isinstance(x, str) and x == "") or (isinstance(x, float) and np.isnan(x))
@@ -930,10 +923,8 @@ def generate_proj_meta(
             stack_sel = sel.stack_ids[:, 1] == e
             folder = folder_of(e)
             vrd = parse_vrd(folder / f"S1-T{e}.vrd")[0] if lft.vrd else None
-            for k in _CAMERA:
-                ws.pop(k, None)
-            ws.update(load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
-                               main_channel=main_channel, secondary_channels=secondary_channels))
+            ws = load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
+                          main_channel=main_channel, secondary_channels=secondary_channels)
             orig: dict = {}
             no_rois: list[int] = []
             if has_image_data:
@@ -963,13 +954,8 @@ def generate_proj_meta(
                         if k in orig:
                             orig[k] = [orig[k]]
                 rois_l = orig.get("ROIs", [])
-                for y, r in enumerate(rois_l):
-                    if y < len(n_rois_hist):
-                        n_rois_hist[y] = _n_cols(r)
-                    else:
-                        n_rois_hist.append(_n_cols(r))
                 no_rois = [0] * nbr_piezo_layers
-                if n_rois_hist and all(n == 1 for n in n_rois_hist):
+                if rois_l and all(_n_cols(r) == 1 and is_empty(elements(r)[0].get("activity")) for r in rois_l):
                     log.info("No ROIs selected")
                     no_rois = [1] * nbr_piezo_layers
                 else:

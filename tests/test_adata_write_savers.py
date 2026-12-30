@@ -381,7 +381,7 @@ def test_preprocess_owl_saver_real_result(tmp_path):
         save_preprocess_owl_results(path, res)
 
 
-def test_oii_saver_replaces_file(tmp_path):
+def test_oii_saver_keeps_other_variables(tmp_path):
     path = tmp_path / "U" / "M" / "Adata-S1-T40.mat"
     path.parent.mkdir(parents=True)
     save_mat(path, {"first_frame": np.ones((2, 2))})
@@ -389,7 +389,7 @@ def test_oii_saver_replaces_file(tmp_path):
     result = MatStruct(Ibv=np.ones((3, 3)), FourierSpecs=specs, Power=np.ones((3, 3)))
     save_analyze_oii_fourier_results(path, result)
     i = info(path)
-    assert set(i) == {"result"}
+    assert set(i) - {LOG} == {"first_frame", "result"}
     r = load_mat(path)["result"]
     assert r.FourierSpecs.shape == (1, 4) and r.FourierSpecs[0, 3].dtype == np.complex64
     assert r.FourierSpecs[0, 0][0, 0] == 1 + 2j

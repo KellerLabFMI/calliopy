@@ -741,7 +741,7 @@ def save_adata(
     template_sec: Any,
     act_map_sec: Any,
     *,
-    if_exists: str = "replace",
+    if_exists: str = "append",
 ) -> Path:
     """Write registration results to a new adata file (``01_DataManagement/save_adata.m``).
 
@@ -762,9 +762,9 @@ def save_adata(
     mouse_id, user_id
         Folder names (MATLAB ``mouse_id``, ``userID``).
     if_exists
-        What to do when the file exists: ``"replace"`` (default) writes a new file with
-        only these variables; ``"append"`` replaces or adds these variables and keeps the
-        others (:func:`calliopy.io.update_mat`); ``"error"`` raises ``FileExistsError``.
+        What to do when the file exists: ``"append"`` (default) replaces or adds these
+        variables and keeps the others (:func:`calliopy.io.update_mat`); ``"replace"`` writes
+        a new file with only these variables; ``"error"`` raises ``FileExistsError``.
 
     Returns
     -------
@@ -773,14 +773,9 @@ def save_adata(
 
     Notes
     -----
-    Kept from MATLAB (suspected bug, unverified): MATLAB intends ``-append`` when the file
-    exists, but it tests ``exist(path, 'file')`` on the name *without* ``.mat``, which
-    finds no ``.mat`` file, and then calls ``save(..., '')``; the existing file is
-    therefore written anew (directly or through the ``-v7.3`` retry in ``catch``). The
-    default ``if_exists="replace"`` reproduces that result; ``"append"`` is the written
-    intent.
-
-    Differences from MATLAB: v7.3 only (MATLAB used its default format and fell back to
+    Differences from MATLAB: MATLAB meant to append to an existing file, but looked for it
+    without ``.mat``, did not find it and wrote it anew, so all other variables were lost (an
+    error, corrected; ``if_exists="replace"`` gives MATLAB's result). v7.3 only (MATLAB used its default format and fell back to
     v7.3); a name without ``'_'`` (``'.'``) raises instead of writing ``Adata-.mat``.
     """
     if if_exists not in ("replace", "append", "error"):

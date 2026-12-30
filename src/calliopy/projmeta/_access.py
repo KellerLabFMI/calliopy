@@ -62,8 +62,8 @@ def pm_expids(proj_meta, site_ids=None, tps=None, flat: bool = False) -> np.ndar
     Parameters
     ----------
     proj_meta : struct array
-    site_ids : ignored
-        Kept from MATLAB, which accepts it but always returns every site.
+    site_ids : sequence of int, optional
+        **0-based** sites to return, one row each; default all.
     tps : sequence of int, optional
         **0-based** timepoints to return; default all timepoints of each site. A
         timepoint ``t`` goes to column ``t`` (earlier columns stay NaN).
@@ -75,8 +75,15 @@ def pm_expids(proj_meta, site_ids=None, tps=None, flat: bool = False) -> np.ndar
     numpy.ndarray
         [nSites x nTimepoints] float array of ExpIDs, NaN where a site has fewer
         timepoints.
+
+    Notes
+    -----
+    Difference from MATLAB (an error corrected): MATLAB accepts ``siteIDs`` but returned
+    every site.
     """
     sites = _sites(proj_meta)
+    if site_ids is not None:
+        sites = [sites[int(s)] for s in np.ravel(site_ids)]
     cells: dict = {}
     n_cols = 0
     for s, site in enumerate(sites):
@@ -254,14 +261,15 @@ def act2mat(proj_meta, site_id: int, tp: int) -> Act2MatResult:
     Act2MatResult
         ``actmat`` [nCells x nFrames] (layers stacked in order); ``ind_roi_in_layer`` and
         ``ind_layer``: **0-based** ROI index within its layer and layer of every row;
-        ``spksmat`` and ``fissamat``: zeros of the same shape (kept from MATLAB, which
-        allocates them and never fills them). Empty (0, 0) arrays, with a logged error,
-        when the site has no activity.
+        ``spksmat`` and ``fissamat``: the fields ``spks`` and ``act_fissa`` in the same way,
+        NaN for a layer without them. Empty (0, 0) arrays, with a logged error, when the
+        site has no activity.
 
     Differences from MATLAB
     -----------------------
     The index outputs are 0-based (MATLAB 1-based). No activity gives empty outputs
-    (MATLAB prints an error and leaves the outputs undefined).
+    (MATLAB prints an error and leaves the outputs undefined). ``spksmat`` and ``fissamat``
+    were always 0 in MATLAB, which never filled them (an error, corrected).
     """
     site = _sites(proj_meta)[int(site_id)]
     rd = _rd(site)
@@ -279,7 +287,16 @@ def act2mat(proj_meta, site_id: int, tp: int) -> Act2MatResult:
     actmat = np.vstack(rows).astype(np.float64)
     ind_roi = np.concatenate([np.arange(n) for n in ncells]).astype(np.int64)
     ind_layer = np.concatenate([np.full(n, j) for j, n in enumerate(ncells)]).astype(np.int64)
-    return Act2MatResult(actmat, ind_roi, ind_layer, np.zeros(actmat.shape), np.zeros(actmat.shape))
+
+    def other(field: str) -> np.ndarray:
+        parts = []
+        for j, (a, n) in enumerate(zip(acts, ncells, strict=True)):
+            if n:
+                v = np.asarray(_get(rd[j, int(tp)], field))
+                parts.append(v if v.shape == a.shape else np.full(a.shape, np.nan))
+        return np.vstack(parts).astype(np.float64)
+
+    return Act2MatResult(actmat, ind_roi, ind_layer, other("spks"), other("act_fissa"))
 
 
 class Trig2SnpsResult(NamedTuple):

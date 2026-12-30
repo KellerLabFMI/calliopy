@@ -243,11 +243,9 @@ def _extend_trig_to_200ms(x: np.ndarray) -> np.ndarray:
     if ons.size == 0:
         return ext
     med = np.array([np.median(x[o : min(o + 10, x.size)]) for o in ons])  # samples ons+1..ons+10
-    last = int(ons.max()) + 200  # 0-based position of ons+201 (1-based)
-    if last >= ext.size:
-        ext = np.concatenate((ext, np.zeros(last + 1 - ext.size)))
     for k in range(1, 201):
-        ext[ons + k] = med
+        inside = ons + k < ext.size
+        ext[(ons + k)[inside]] = med[inside]
     return ext
 
 

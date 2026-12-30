@@ -25,7 +25,7 @@ from calliopy.data import (
 def test_get_stackid():
     np.testing.assert_array_equal(get_stackid(["S1-T1234.lvd", "nothing", "s1-p77_ch525.bin"]), [1234, np.nan, 77])
     assert get_stackid("Adata-S1-T55.mat") == 55.0
-    assert get_stackid("S1-T0123.lvd") == 83.0  # sscanf('%i') reads a leading zero as octal (kept)
+    assert get_stackid("S1-T0123.lvd") == 123.0  # not octal
     assert get_stackid("S1-T089.lvd") == 89.0
     assert get_stackid([["S1-T1", "S1-T2"]]).shape == (1, 2)
 
@@ -55,6 +55,8 @@ def test_get_files(tmp_path):
     assert get_files(tmp_path, newest=1, just="names").file_info == ["notes.txt"]
     assert get_files(tmp_path, oldest=1, just="names").file_info == ["S1-T10.lvd"]
     assert get_files(tmp_path, newest=10, just="nofiles").file_info == 4
+    assert get_files(tmp_path, newest=1, oldest=2, just="names").file_info == ["S1-T10.lvd", "S1-T11.lvd", "notes.txt"]
+    assert get_files(tmp_path, newest=3, oldest=3, just="nofiles").file_info == 4
     assert get_files(tmp_path, dayeq="02-Jan-2024", just="names").file_info == ["S1-T11.lvd"]
     assert sorted(get_files(tmp_path, newerthan="02-Jan-2024", olderthan="04-Jan-2024", just="names").file_info) \
         == ["S1-T11.lvd", "S1-T11_ch525.bin"]
