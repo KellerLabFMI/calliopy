@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import threading
 import time
 
 import numpy as np
 import pytest
 from qt_helpers import errors, info_text
-from test_app_session import site  # noqa: F401  (fixture)
+from test_app_session import _exp_log, site  # noqa: F401  (fixture)
 from test_app_window import choose, open_window, state  # noqa: F401  (fixture)
 from unprotected import raw_data_open
 
@@ -18,6 +20,9 @@ from calliopy.app import _twophoton
 from calliopy.app._dispatch import ExpResult
 from calliopy.app._jobs import Job, JobList, duration_text
 from calliopy.app._site import check_unchanged, file_state
+from calliopy.explog import exp_log_to_sqlite
+from calliopy.io import load_mat, save_mat
+from calliopy.io._guard import changing
 from calliopy.twophoton._streaming import ArrayFrames
 
 
@@ -230,6 +235,102 @@ def test_closing_waits_for_the_jobs(open_window, steps, answer):  # noqa: F811
     steps.go.release(6)
     wait_for(lambda: win.drain() or not win.exists())
     assert steps.started == ([10] if answer.endswith("experiment") else [10, 20, 30, 32, 40, 50])
+
+
+PROGRAM = """
+import sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import numpy as np
+from PySide6.QtCore import QTimer
+import calliopy.io._update as update
+from calliopy.app import run
+from calliopy.app._site import Site
+
+folder, when = Path(sys.argv[1]), sys.argv[2]
+ready, first_write = threading.Event(), update._UpdateWriter.write
+
+def slow(self, *a, **k):
+    first_write(self, *a, **k)
+    ready.set()
+    time.sleep(0.5)
+
+update._UpdateWriter.write = slow
+
+def step(exp_id):
+    if when == "computing":
+        with ThreadPoolExecutor(4) as pool:  # as in the registration
+            ready.set()
+            for _ in range(100000):
+                list(pool.map(lambda i: np.sort(np.arange(100000.0)).std(), range(16)))
+    update.update_mat(folder / "a.mat", {"a": 7.0, "c": 7.0})
+    update.update_mat(folder / "a.mat", {"b": 7.0})
+    return []
+
+class Dialogs:
+    def questdlg(self, title, message, buttons, default=None):
+        return "Stop jobs and close now"
+
+def close():
+    timer.stop()
+    print("asked", time.time(), flush=True)
+    win.close()
+
+win = run(Site(folder / "raw", folder / "adata", folder / "explog.sqlite"), block=False, dialogs=Dialogs())
+win.add_job("Step", "step", [30, 31], step)
+timer = QTimer()
+timer.timeout.connect(lambda: ready.is_set() and close())
+timer.start(20)
+win.mainloop()
+print("closed", time.time(), flush=True)
+"""
+
+
+@pytest.mark.parametrize("when", ["computing", "saving"])
+def test_stopping_the_jobs_leaves_whole_files(tmp_path, when):
+    exp_log_to_sqlite(_exp_log(), tmp_path / "explog.sqlite")
+    save_mat(tmp_path / "a.mat", {"a": 1.0, "b": 1.0})
+    for name in ("program", "raw", "adata"):
+        (tmp_path / name).mkdir()
+    program = tmp_path / "program" / "close_now.py"
+    program.write_text(PROGRAM, encoding="utf-8")
+    done = subprocess.run([sys.executable, program, tmp_path, when], capture_output=True, text=True, timeout=60, check=False)
+    ended = time.time()
+    assert done.returncode == 0, done.stderr
+    asked, closed = (float(line.split()[1]) for line in done.stdout.splitlines())
+    assert closed - asked < 10 and ended - closed < 10  # Python really ends
+    # what was begun is finished, and nothing else is begun
+    assert load_mat(tmp_path / "a.mat") == ({"a": 7.0, "b": 1.0, "c": 7.0} if when == "saving" else {"a": 1.0, "b": 1.0})
+
+
+def test_jobs_are_stopped_at_once(open_window, steps):  # noqa: F811
+    win = open_window(q={"Register data": "Only this animal (6)", "calliopy": "Stop jobs and close now"}, threaded=True)
+    choose(win, exp=30)
+    win.on_register()
+    wait_for(lambda: steps.started == [10])
+    win.close()
+    wait_for(lambda: win.drain() or not win.exists())
+    steps.go.release(6)
+    wait_for(lambda: not win.jobs.works)
+    assert steps.started == [10]
+
+
+def test_another_step_finishes_its_file(open_window):  # noqa: F811
+    win, begun, go = open_window(q={"calliopy": "Close calliopy"}, threaded=True), threading.Event(), threading.Event()
+
+    def save():
+        with changing():
+            begun.set()
+            go.wait(20)
+
+    win.wait()
+    win.run_job("Save", save)
+    begun.wait(20)
+    assert not win.close()
+    win.drain()
+    assert win.exists() and not win.close()
+    go.set()
+    wait_for(lambda: win.drain() or not win.exists())
 
 
 def test_speed_is_kept_for_the_next_time(open_window, monkeypatch, site):  # noqa: F811
