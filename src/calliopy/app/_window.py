@@ -149,6 +149,7 @@ class CalliopyWindow(qt.Window):
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
+        self.viewers: list[subprocess.Popen] = []  # data viewers that were opened
         self.animation = False  # the bird folds its wings at the end
         self.signed_in_as = ""
         self._shown_for = ""  # person whose own user was selected after signing in
@@ -941,13 +942,15 @@ class CalliopyWindow(qt.Window):
     def on_load(self) -> None:
         """Open the data viewer with the selected file types (MATLAB ``DataLoadButtonPushed`` loads
         them into the workspace, here :meth:`CalliopySession.data_load`). It is a program of its own,
-        so it does not hold up this window and several can be open."""
+        so it does not hold up this window and several can be open. They close with calliopy."""
         exp = [int(e) for e in self.session.selected_exp_ids[:1]]
 
         def view() -> int:
             files = self.session.files_to_view()
             site = self.session.site
-            viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]))
+            viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]),
+                                   attached=True)
+            self.viewers = [v for v in self.viewers if v.poll() is None] + [viewer]
             try:
                 code = viewer.wait(2)
             except subprocess.TimeoutExpired:
@@ -1359,7 +1362,7 @@ class CalliopyWindow(qt.Window):
             symbol.play(closing=True)
 
     def closeEvent(self, event) -> None:
-        """Close the figure windows too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
+        """Close the figure windows and data viewers too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
         Another step that is running goes on until Python ends."""
         if self.jobs.active():
             event.ignore()
@@ -1385,6 +1388,8 @@ class CalliopyWindow(qt.Window):
             if window is not None and hasattr(window, "close"):
                 window.close()
         self.figures.clear()
+        for viewer in self.viewers:
+            viewer.stdin.close()
         super().closeEvent(event)
 
 

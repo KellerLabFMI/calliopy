@@ -53,10 +53,11 @@ def open_viewer(paths, parent=None, *, adata_file=None, stack_ids=None):
     return window
 
 
-def launch_viewer(paths, *, adata_file=None, stack_ids=None):
+def launch_viewer(paths, *, adata_file=None, stack_ids=None, attached=False):
     """Open the viewer as a program of its own and return at once (``subprocess.Popen``).
 
-    Arguments as for :func:`open_viewer`. Raises :class:`ImportError` when the extra ``gui`` is not
+    Arguments as for :func:`open_viewer`. ``attached``: the viewer closes when the ``stdin`` of the process that is
+    returned is closed, or when this program ends; otherwise it stays open. Raises :class:`ImportError` when the extra ``gui`` is not
     installed, and :class:`ValueError` without files.
     """
     import subprocess
@@ -72,4 +73,7 @@ def launch_viewer(paths, *, adata_file=None, stack_ids=None):
     options = [f"--adata={adata_file}"] if adata_file is not None else []
     if stack_ids is not None:
         options.append("--stacks=" + ",".join(str(int(i)) for i in stack_ids))
-    return subprocess.Popen([sys.executable, "-m", "calliopy.dataviewer", *options, *files])
+    command = [sys.executable, "-m", "calliopy.dataviewer", *options]
+    if attached:
+        return subprocess.Popen([*command, "--attached", *files], stdin=subprocess.PIPE)
+    return subprocess.Popen([*command, *files])

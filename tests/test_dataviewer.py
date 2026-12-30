@@ -529,6 +529,20 @@ def test_the_program_opens_and_reports(recording, app):
         launch_viewer([])
 
 
+@pytest.mark.parametrize("wait", [0, 4])
+def test_the_viewer_closes_with_the_program_that_opened_it(recording, app, monkeypatch, wait):
+    pytest.importorskip("imageio_ffmpeg")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    viewer = launch_viewer([recording], attached=True)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            viewer.wait(wait or 0.01)  # it is open, or just opening
+        viewer.stdin.close()
+        assert viewer.wait(30) == 0
+    finally:
+        viewer.kill()
+
+
 def test_launch_passes_the_registration_on(monkeypatch):
     pytest.importorskip("imageio_ffmpeg")
     called = []

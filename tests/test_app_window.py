@@ -6,6 +6,7 @@ teardown; dialogs are replaced by a fake and the ExpID-level processing function
 
 from __future__ import annotations
 
+import io
 import logging
 import subprocess
 import sys
@@ -202,7 +203,10 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
     class Viewer:
         def __init__(self, code):
-            self.code = code
+            self.code, self.stdin = code, io.BytesIO()
+
+        def poll(self):
+            return self.code
 
         def wait(self, timeout):
             if self.code is None:
@@ -211,7 +215,7 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
     code = [None]
     monkeypatch.setattr("calliopy.app._window.launch_viewer",
-                        lambda files, **registration: opened.append([f.name for f in files]) or Viewer(code[0]))
+                        lambda files, **options: opened.append([f.name for f in files]) or Viewer(code[0]))
     win = open_window()
     choose(win, exp=30)
     win.files_list.choose([0, 1])
@@ -226,6 +230,10 @@ def test_load_list_failed_reload(open_window, monkeypatch):
     assert win.exp_list.texts()[1] == "30 - 10 - FAILED"
     win.on_reload_adata()
     assert win.exp_list.texts()[1] == "30 - 10 - 1 - c30"
+    viewer = win.viewers[0]
+    assert not viewer.stdin.closed
+    win.close()
+    assert viewer.stdin.closed  # which closes the viewer
 
 
 # ---------------------------------------------------------------- check reg, fix reg, roi data
