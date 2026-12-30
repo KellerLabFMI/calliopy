@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
+from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
 from ..io import Adata
@@ -148,6 +149,7 @@ class CalliopyWindow(qt.Window):
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
+        self.animation = False  # the bird folds its wings at the end
         self.signed_in_as = ""
         self._shown_for = ""  # person whose own user was selected after signing in
         self.explog_problem = "nobody is signed in" if session.site.account else ""
@@ -1353,6 +1355,8 @@ class CalliopyWindow(qt.Window):
 
         matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
         super().mainloop()
+        if self.animation:
+            symbol.play(closing=True)
 
     def closeEvent(self, event) -> None:
         """Close the figure windows too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
@@ -1385,7 +1389,8 @@ class CalliopyWindow(qt.Window):
 
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
-        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True) -> CalliopyWindow:
+        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True,
+        animation: bool = False) -> CalliopyWindow:
     """Open the calliopy window, MATLAB ``kalliope``.
 
     Parameters
@@ -1403,6 +1408,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         Replacement dialog object (tests).
     threaded : bool, default True
         Run long steps in a worker thread.
+    animation : bool, default False
+        Show the bird that folds its wings after the last window was closed.
 
     Returns
     -------
@@ -1425,6 +1432,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         session.startup()
     qt.application()
     win = CalliopyWindow(session, dialogs=dialogs, threaded=threaded)
+    win.animation = animation
     win.show()
     if site.account is not None:
         win.sign_in()
