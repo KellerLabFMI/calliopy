@@ -147,7 +147,7 @@ class ViewerWindow(QMainWindow):
         self.average_action = view.addAction("Average of all frames", self.show_average)
         self.ends_action = view.addAction("First and last frames...", self.show_ends)
         view.addSeparator()
-        self.clear_action = view.addAction("Remove all areas", self.remove_areas)
+        self.clear_action = view.addAction("Clear areas", self.remove_areas)
         export = self.menuBar().addMenu("Export")
         add_image_exports(export, self, self.problems, lambda: self.images, self._export_name)
         self.csv_action = export.addAction("Activity of the areas (CSV)...", self.export_areas)
@@ -195,6 +195,11 @@ class ViewerWindow(QMainWindow):
         row.addWidget(self.average)
         row.addWidget(self._label("Colors"))
         row.addWidget(self.colormap)
+        self.clear_button = QPushButton("Clear areas")
+        self.clear_button.setToolTip("Remove all areas and their traces")
+        self.clear_button.setEnabled(False)
+        self.clear_button.clicked.connect(self.remove_areas)
+        row.addWidget(self.clear_button)
         row.addWidget(self.contrast)
         row.addWidget(self.adjust)
         self.image_area = QSplitter()
@@ -284,6 +289,7 @@ class ViewerWindow(QMainWindow):
         self.traces = TracePanel(rec, self.position.by_time)
         self.traces.moved.connect(self._cursor_moved)
         self.traces.area_changed.connect(self._compute_area)
+        self.traces.area_removed.connect(lambda _: self.clear_button.setEnabled(bool(self.traces.areas)))
         self.main_split.addWidget(self.traces)
         self.main_split.setSizes([500, 300])
         self.slider.blockSignals(True)
@@ -355,6 +361,7 @@ class ViewerWindow(QMainWindow):
         if not place.intersects(QRectF(0, 0, width, height)):
             return None
         area = self.traces.add_area(panel, place)
+        self.clear_button.setEnabled(True)
         self._compute_area(area)
         return area
 
