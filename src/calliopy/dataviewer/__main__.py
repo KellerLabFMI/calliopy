@@ -4,8 +4,23 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
+import threading
+import time
 from pathlib import Path
+
+
+def _quit_with_the_other(app) -> None:
+    """Close the viewer when the program that opened it closes the pipe, or has ended."""
+    from PySide6.QtCore import QMetaObject, Qt
+
+    while os.read(0, 1024):
+        pass
+    for _ in range(20):  # again and again: a window that is just being built is not reached by the first one
+        QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
+        time.sleep(0.5)
+    os._exit(0)  # something still holds it up, and the user wants it closed
 
 
 def main(argv=None) -> int:
@@ -18,6 +33,7 @@ def main(argv=None) -> int:
                    help="adata file of the experiment; two-photon images are shown as registered")
     p.add_argument("--stacks", metavar="ID,ID,...", type=lambda text: [int(i) for i in text.split(",")],
                    help="all stack IDs of the experiment in the order of the ExpLog (default: only that of the files)")
+    p.add_argument("--attached", action="store_true", help="close when the standard input is closed")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] - %(message)s", datefmt="%H:%M:%S")
 
@@ -29,6 +45,8 @@ def main(argv=None) -> int:
 
     protect_raw_data(*{Path(f).absolute().parent for f in args.files})
     app = QApplication(sys.argv[:1])
+    if args.attached:
+        threading.Thread(target=_quit_with_the_other, args=(app,), daemon=True).start()
     apply_style(app)
     apply_plot_style()
     window = open_viewer(args.files, adata_file=args.adata, stack_ids=args.stacks)
