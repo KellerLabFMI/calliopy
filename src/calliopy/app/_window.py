@@ -185,6 +185,11 @@ class CalliopyWindow(qt.Window):
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll)
 
+        self.panels: dict[str, QSplitter] = {}  # what the person can make larger or smaller
+        self._moved = QTimer(self)  # the sizes are kept when the mouse has come to rest
+        self._moved.setSingleShot(True)
+        self._moved.setInterval(500)
+        self._moved.timeout.connect(self._keep_sizes)
         session.on_info = lambda message: self._note(LINE, message)
         self._build()
         self.resize(1500, 860)
@@ -241,6 +246,7 @@ class CalliopyWindow(qt.Window):
             self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
             self.tabs.add(self.tab_frames[name], name, TAB_ICONS[name])
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
+        self.tabs.names_changed.connect(lambda shown: self._remember(page_names=shown))
 
         log_panel = Panel("Log")
         self.info = QPlainTextEdit()
@@ -256,6 +262,10 @@ class CalliopyWindow(qt.Window):
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
         split.setSizes([680, 150])
+        self.panels["log"] = split
+        self._usual_sizes = {name: s.sizes() for name, s in self.panels.items()}
+        for s in self.panels.values():
+            s.splitterMoved.connect(lambda *_: self._moved.start())
 
         self.status = qt.label()
         content = QVBoxLayout()
@@ -322,6 +332,7 @@ class CalliopyWindow(qt.Window):
         columns.addWidget(files_panel)
         columns.setStretchFactor(0, 1)
         columns.setSizes([560, 150])
+        self.panels |= {"lists": lists, "files": columns}
 
         self.buttons: dict[str, QPushButton] = {}
 
@@ -690,12 +701,33 @@ class CalliopyWindow(qt.Window):
             self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
             method = kept.get("fix_method")
             self.fix_method_box.set_text(method if method in FIX_REG_METHODS else FIX_REG_METHODS[0])
+            if isinstance(kept.get("page_names"), bool):
+                self.tabs.show_names(kept["page_names"])
+            self._show_sizes(kept.get("panels"))
         while self._before:
             self.files.add(self._before.popleft())
 
     def _remember(self, **choices) -> None:
         if self.files is not None:
             self.files.remember(**choices)
+
+    def _keep_sizes(self) -> None:
+        self._moved.stop()
+        self._remember(panels={name: split.sizes() for name, split in self.panels.items()})
+
+    def _show_sizes(self, kept: Any) -> None:
+        """Panels as the person has left them; Qt fits the sizes to a window of another size."""
+        kept = kept if isinstance(kept, dict) else {}
+        for name, split in self.panels.items():
+            sizes = kept.get(name)
+            good = isinstance(sizes, list) and len(sizes) == split.count() and all(isinstance(n, int) and n > 0 for n in sizes)
+            split.setSizes(sizes if good else self._usual_sizes[name])
+
+    def _remember_place(self) -> None:
+        """Where the person works, to open it the next time. What they look at of other users is not kept."""
+        session = self.session
+        if self.files is not None and session.user == self.files.user:
+            self._remember(project=session.project, mouse=session.mouse)
 
     # ------------------------------------------------------------------ who is there
     def _update_sign_in(self) -> None:
@@ -759,7 +791,8 @@ class CalliopyWindow(qt.Window):
             log.info("no user %s in the list, please select one", name)
             return
         self.user_box.set_text(name)
-        self.on_user(self.files.settings.get("project", "") if self.files is not None else "")
+        kept = self.files.settings if self.files is not None else {}
+        self.on_user(str(kept.get("project") or ""), str(kept.get("mouse") or ""))
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
@@ -909,18 +942,25 @@ class CalliopyWindow(qt.Window):
             self.drain()
 
     # ------------------------------------------------------------------ selection events
-    def on_user(self, project: str = "") -> None:
-        """MATLAB ``UserDropDownValueChanged``. ``project`` is selected if the user has it."""
+    def on_user(self, project: str = "", mouse: str = "") -> None:
+        """MATLAB ``UserDropDownValueChanged``. ``project`` is selected if the user has it, and ``mouse`` if it is in there."""
         uname = self.user_box.text()
         if not uname or uname == self.session.users[0]:
             return
         session = self.session
+
+        def show(got=None):
+            session.user_changed(uname, got)
+            if session.project == project and mouse in session.mice and mouse != session.mouse:
+                session.mouse = mouse
+                session.update_exp_ids()
+
         if is_client(session.site.connection):
-            self._read(lambda: session.fetch(project or session.project, uname), lambda got: session.user_changed(uname, got))
+            self._read(lambda: session.fetch(project or session.project, uname), show)
             return
         self.set_ready(False)
         session.project = project or session.project
-        self._guard(lambda: session.user_changed(uname), "User")
+        self._guard(show, "User")
         self.set_ready(True)
         self.refresh()
 
@@ -984,14 +1024,17 @@ class CalliopyWindow(qt.Window):
         read again beside it, another one is read in a worker thread.
         """
         session, project = self.session, self.project_box.text()
-        if self.files is not None and session.user == self.files.user:
-            self._remember(project=project)
+
+        def show(got=None):
+            session.project_changed(project, got)
+            self._remember_place()
+
         client = is_client(session.site.connection)
         if client and session.site.kept_project(project, session.match == "contains") is None:
-            self._read(lambda: session.fetch(project), lambda got: session.project_changed(project, got))
+            self._read(lambda: session.fetch(project), show)
             return
         self.set_ready(False)
-        self._guard(lambda: session.project_changed(project), "Project")
+        self._guard(show, "Project")
         self.set_ready(True)
         self.refresh()
         if client:
@@ -1006,6 +1049,7 @@ class CalliopyWindow(qt.Window):
         """MATLAB ``DataMiceDropDownValueChanged``."""
         self.set_ready(False)
         self._guard(lambda: self.session.mice_changed(self.mouse_box.text()), "Mice")
+        self._remember_place()
         self.set_ready(True)
         self.refresh()
 
@@ -1016,6 +1060,7 @@ class CalliopyWindow(qt.Window):
             return
         self.set_ready(False)
         self._guard(lambda: self.session.exp_ids_changed(sel), "ExpIDs")
+        self._remember_place()
         self.set_ready(True)
         self.refresh()
 
@@ -1510,6 +1555,8 @@ class CalliopyWindow(qt.Window):
             event.ignore()
             return
         self.note_action("Closed calliopy")
+        if self._moved.isActive():
+            self._keep_sizes()
         if self.files is not None:
             self.files.close()
         self._logger.removeHandler(self._handler)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib import resources
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -51,8 +51,11 @@ class Pages(QStackedWidget):
     """Pages, one of which is shown. ``bar`` is the list of them, to be placed at the left side of the window.
 
     The bar shows icons with names, or only the icons with the name at the mouse. The button on top (Ctrl+B)
-    switches between the two, and calliopy remembers it for this person on this computer.
+    switches between the two, and calliopy remembers it on this computer. ``names_changed`` says it to the window,
+    which keeps it for the person on all computers.
     """
+
+    names_changed = Signal(bool)
 
     def __init__(self):
         super().__init__()
@@ -71,7 +74,7 @@ class Pages(QStackedWidget):
         self.names_button.setIcon(page_icon("sidebar-simple"))
         self.names_button.setIconSize(QSize(ICON, ICON))
         self.names_button.setShortcut("Ctrl+B")
-        self.names_button.clicked.connect(lambda: self.show_names(not self.names_shown))
+        self.names_button.clicked.connect(self._on_names)
         self.bar = QFrame()
         set_kind(self.bar, "panel")
         layout = QVBoxLayout(self.bar)
@@ -95,6 +98,10 @@ class Pages(QStackedWidget):
         self.list.addItem(item)
         self.addWidget(page)
         self._describe()
+
+    def _on_names(self) -> None:
+        self.show_names(not self.names_shown)
+        self.names_changed.emit(self.names_shown)
 
     def show_names(self, shown: bool) -> None:
         """Icons with names, or only icons."""
