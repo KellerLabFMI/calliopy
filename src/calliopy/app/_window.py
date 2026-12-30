@@ -1447,6 +1447,11 @@ class CalliopyWindow(qt.Window):
         if self._saving():
             event.ignore()
             return
+        if self.registration is not None and self.registration.exists():
+            self.registration.ask_first = not self.stopped
+            if not self.registration.close():  # a new registration is not saved, and the person wants to keep it
+                event.ignore()
+                return
         self.note_action("Closed calliopy")
         if self._moved.isActive():
             self._keep_sizes()
@@ -1455,7 +1460,7 @@ class CalliopyWindow(qt.Window):
         self._logger.removeHandler(self._handler)
         self._logger.setLevel(self._old_level)
         self._timer.stop()
-        for window in (self.report_window, self.roiquest, self.registration, *self.figures):
+        for window in (self.report_window, self.roiquest, *self.figures):
             if window is not None and hasattr(window, "close"):
                 window.close()
         self.figures.clear()

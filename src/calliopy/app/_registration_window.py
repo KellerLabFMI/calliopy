@@ -892,6 +892,7 @@ class RegistrationWindow(qt.Window):
         self.before: dict[int, dict] = {}
         self.candidates: dict[tuple[int, str], rc.Candidate] = {}
         self.current: int | None = None
+        self.ask_first = True  # before new registrations are thrown away
         self._held: set[int] = set()  # experiments in the list of jobs
         self._shown_progress: dict[int, float] = {}
         self._pools = ThreadPoolExecutor(1, "check-registration"), ThreadPoolExecutor(1, "check-registration-slow")
@@ -1253,7 +1254,7 @@ class RegistrationWindow(qt.Window):
     # ------------------------------------------------------------------ end
     def closeEvent(self, event) -> None:
         unsaved = sorted(set(self.new) | {e for e, _ in self.candidates})
-        if unsaved and self._open and self.dialogs.questdlg(
+        if unsaved and self._open and self.ask_first and self.dialogs.questdlg(
                 "Check registration", f"The new registration of exp {', '.join(map(str, unsaved))} is not saved. Close the window without "
                                       "saving it?", ["Close without saving", CANCEL], CANCEL) != "Close without saving":
             event.ignore()

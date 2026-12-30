@@ -137,6 +137,7 @@ def test_other_averaging_discard_and_close(window, registered):
     assert page.new.averaging == Averaging(True, 3)
     np.testing.assert_array_equal(page.new.dx[0] - page.new.dx[0][0], page.new.dx[1] - page.new.dx[1][0])
     assert not r.close() and r.exists()  # the new registration is not saved: it asks
+    assert not win.close() and win.exists() and r.exists()  # also when calliopy is closed
     page.discard_button.click()
     assert page.new is None and page.calculate_button.isVisible() and r.close()
     win.on_check_reg()
