@@ -175,7 +175,7 @@ def test_register_exp_dispatch(site, calls):
 def test_calc_act_and_adata_check_dispatch(site, calls):
     res = dispatch.calc_act(site, [10, 20])
     assert [r.steps for r in res] == [("calc_act",), ("calc_widefield_act",)]
-    assert calls[0] == ("calc_act", 10, {"calc_on_ch": 1, "missing": "error"})
+    assert calls[0] == ("calc_act", 10, {"calc_on_ch": 1, "missing": "error", "override": False})
     res = dispatch.adata_check(site, [10, 20, 30])
     assert [r.steps for r in res] == [("tpi_adata_check",), ("wid_adata_check",), ()]
     assert [r.passed for r in res] == [True, False, None]

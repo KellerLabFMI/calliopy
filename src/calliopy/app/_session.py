@@ -31,7 +31,6 @@ __all__ = [
     "BATCH_CHOICES",
     "CHECK_REG_CHOICES",
     "DATA_FUNCTIONS",
-    "FIX_REG_AVAILABLE",
     "FIX_REG_METHODS",
     "TAB_FUNCTIONS",
     "CalliopySession",
@@ -62,16 +61,6 @@ FIX_REG_METHODS = (
     "Wid - Manual",
 )
 """Items of MATLAB's ``FixRegMethodDropDown``."""
-
-FIX_REG_AVAILABLE = {"Wid - Manual": ""}
-FIX_REG_UNAVAILABLE = {
-    "2p - Average z-planes": "no ExpID-level register_exp_avgplanes (raw data and adata saving) yet",
-    "2p - Downsample in time": "no ExpID-level register_exp_downsample (raw data and adata saving) yet",
-    "2p - Fix outliers": "no ExpID-level register_exp_fixoutliers (raw data and adata saving) yet",
-    "2p - Replace layers": "no ExpID-level correct_dxdy (raw data and adata saving) yet",
-    "Wid - Boundary20": "no ExpID-level register_widefield_exp with frac_boundary/overwrite yet",
-}
-"""Fix reg methods that have no ExpID-level shell in calliopy yet, with the reason."""
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
@@ -720,6 +709,20 @@ class CalliopySession:
                                         missing=self.missing, stop_on_error=self.stop_on_error)
         return self.last_results
 
+    def recalc_act(self, exp_ids: Sequence[int], *, calc_on_ch: int = 1) -> list:
+        """Calculate activity and projections of two-photon data that were registered again (new in Python).
+
+        MATLAB's ``calc_act(ExpID, ch, 1)`` keeps the projections of the old registration.
+        """
+        from .. import app as _k
+        from ..io import delete_mat_variables
+
+        ids = [int(e) for e in exp_ids]
+        for e in ids:
+            delete_mat_variables(self.site.adata_path(e), ["projections"])
+        self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch, override=True, stop_on_error=self.stop_on_error)
+        return self.last_results
+
     def check_adata(self, exp_ids: Sequence[int]) -> list:
         """MATLAB ``checkadataButtonPushed`` after the question (:func:`calliopy.app.adata_check`).
 
@@ -960,14 +963,13 @@ class CalliopySession:
         return WidCheckFrames(tuple(order), tuple(stacks), ("ch525", "ch610"), (stacks[0][:, :, 0], b))
 
     # fix reg -----------------------------------------------------------------------
-    @staticmethod
-    def fix_reg_available(method: str) -> tuple[bool, str]:
-        """Whether a Fix reg method can run in calliopy, and why not."""
-        if method in FIX_REG_AVAILABLE:
-            return True, ""
-        if method in FIX_REG_UNAVAILABLE:
-            return False, FIX_REG_UNAVAILABLE[method]
-        raise ValueError(f"unknown Fix reg method {method!r}")
+    def fix_registration(self, exp_ids: Sequence[int], method: str, **options) -> list:
+        """MATLAB ``FixregButtonPushed`` after its questions (:func:`calliopy.app.fix_registration`)."""
+        from .. import app as _k
+
+        self.last_results = _k.fix_registration(self.site, [int(e) for e in exp_ids], method,
+                                                stop_on_error=self.stop_on_error, **options)
+        return self.last_results
 
     def fix_reg_manual_paths(self) -> tuple[int, Path, Path | None]:
         """Adata files for "Wid - Manual" (MATLAB ``register_widefield_exp_manual``).

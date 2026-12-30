@@ -47,6 +47,7 @@ __all__ = [
     "fix_shift_outliers",
     "next_check_registration_version",
     "plot_check_registration",
+    "plot_shift_outliers",
     "register_bin",
     "register_bin_files",
     "register_exp_avgplanes",
@@ -338,14 +339,16 @@ def _template_sec(sec: np.ndarray, nbr_frames, n_layers: int) -> np.ndarray:
 
 
 def apply_registration(data: Sequence[Any], dx: Sequence[Any], dy: Sequence[Any], *,
-                       sec_data: Sequence[Any] | None = None, nbr_frames: Any = None) -> ApplyRegistrationResult:
+                       sec_data: Sequence[Any] | None = None, nbr_frames: Any = None,
+                       n_layers: int | None = None) -> ApplyRegistrationResult:
     """Shift, correct the line shift, and compute ``act_map`` and ``template`` per layer.
 
     The final block of every MATLAB registration function: for each layer
     ``data = shift_data(data, dx, dy)``, ``data = correct_line_shift(data, mean(data, 3))``,
     ``act_map = calc_act_map(data)``, ``template = mean(data, 3)``; the same for the second
     channel, whose template is computed per recorded file (``template_sec(:, :, file)``, with
-    ``nbr_frames(file) / nLayers`` frames each).
+    ``nbr_frames(file) / nLayers`` frames each). ``n_layers``: layers of the recording, when
+    ``data`` holds only some of them.
     """
     nl = len(dx)
     if sec_data is not None and nbr_frames is None:
@@ -361,7 +364,7 @@ def apply_registration(data: Sequence[Any], dx: Sequence[Any], dy: Sequence[Any]
             s = shift_data(np.asarray(sec_data[r]), dx[r], dy[r])
             s = correct_line_shift(s, _mean3(s)).data
             ams.append(calc_act_map(s))
-            tps.append(_template_sec(s, nbr_frames, nl))
+            tps.append(_template_sec(s, nbr_frames, n_layers or nl))
     return ApplyRegistrationResult(am, tp, ams, tps, regd)
 
 
@@ -786,7 +789,7 @@ def correct_dxdy(dx: Any, dy: Any, *, man_corr: tuple | None = None, z_plane: in
     sub = [data[r] for r in targets]
     ssub = [sec_data[r] for r in targets] if sec_data is not None else None
     reg = apply_registration(sub, [xs[r] for r in targets], [ys[r] for r in targets],
-                             sec_data=ssub, nbr_frames=nbr_frames)
+                             sec_data=ssub, nbr_frames=nbr_frames, n_layers=len(xs))
     nl = len(xs)
     am, tp = [None] * nl, [None] * nl
     ams, tps = [None] * nl, [None] * nl
@@ -840,6 +843,30 @@ def plot_check_registration(dx: Any, dy: Any, template: Any, *, title: str = "")
         ax2.plot(x, ys[i][:, 0], **({"color": "g"} if multi else {}), label="dy")
         if i == 0:
             ax2.legend(ncol=2, loc="upper left", frameon=False)
+    if title:
+        fig.suptitle(title)
+    return fig
+
+
+def plot_shift_outliers(dx: Any, dy: Any, layers: Sequence[int], *, std_thresh: float = 5, title: str = "") -> Figure:
+    """The shifts of ``layers`` (**0-based**) with the limits beyond which one is an outlier.
+
+    The figure of ``21_Analysis/register_exp_fixoutliers.m``: ``dx`` and ``dy`` over the frames, dashed lines at
+    ``mean +- std_thresh * std``. MATLAB draws one figure per layer; here a layer is a row.
+    """
+    xs, ys = _as_layers(dx)[0], _as_layers(dy)[0]
+    layers = list(layers)
+    fig = Figure(figsize=(8, 0.8 + 1.8 * len(layers)), layout="constrained")
+    axes = fig.subplots(len(layers), 2, squeeze=False, sharex=True)
+    for row, k in zip(axes, layers):
+        for ax, d, name in zip(row, (xs[k], ys[k]), ("dx", "dy")):
+            ax.plot(np.arange(1, d.shape[0] + 1), d[:, 0], "k", lw=0.8)
+            for sign in (-1, 1):
+                ax.axhline(d.mean() + sign * std_thresh * d.std(ddof=1), color="r", ls="--", lw=0.8)
+            ax.set_title(f"Layer {k + 1}, {name}", fontsize="medium")
+            ax.margins(x=0)
+    for ax in axes[-1]:
+        ax.set_xlabel("Frame")
     if title:
         fig.suptitle(title)
     return fig

@@ -1,12 +1,20 @@
 """The calliopy window, and processing experiments by ExpID (calliope ``04_Calliope`` and ``kalliope.mlapp``).
 
 A :class:`Site` holds the data locations and the ExpLog. The batch functions
-(:func:`register_exp`, :func:`calc_act`, :func:`adata_check`) do for a list of ExpIDs what
+(:func:`register_exp`, :func:`fix_registration`, :func:`calc_act`,
+:func:`adata_check`) do for a list of ExpIDs what
 calliopy's data buttons do. :class:`CalliopySession` is the state behind the Data tab of the
 calliopy window; :func:`list_mice` and :func:`record_observations` are behind its Mice tab, :func:`run` opens the window (also ``python -m calliopy``).
 """
 
-from ._dispatch import ExpResult, adata_check, calc_act, inspect_adata, register_exp
+from ._dispatch import (
+    ExpResult,
+    adata_check,
+    calc_act,
+    fix_registration,
+    inspect_adata,
+    register_exp,
+)
 from ._mice import Mouse, RecordResult, list_mice, record_observations, suggest_mouse_name
 from ._session import (
     BATCH_CHOICES,
@@ -45,6 +53,7 @@ __all__ = [
     "WidCheckFrames",
     "adata_check",
     "calc_act",
+    "fix_registration",
     "inspect_adata",
     "list_mice",
     "parse_exp_ids",
