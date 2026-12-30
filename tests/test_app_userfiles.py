@@ -241,16 +241,61 @@ def test_someone_else_sees_their_own_log_and_choices(open_window, person, tmp_pa
     assert "said to a" not in [e["text"] for e in entries(tmp_path / "server", "userb")]
 
 
-def test_the_last_project_of_the_person_is_selected_again(open_window, person):  # noqa: F811
+def test_opens_where_the_person_was(open_window, person, tmp_path):  # noqa: F811
     win = open_window()
     win.wait()
-    assert win.session.user == "usera" and win.session.project == "PRA"
+    assert (win.session.user, win.session.project, win.session.mouse) == ("usera", "PRA", "AA_10")
+    choose(win, mouse="AA_1", exp=30)
+    choose(win, user="userb", project=win.session.projects[0], mouse="")  # looks at those of someone else
+    win.close()
+    win = open_window()
+    win.wait()
+    assert (win.session.user, win.project_box.text(), win.mouse_box.text()) == ("usera", "PRA", "AA_1")
+    assert 30 in win.session.exp_ids
     win.project_box.set_text("PRB")
     win.on_project()
     win.close()
     win = open_window()
     win.wait()
     assert win.session.project == win.project_box.text() == "PRB"
+    win.close()
+    file = tmp_path / "server/usera/settings.json"
+    file.write_text(json.dumps({**json.loads(file.read_text()), "project": "PRA", "mouse": "gone", "saved": "2099"}))
+    win = open_window()
+    win.wait()
+    assert (win.session.project, win.session.mouse) == ("PRA", "AA_10")
+
+
+def test_bar_and_panels_are_as_the_person_left_them(open_window, person, tmp_path):  # noqa: F811
+    win = open_window()
+    win.show()
+    process()
+    usual = win.panels["log"].sizes()
+    if not win.tabs.names_shown:
+        win.tabs.names_button.click()
+    win.tabs.names_button.click()
+    win.panels["log"].moveSplitter(usual[0] - 100, 1)
+    left = win.panels["log"].sizes()
+    assert left[1] > usual[1]
+    win.close()
+    person[0] = "userb@lab"
+    win = open_window()
+    win.show()
+    process()
+    assert win.panels["log"].sizes() == usual
+    win.tabs.names_button.click()  # shows the names
+    person[0] = "usera@lab"
+    win.on_sign_in()
+    win.wait()
+    process()
+    assert win.panels["log"].sizes() == left and not win.tabs.names_shown
+    win.close()
+    file = tmp_path / "server/usera/settings.json"
+    file.write_text(json.dumps({"panels": {"log": [0, "x"]}, "page_names": 3, "saved": "2099"}))
+    win = open_window()
+    win.show()
+    process()
+    assert win.panels["log"].sizes() == usual
 
 
 def test_calliopy_works_when_the_folder_cannot_be_reached(open_window, person, tmp_path):  # noqa: F811
