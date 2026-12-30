@@ -7,7 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -31,9 +31,18 @@ from ..data import Recording, open_recording
 from ..labstyle import SIZE, ProblemStrip, StatusDot, icon, set_kind
 from ._analysis import Progress, Stopped, area_activity, average
 from ._dialogs import StillsWindow, VideoDialog, add_image_exports, ask_file, choose_view
-from ._engine import Position, Trace, group_files, load_traces, mean_image
+from ._engine import (
+    Position,
+    Trace,
+    channel,
+    contrast,
+    good_levels,
+    group_files,
+    load_traces,
+    mean_image,
+)
 from ._export import save_areas, save_video
-from ._panels import Area, ImagePanel, TracePanel, color_tables
+from ._panels import Area, ImagePanel, TracePanel, color_tables, link_contrast
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _TICK_MS = 33
@@ -103,6 +112,7 @@ class ViewerWindow(QMainWindow):
 
         self._menus()
 
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._stop_drawing)
         for key, act in ((Qt.Key.Key_Space, self.toggle_play), (Qt.Key.Key_Left, lambda: self.step(-1)),
                          (Qt.Key.Key_Right, lambda: self.step(1)),
                          ("Shift+Left", lambda: self.step(-10)), ("Shift+Right", lambda: self.step(10))):
@@ -129,6 +139,10 @@ class ViewerWindow(QMainWindow):
         self.unregistered = view.addAction("Show unregistered images")
         self.unregistered.setCheckable(True)
         self.unregistered.toggled.connect(lambda _: self._compute_areas())
+        self.square = view.addAction("Two-photon images as squares")
+        self.square.setCheckable(True)
+        self.square.setChecked(True)
+        self.square.toggled.connect(self._set_square)
         view.addSeparator()
         self.average_action = view.addAction("Average of all frames", self.show_average)
         self.ends_action = view.addAction("First and last frames...", self.show_ends)
@@ -165,7 +179,12 @@ class ViewerWindow(QMainWindow):
         self.average.setSuffix(" frames")
         self.colormap = QComboBox()
         self.colormap.addItems(list(color_tables()))
-        contrast = QPushButton("Adjust contrast")
+        self.contrast = QPushButton("Contrast")
+        self.contrast.setCheckable(True)
+        self.contrast.setToolTip("Show the histograms, on which black and white can be moved")
+        self.adjust = QPushButton("Adjust to image")
+        self.adjust.setToolTip("Black and white from the images that are on the screen now")
+        self.adjust.hide()
         row = QHBoxLayout()
         row.setSpacing(SIZE["gap"])
         row.addWidget(self.play_button)
@@ -176,7 +195,8 @@ class ViewerWindow(QMainWindow):
         row.addWidget(self.average)
         row.addWidget(self._label("Colors"))
         row.addWidget(self.colormap)
-        row.addWidget(contrast)
+        row.addWidget(self.contrast)
+        row.addWidget(self.adjust)
         self.image_area = QSplitter()
         self.main_split = QSplitter(Qt.Orientation.Vertical)
         self.main_split.addWidget(self.image_area)
@@ -189,7 +209,8 @@ class ViewerWindow(QMainWindow):
         self.play_button.toggled.connect(self._show_playing)
         self.slider.valueChanged.connect(self._slider_moved)
         self.colormap.currentTextChanged.connect(self._set_colormap)
-        contrast.clicked.connect(lambda: [p.adjust_contrast() for p in self.images])
+        self.contrast.toggled.connect(self._show_contrast)
+        self.adjust.clicked.connect(self.adjust_contrast)
         return tab
 
     def _text_tab(self) -> QWidget:
@@ -235,22 +256,28 @@ class ViewerWindow(QMainWindow):
         if self._opening is not None:
             self._opening.cancel()
         self._opening = self._images_pool.submit(
-            open_recording, group.aux_file, files=group.images, adata_file=self.adata_file, stack_ids=self.stack_ids)
+            _open, group.aux_file, files=group.images, adata_file=self.adata_file, stack_ids=self.stack_ids)
 
-    def _opened(self, rec: Recording) -> None:
+    def _opened(self, rec: Recording, levels: dict[str, tuple[float, float]]) -> None:
         self.position = Position(rec)
         for line in rec.problems:
             self.problems.add(line)
         for series in rec.series.values():
             panel = ImagePanel(series)
             panel.frame_box.valueChanged.connect(lambda n, name=series.name: self._frame_typed(name, n - 1))
-            panel.area_button.clicked.connect(lambda _=False, panel=panel: self.add_area(panel))
+            panel.view.drawn.connect(lambda place, panel=panel: self.add_area(panel, place))
             if self.position.by_time and not series.linked:
                 panel.area_button.setEnabled(False)
                 panel.area_button.setToolTip("These images have no times, so there is no place for them "
                                              "among the traces.")
+            if channel(series) in levels:
+                panel.set_levels(*levels[channel(series)])
             self.images.append(panel)
             self.image_area.addWidget(panel)
+        for panels in self._channels():
+            link_contrast(panels)
+        self._show_contrast(self.contrast.isChecked())
+        self._set_square(self.square.isChecked())
         self.image_area.setVisible(bool(self.images))
         self.image_area.setSizes([1000] * len(self.images))
         self._set_colormap(self.colormap.currentText())
@@ -319,11 +346,21 @@ class ViewerWindow(QMainWindow):
         """Images are shown as the registration moves them, where there is one."""
         return not self.unregistered.isChecked()
 
-    def add_area(self, panel: ImagePanel) -> Area:
-        """Draw a rectangle on an image and compute its activity; again whenever the user has moved it."""
-        area = self.traces.add_area(panel)
+    def add_area(self, panel: ImagePanel, place: QRectF) -> Area | None:
+        """An area on an image, with its activity; that is computed again whenever the user has moved the area.
+
+        ``place``: in pixels, x and y from the top left corner. None if it is beside the image.
+        """
+        height, width = panel.series.data.shape[:2]
+        if not place.intersects(QRectF(0, 0, width, height)):
+            return None
+        area = self.traces.add_area(panel, place)
         self._compute_area(area)
         return area
+
+    def _stop_drawing(self) -> None:
+        for panel in self.images:
+            panel.area_button.setChecked(False)
 
     def remove_areas(self) -> None:
         for area in list(self.traces.areas if self.traces is not None else []):
@@ -374,20 +411,20 @@ class ViewerWindow(QMainWindow):
         else:
             done(result)
 
-    def _show_stills(self, title: str, images, same_contrast: bool) -> None:
+    def _show_stills(self, title: str, images, same_place: bool) -> None:
         name = self.groups[self.recordings.currentIndex()].name
         self.stills = StillsWindow(f"{title} - {name}", name, images, color_tables()[self.colormap.currentText()],
-                                   same_contrast=same_contrast, parent=self)
+                                   same_place=same_place, parent=self)
         self.stills.show()
 
     def show_average(self) -> None:
         """The mean of all frames of every series, in a window of its own (key ``t`` of ``view_stack.m``)."""
-        def compute(series, registered, progress):
-            progress.total = sum(s.n_frames for s in series)
-            return [(f"{s.name}, average", average(s, registered=registered, progress=progress)) for s in series]
+        def compute(panels, registered, progress):
+            progress.total = sum(p.series.n_frames for p in panels)
+            return [(f"{p.title}, average", average(p.series, registered=registered, progress=progress), p) for p in panels]
 
         self._start_job("Averaging", lambda images: self._show_stills("Average of all frames", images, False),
-                        compute, [p.series for p in self.images if p.series.n_frames], self.registered)
+                        compute, [p for p in self.images if p.series.n_frames], self.registered)
 
     def show_ends(self, n: int | None = None) -> None:
         """The means of the first and of the last ``n`` frames of an image, beside each other (key ``r``)."""
@@ -405,7 +442,8 @@ class ViewerWindow(QMainWindow):
         def compute(registered, progress):
             progress.total = 2 * n
             ends = ((f"{series.name}, first {n} frames", 0), (f"{series.name}, last {n} frames", series.n_frames - n))
-            return [(title, average(series, a, a + n, registered=registered, progress=progress)) for title, a in ends]
+            return [(title, average(series, a, a + n, registered=registered, progress=progress), panel)
+                    for title, a in ends]
 
         self._start_job("Averaging", lambda images: self._show_stills("First and last frames", images, True),
                         compute, self.registered)
@@ -433,7 +471,7 @@ class ViewerWindow(QMainWindow):
         if path is None:
             return
         self._start_job("Writing the video", lambda _: self.job_done(f"{path.name} is saved"), save_video, path,
-                        panel.series, *dialog.frames(), levels=panel.levels, lut=panel.lut,
+                        panel.series, *dialog.frames(), levels=panel.levels, lut=panel.lut, pixel=panel.pixel,
                         average=dialog.average.value(), rate=dialog.rate.value(), registered=self.registered,
                         label=dialog.label.isChecked(), strip=self.traces.strip() if dialog.traces.isChecked() else None)
 
@@ -442,6 +480,31 @@ class ViewerWindow(QMainWindow):
         self.job_status.show()
 
     # ------------------------------------------------------------------ showing
+    def _channels(self) -> list[list[ImagePanel]]:
+        """The panels that share a contrast: all layers of a channel."""
+        groups: dict[str, list[ImagePanel]] = {}
+        for panel in self.images:
+            groups.setdefault(channel(panel.series), []).append(panel)
+        return list(groups.values())
+
+    def _show_contrast(self, on: bool) -> None:
+        self.adjust.setVisible(on)
+        self.contrast.setText("Hide contrast" if on else "Contrast")
+        for panel in self.images:
+            panel.show_histogram(on)
+
+    def adjust_contrast(self) -> None:
+        for panels in self._channels():
+            images = [p.values for p in panels if p.values is not None]
+            if images:
+                levels = good_levels(images)
+                for panel in panels:
+                    panel.set_levels(*levels)
+
+    def _set_square(self, on: bool) -> None:
+        for panel in self.images:
+            panel.set_square(on and panel.series.kind == "two-photon")
+
     def _set_colormap(self, name: str) -> None:
         for panel in self.images:
             panel.set_colors(color_tables()[name])
@@ -459,12 +522,12 @@ class ViewerWindow(QMainWindow):
         if self._opening is not None and self._opening.done():
             opening, self._opening = self._opening, None
             try:
-                rec = opening.result()
+                opened = opening.result()
             except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
                 self.status.set_status("error", "Not opened")
                 self.problems.add(f"The recording cannot be opened: {err}")
             else:
-                self._opened(rec)
+                self._opened(*opened)
         self._look_at_job()
         if self.position is None:
             return
@@ -535,6 +598,14 @@ class ViewerWindow(QMainWindow):
         for pool in (self._images_pool, self._traces_pool, self._areas_pool, self._jobs_pool):
             pool.shutdown(wait=False, cancel_futures=True)
         event.accept()
+
+
+def _open(*args, **kwargs) -> tuple[Recording, dict[str, tuple[float, float]]]:
+    rec = open_recording(*args, **kwargs)
+    try:
+        return rec, contrast(rec.series.values())
+    except (OSError, ValueError):  # the first image that can be read decides, and the error shows with its frame
+        return rec, {}
 
 
 def _opened_name(file_name: str, rec: Recording) -> bool:

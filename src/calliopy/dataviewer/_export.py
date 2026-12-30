@@ -25,12 +25,23 @@ def colored(image: np.ndarray, levels: tuple[float, float], lut: np.ndarray) -> 
     return lut[np.clip(np.nan_to_num(place), 0, len(lut) - 1).astype(np.intp)]
 
 
-def save_png(path: str | os.PathLike, image: np.ndarray, levels: tuple[float, float], lut: np.ndarray) -> None:
-    """Save an image as it is shown."""
+def proportioned(picture: np.ndarray, pixel: float) -> np.ndarray:
+    """Repeat rows or columns so that pixels which are ``pixel`` times as wide as high look like that."""
+    height, width = picture.shape[:2]
+    if pixel < 1:
+        rows = max(round(height / pixel), 1)
+        return picture[((np.arange(rows) + 0.5) * height / rows).astype(int)]
+    columns = max(round(width * pixel), 1)
+    return picture[:, ((np.arange(columns) + 0.5) * width / columns).astype(int)]
+
+
+def save_png(path: str | os.PathLike, image: np.ndarray, levels: tuple[float, float], lut: np.ndarray,
+             pixel: float = 1.0) -> None:
+    """Save an image as it is shown. ``pixel``: width of a pixel by its height."""
     from PIL import Image
 
     with open(path, "wb") as fh:
-        Image.fromarray(colored(image, levels, lut)).save(fh, "PNG")
+        Image.fromarray(proportioned(colored(image, levels, lut), pixel)).save(fh, "PNG")
 
 
 def save_tiff(path: str | os.PathLike, image: np.ndarray) -> None:
@@ -76,11 +87,12 @@ class Strip:
 
 
 def video_frames(series: FrameSeries, first: int, last: int, *, levels, lut, average: int = 1,
-                 registered: bool = False, label: bool = True, strip: Strip | None = None):
+                 registered: bool = False, label: bool = True, strip: Strip | None = None,
+                 pixel: float = 1.0):
     """The pictures of a video, uint8 ``(rows, columns, 3)`` with even sizes, see :func:`save_video`."""
     from PIL import Image, ImageDraw, ImageFont
 
-    height, width = series.data.shape[:2]
+    height, width = proportioned(np.empty(series.data.shape[:2]), pixel).shape
     zoom = max(-(-_LEAST_WIDTH // width), 1)
     font = ImageFont.load_default(max(height * zoom // 24, 14))
     below = None
@@ -92,7 +104,7 @@ def video_frames(series: FrameSeries, first: int, last: int, *, levels, lut, ave
         b = min(a + average, last)
         images = series.images(a, b, registered=registered)
         picture = colored(images.mean(axis=2) if b - a > 1 else images[:, :, 0], levels, lut)
-        picture = picture.repeat(zoom, axis=0).repeat(zoom, axis=1)
+        picture = proportioned(picture, pixel).repeat(zoom, axis=0).repeat(zoom, axis=1)
         at = series.times[a]
         if label:
             image = Image.fromarray(picture)
@@ -112,7 +124,7 @@ def video_frames(series: FrameSeries, first: int, last: int, *, levels, lut, ave
 
 def save_video(path: str | os.PathLike, series: FrameSeries, first: int, last: int, *, levels, lut,
                average: int = 1, rate: float = 15.0, registered: bool = False, label: bool = True,
-               strip: Strip | None = None, progress: Progress | None = None) -> None:
+               strip: Strip | None = None, pixel: float = 1.0, progress: Progress | None = None) -> None:
     """Save frames as an MP4 video (H.264, which every player has); key ``m`` of ``view_stack.m``.
 
     Parameters
@@ -134,6 +146,8 @@ def save_video(path: str | os.PathLike, series: FrameSeries, first: int, last: i
         Write the time into the picture (the number of the frame, from 1, if it has none).
     strip : Strip, optional
         Traces below the images.
+    pixel : float, default 1
+        Width of a pixel of the images by its height, on the screen.
 
     Raises
     ------
@@ -155,7 +169,7 @@ def save_video(path: str | os.PathLike, series: FrameSeries, first: int, last: i
     writer = None
     try:
         for picture in video_frames(series, first, last, levels=levels, lut=lut, average=average,
-                                    registered=registered, label=label, strip=strip):
+                                    registered=registered, label=label, strip=strip, pixel=pixel):
             if writer is None:
                 writer = write_frames(str(part), (picture.shape[1], picture.shape[0]), fps=rate, codec="libx264",
                                       macro_block_size=2, ffmpeg_log_level="error",

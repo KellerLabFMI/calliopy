@@ -224,6 +224,23 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
 
 # ---------------------------------------------------------------- check reg, fix reg, roi data
+def test_files_are_ticked(open_window):
+    win = open_window()
+    choose(win, exp=30)
+    files = win.files_list
+    assert files.texts() == [".lvd", "525.bin"]
+    files.choose([1])
+    assert files.chosen() == [1] and not files.everything.isChecked()
+    files.everything.click()
+    assert files.chosen() == win.session.file_selection == [0, 1]
+    files._boxes[0].click()
+    assert win.session.file_selection == [1] and not files.everything.isChecked()
+    files._boxes[0].click()
+    assert files.everything.isChecked()
+    files.everything.click()
+    assert files.chosen() == win.session.file_selection == []
+
+
 def test_check_reg_2p_opens_figure(open_window):
     win = open_window()
     choose(win, exp=30)

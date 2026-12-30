@@ -32,6 +32,8 @@ from calliopy.dataviewer import (
     save_video,
 )
 from calliopy.dataviewer._analysis import Stopped
+from calliopy.dataviewer._engine import contrast
+from calliopy.dataviewer._export import proportioned
 
 
 @pytest.fixture
@@ -84,6 +86,17 @@ def test_a_position_without_times(tmp_path):
     assert pos.play(0.1) and pos.frames()["ch525"] == 14  # 1.5 frames, the half is kept
     assert pos.play(0.1) and pos.frames()["ch525"] == 16
     assert not pos.play(10) and pos.frames() == {"ch525": 19, "ch610": 9}
+
+
+def test_the_contrast_is_for_the_whole_recording():
+    ramp = np.arange(100.0) * np.ones((4, 5, 1))
+    series = [FrameSeries(name, "two-photon", ramp + up, np.arange(100.0))
+              for name, up in (("ch525 layer 1", 0), ("ch525 layer 2", 1000), ("ch610 layer 1", 50))]
+    levels = contrast([*series, FrameSeries("eye", "eye", np.zeros((2, 2, 0)), [])])
+    assert set(levels) == {"ch525", "ch610"}
+    assert levels["ch525"][0] < 20 and levels["ch525"][1] > 1080 and 50 < levels["ch610"][0] < 70
+    flat = FrameSeries("x", "eye", np.zeros((2, 2, 1)), [0.0])
+    assert contrast([flat]) == {"x": (0, 1)}
 
 
 def test_the_average_is_around_the_frame():
@@ -186,6 +199,14 @@ def test_images_and_areas_are_saved(recording, tmp_path):
     assert lines[3] == f"Area 1,ch525,1,2,4,4,3,{s.times[2]:.4f},206"
 
 
+def test_pixels_can_be_wider_than_high():
+    image = np.arange(6).reshape(2, 3)
+    assert proportioned(image, 1).tolist() == image.tolist()
+    assert proportioned(image, 0.5).tolist() == [[0, 1, 2]] * 2 + [[3, 4, 5]] * 2
+    assert proportioned(image, 2).tolist() == [[0, 0, 1, 1, 2, 2], [3, 3, 4, 4, 5, 5]]
+    assert proportioned(np.zeros((400, 750, 3)), 400 / 750).shape == (750, 750, 3)
+
+
 def test_a_video_is_saved(recording, tmp_path, monkeypatch):
     ffmpeg = pytest.importorskip("imageio_ffmpeg")
     pytest.importorskip("PIL")
@@ -216,6 +237,12 @@ def test_a_video_is_saved(recording, tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ window
+def _place(*pixels):
+    from PySide6.QtCore import QRectF
+
+    return QRectF(*pixels)
+
+
 @pytest.fixture(scope="module")
 def app():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -304,7 +331,7 @@ def test_window_shows_registered_images(tmp_path, show):
     panel, inner = window.images[0], (slice(4, -4), slice(6, -6))
     assert panel.shown[2] and "registered" in panel.state._label.text()
     np.testing.assert_array_equal(panel.values[inner], truth[inner])
-    area = window.add_area(panel)
+    area = window.add_area(panel, _place(4, 4, 3, 3))
     area.roi.setSize([6, 4])
     area.roi.setPos([9, 8])
     assert area.pixels() == ((8, 12), (9, 15))
@@ -351,7 +378,7 @@ def test_window_averages_and_exports(recording, tmp_path, show, monkeypatch):
     monkeypatch.setattr("calliopy.dataviewer._window.ask_file", ask)
     monkeypatch.setattr("calliopy.dataviewer._dialogs.ask_file", ask)
     monkeypatch.setattr("calliopy.dataviewer._dialogs.VideoDialog.exec", lambda dialog: dialog.traces.setChecked(True) or 1)
-    area = window.add_area(window.images[0])
+    area = window.add_area(window.images[0], _place(1, 1, 2, 2))
     wait(lambda: area.future.done())
     export = window.menuBar().actions()[1].menu()
     for action in export.actions():
@@ -369,11 +396,92 @@ def test_window_averages_and_exports(recording, tmp_path, show, monkeypatch):
     assert "not into this folder" in window.problems._label.text()
 
 
+def _on_screen(panel):
+    """Width and height of the image in pixels of the screen."""
+    panel._area.grab()  # lays it out
+    box = panel.image.sceneBoundingRect()
+    return box.width(), box.height()
+
+
+def test_layers_have_one_contrast_that_stays(tmp_path, show):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    _bin(tmp_path / "S1-T7_ch525.bin", 80)
+    (tmp_path / "S1-T7_ch525.ini").write_text('[main]\npiezo.nbrlayers = "4"\n')
+    window, wait = show([path, tmp_path / "S1-T7_ch525.bin"])
+    wait(lambda: len(window.images) == 4 and all(p.values is not None for p in window.images))
+    levels = window.images[0].levels
+    ranges = [p.histogram.getHistogramRange() for p in window.images]
+    for at in (4.0, 5.0, 6.0):
+        window.go_to_time(at)
+        wait(lambda at=at: all(p.shown and p.shown[0] == p.series.frame_at(at) for p in window.images))
+        assert [p.levels for p in window.images] == [levels] * 4
+        assert [p.histogram.getHistogramRange() for p in window.images] == ranges
+    assert all(p.histogram.scene() is None for p in window.images) and window.adjust.isHidden()
+    window.contrast.setChecked(True)
+    assert all(p.histogram.scene() is not None for p in window.images) and not window.adjust.isHidden()
+    window.images[2].histogram.setLevels(100, 5000)
+    assert [p.levels for p in window.images] == [(100, 5000)] * 4
+    window.adjust.click()
+    assert len({p.levels for p in window.images}) == 1 and window.images[0].levels != (100, 5000)
+    window.contrast.setChecked(False)
+    assert all(p.histogram.scene() is None for p in window.images)
+
+
+def test_two_photon_images_are_squares(recording, show):
+    window, wait = show(sorted(recording.parent.iterdir()))
+    window.show()
+    wait(lambda: len(window.images) == 2 and all(p.values is not None for p in window.images))
+    scan, eye = window.images
+    height, width = eye.values.shape
+    wide, high = _on_screen(scan)
+    assert scan.values.shape == (4, 6) and wide == pytest.approx(high, rel=0.01)
+    wide, high = _on_screen(eye)
+    assert wide / high == pytest.approx(width / height, rel=0.01)
+    window.square.setChecked(False)
+    wide, high = _on_screen(scan)
+    assert wide / high == pytest.approx(6 / 4, rel=0.01)
+
+
+def test_an_area_is_drawn_with_the_mouse(recording, show, monkeypatch):
+    import pyqtgraph
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setitem(pyqtgraph.CONFIG_OPTIONS, "mouseRateLimit", 0)  # it leaves out moves that come fast
+    window, wait = show([recording, recording.parent / "S1-T7_ch525.bin"])
+    window.show()
+    wait(lambda: window.images and window.images[0].values is not None)
+    panel = window.images[0]
+
+    def drag(x0, y0, x1, y1):
+        viewport = panel._area.viewport()
+        a, b = (panel._area.mapFromScene(panel.view.mapViewToScene(QPointF(x, y))) for x, y in ((x0, y0), (x1, y1)))
+        for near in (QPoint(a.x() + 1, a.y()), a):
+            QTest.mouseMove(viewport, near, 20)
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+        for k in range(1, 6):
+            QTest.mouseMove(viewport, QPoint(a.x() + (b.x() - a.x()) * k // 5, a.y() + (b.y() - a.y()) * k // 5), 20)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+
+    panel.area_button.click()
+    assert window.traces.areas == [] and panel.view.drawing
+    drag(1, 1, 4, 3)
+    area, = window.traces.areas
+    assert area.pixels() == ((1, 3), (1, 4)) and not panel.view.drawing and panel.area_button.text() == "Add area"
+    panel.area_button.click()
+    drag(4.9, 3.8, 2.1, 2.1)  # over the first one, from the lower right corner
+    assert [a.pixels() for a in window.traces.areas] == [((1, 3), (1, 4)), ((2, 4), (2, 5))]
+    panel.area_button.click()
+    window._stop_drawing()
+    assert not panel.view.drawing
+    assert window.add_area(panel, _place(-5, -5, 2, 2)) is None
+
+
 def test_areas_without_times(tmp_path, show):
     _bin(tmp_path / "S1-T9_ch525.bin", 5)
     window, wait = show([tmp_path / "S1-T9_ch525.bin"])
     wait(lambda: window.images and window.images[0].values is not None)
-    area = window.add_area(window.images[0])
+    area = window.add_area(window.images[0], _place(1, 1, 2, 2))
     wait(lambda: area.future.done())
     assert not window.traces.isHidden() and area.x.tolist() == [1, 2, 3, 4, 5]
     window.traces.moved.emit(3.2)
