@@ -37,7 +37,6 @@ from ..io import Adata, MatStruct, load_bin, load_lvd
 from ..preprocessing import get_frame_times
 from ..twophoton import (
     calc_act,
-    correct_dxdy,
     fix_shift_outliers,
     plot_check_registration,
     register_bin,
@@ -55,8 +54,8 @@ from ..twophoton import (
     tpi_adata_check,
     tpi_adata_incomplete,
 )
-from ..twophoton._registration import _ini_layer_settings, register_bin_frames
-from ..twophoton._streaming import BinFrames, open_bin_frames
+from ..twophoton._registration import _file_frames, _ini_layer_settings, register_bin_frames
+from ..twophoton._streaming import BinFrames, open_bin_frames, register_layers
 from ..widefield._frames import shift_data
 from ._site import Site, check_unchanged, file_state
 
@@ -66,10 +65,12 @@ __all__ = [
     "correct_dxdy_exp",
     "find_shift_outliers_exp",
     "has_roi_activity",
+    "open_raw",
     "register_avgplanes_exp",
     "register_bin_exp",
     "register_downsample_exp",
     "register_fixoutliers_exp",
+    "replace_jumps_exp",
     "tpi_adata_check_exp",
 ]
 
@@ -536,6 +537,71 @@ def register_fixoutliers_exp(site: Site, exp_id: int, *, layers: Sequence[int] |
     return path
 
 
+def _with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[int]) -> MatStruct:
+    """What :func:`calliopy.twophoton.correct_dxdy` returns for new shifts of ``layers`` (0-based), from the raw files,
+    which are read a few frames at a time. The other layers are None in the images."""
+    source, sec, nbr = open_raw(site, exp_id, dx)
+    reg = register_layers(source, sec=sec, shifts=[np.column_stack([x, y]) for x, y in zip(dx, dy, strict=True)],
+                          segments=_file_frames(nbr, source.n_layers) if sec is not None else ())
+
+    def of_layers(values):
+        return [v if k in layers else None for k, v in enumerate(values)]
+
+    out = MatStruct(dx=dx, dy=dy, act_map=of_layers(i.act_map for i in reg.images),
+                    template=of_layers(i.template for i in reg.images))
+    if sec is not None:
+        out["act_map_sec"] = of_layers(i.act_map for i in reg.sec_images)
+        out["template_sec"] = of_layers(np.stack(i.segments, axis=2) for i in reg.sec_images)
+    return out
+
+
+def open_raw(site: Site, exp_id: int, dx: list) -> tuple[BinFrames, BinFrames | None, np.ndarray]:
+    """The raw files that the shifts ``dx`` (one array per layer) belong to: both channels, and the frames of each file.
+
+    Raises :class:`FileNotFoundError` if a file is not there, :class:`ValueError` if they do not fit the shifts.
+    """
+    info = site.exp_info(exp_id)
+    fnames, sec_fnames = _paths(info, "fnames"), _paths(info, "sec_fnames")
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id} has no two-photon (.bin) files")
+    everything = _present(fnames, "error", ".bin file")
+    n_layers = _ini_layer_settings(fnames[0][:-3] + "ini")[0]
+    source, nbr = _open_channel(fnames, everything, n_layers)
+    if source.n_layers != len(dx) or source.n_frames != dx[0].size:
+        raise ValueError(f"the raw data have {source.n_layers} layer(s) of {source.n_frames} frames, the adata "
+                         f"file has shifts for {len(dx)} layer(s) of {dx[0].size} frames: register the data again")
+    sec = None
+    if sec_fnames:
+        if len(sec_fnames) != len(fnames):
+            raise ValueError("main and second channel list different numbers of files")
+        sec = _open_channel(sec_fnames, _present(sec_fnames, "error", "second-channel .bin file"), n_layers)[0]
+    return source, sec, nbr
+
+
+def replace_jumps_exp(site: Site, exp_id: int, *, limit: float | None = None, source: int | None = None,
+                      layers: Sequence[int] | None = None) -> Path:
+    """Give the frames in which the registration jumped other shifts, and save (Check registration, "Replace jumps").
+
+    ``limit`` (pixels, default :func:`calliopy.app._regcheck.jump_limit`), ``source`` and ``layers`` as in
+    :func:`calliopy.app._regcheck.replace_jumps`. New in Python; it takes the place of MATLAB's
+    ``register_exp_fixoutliers.m``, whose limit of 5 SD does not find jumps in many frames, because they make
+    the SD large. Nothing is written when there is nothing to replace.
+    """
+    from ._regcheck import find_jumps, jump_limit, replace_jumps
+
+    path = site.adata_path(exp_id)
+    dx, dy = _stored_shifts(path)
+    limit = jump_limit(dx, dy) if limit is None else float(limit)
+    new_dx, new_dy, changed = replace_jumps(dx, dy, find_jumps(dx, dy, limit), source=source, layers=layers)
+    if not changed:
+        log.info("exp %d: no jumps to replace", exp_id)
+        return path
+    log.info("Now replacing jumps in exp %d, layer(s) %s", exp_id, ", ".join(str(k + 1) for k in changed))
+    how = "neighbours" if source is None else f"layer {source + 1}"
+    note = f"replace_jumps - limit: {limit:g}, from: {how}, layers: {' '.join(str(k + 1) for k in changed)}"
+    return save_correct_dxdy_results(path, _with_shifts(site, exp_id, new_dx, new_dy, changed), note=note)
+
+
 def correct_dxdy_exp(site: Site, exp_id: int, *, z_plane: int, z_to_correct: Sequence[int]) -> Path:
     """Give layers the shifts of another layer and save (calliopy's "2p - Replace layers").
 
@@ -553,11 +619,11 @@ def correct_dxdy_exp(site: Site, exp_id: int, *, z_plane: int, z_to_correct: Seq
         raise ValueError(f"experiment {exp_id} has one layer: there is no other to take the shifts from")
     if not targets or z_plane in targets or not all(0 <= k < len(dx) for k in (z_plane, *targets)):
         raise ValueError(f"choose one layer to take the shifts from and others to replace, from 1 to {len(dx)}")
-    raw = _matching(_raw_of(site, exp_id), dx)
     log.info("Now registering exp %d, layer(s) %s with the shifts of layer %d", exp_id,
              ", ".join(str(k + 1) for k in targets), z_plane + 1)
-    result = correct_dxdy(dx, dy, z_plane=int(z_plane), z_to_correct=targets, data=raw.data, sec_data=raw.sec_data,
-                          nbr_frames=raw.nbr_frames)
+    for k in targets:
+        dx[k], dy[k] = dx[z_plane], dy[z_plane]
+    result = _with_shifts(site, exp_id, dx, dy, targets)
     return save_correct_dxdy_results(path, result, z_plane=int(z_plane), z_to_correct=targets)
 
 

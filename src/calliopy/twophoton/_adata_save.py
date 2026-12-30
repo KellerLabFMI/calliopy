@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from ..io import MatStruct, WritableAdata, save_mat, update_mat
+from ..io import MatStruct, WritableAdata, delete_mat_variables, save_mat, update_mat
 from ..io._adata_write import (
     _calliopy_version,
     _cell_row,
@@ -50,6 +50,8 @@ from ..io._adata_write import (
 )
 
 __all__ = [
+    "read_registration",
+    "restore_registration",
     "save_calc_act_results",
     "save_check_raw_passed",
     "save_correct_dxdy_results",
@@ -523,12 +525,32 @@ def _merge_layers(file_value: Any, new: Any) -> Any:
     return _cell_row([np.zeros((0, 0)) if v is None else v for v in out])
 
 
+REGISTRATION_VARIABLES = ("nbr_frames", "dx", "dy", "act_map", "template", "act_map_sec", "template_sec")
+"""What a fix of a two-photon registration can change, besides ``registration_log``."""
+
+
+def read_registration(adata_path: str | PathLike) -> dict[str, Any]:
+    """The two-photon registration in an adata file as it is stored, for :func:`restore_registration`. New in Python."""
+    return _read_variables(_existing_v73(adata_path), list(REGISTRATION_VARIABLES))
+
+
+def restore_registration(adata_path: str | PathLike, before: Mapping[str, Any]) -> Path:
+    """Put back what :func:`read_registration` read before a fix; ``registration_log`` gets an entry. New in Python."""
+    path = _existing_v73(adata_path)
+    added = [n for n in _read_variables(path, list(REGISTRATION_VARIABLES)) if n not in before]
+    _save_registration_fix(path, dict(before), "undo of the last fix EOL")
+    if added:
+        delete_mat_variables(path, added)
+    return path
+
+
 def save_correct_dxdy_results(
     adata_path: str | PathLike,
     result: Mapping[str, Any],
     *,
     z_plane: int | None = None,
     z_to_correct: Sequence[int] = (),
+    note: str | None = None,
 ) -> Path:
     """Save corrected registration shifts (``21_Analysis/correct_dxdy.m``).
 
@@ -548,6 +570,8 @@ def save_correct_dxdy_results(
     z_plane, z_to_correct
         The **0-based** arguments given to ``correct_dxdy`` in ``z_plane`` mode; ``None``
         for ``man_corr`` mode.
+    note
+        Text for ``registration_log`` instead of MATLAB's, for corrections that MATLAB does not have.
 
     Notes
     -----
@@ -556,7 +580,9 @@ def save_correct_dxdy_results(
     comes out as a column-major character dump; the log holds ``'man_corr, '`` only.
     """
     path = _existing_v73(adata_path)
-    if z_plane is None:
+    if note is not None:
+        tail = f"{note} EOL"
+    elif z_plane is None:
         tail = "correct_dxdy - man_corr, : EOL"
     else:
         layers = [int(z) + 1 for z in z_to_correct]

@@ -28,6 +28,8 @@ from ._activity import (
     tile_piezo_layers,
 )
 from ._adata_save import (
+    read_registration,
+    restore_registration,
     save_calc_act_results,
     save_check_raw_passed,
     save_correct_dxdy_results,
@@ -191,6 +193,7 @@ __all__ = [
     "plot_tpi_activity_similarity",
     "preceding_expid_in_site",
     "propagate_spiny_regions",
+    "read_registration",
     "read_score_sheet",
     "register_bin",
     "register_bin_files",
@@ -199,6 +202,7 @@ __all__ = [
     "register_exp_fixoutliers",
     "register_multilayer",
     "registration_failed",
+    "restore_registration",
     "roi_activity",
     "roi_perimeter_image",
     "roi_positions",

@@ -247,7 +247,12 @@ def _line_shift(series: FrameSeries, template: np.ndarray, registered: int, n: i
     the correction. Found by comparing it with the mean of ``n`` of the ``registered`` images
     without it."""
     frames = np.unique(np.linspace(0, registered - 1, n).astype(int))
-    mean = np.mean([series.image(int(k), registered=True) for k in frames], axis=0, dtype=np.float64)[0::2]
+    return line_shift_between(np.mean([series.image(int(k), registered=True) for k in frames], axis=0, dtype=np.float64), template)
+
+
+def line_shift_between(mean: np.ndarray, template: np.ndarray) -> int:
+    """By how many columns the rows 0, 2, 4, ... of ``mean`` have to be moved to fit those of ``template``."""
+    mean = np.asarray(mean, dtype=np.float64)[0::2]
     lines = np.asarray(template, dtype=np.float64)[0::2]
     both = np.fft.rfft(lines - lines.mean()) * np.conj(np.fft.rfft(mean - mean.mean()))
     columns = mean.shape[1]

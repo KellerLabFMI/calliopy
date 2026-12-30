@@ -18,6 +18,7 @@ import numpy as np
 from .. import __version__
 from ..projmeta._struct import as_cell_list
 from ..protect import check_write, save_records
+from ..twophoton import restore_registration
 from ._site import Site
 from ._usage import Usage
 
@@ -133,6 +134,10 @@ def fix_registration(site: Site, exp_ids, method: str, *, stop_on_error: bool = 
         ``'2p - Fix outliers'``: ``layers``, per ExpID the **0-based** layers to correct (default: all).
         ``'2p - Replace layers'``: ``z_plane`` and ``z_to_correct``, **0-based** layers.
 
+        Not in MATLAB: ``'2p - Replace jumps'`` with ``limit`` (pixels), ``source`` (**0-based** layer) and ``layers``
+        as above, all optional, and ``'2p - Undo'`` with ``before``, what
+        :func:`calliopy.twophoton.read_registration` returned before the fix.
+
     Notes
     -----
     ``'Wid - Boundary20'`` registers only experiments whose registration status is ``'FAILED'``, with a boundary of
@@ -149,6 +154,8 @@ def fix_registration(site: Site, exp_ids, method: str, *, stop_on_error: bool = 
         "2p - Downsample in time": lambda e: tp.register_downsample_exp(site, e, **options),
         "2p - Fix outliers": lambda e: tp.register_fixoutliers_exp(site, e, layers=layers.get(e), **options),
         "2p - Replace layers": lambda e: tp.correct_dxdy_exp(site, e, **options),
+        "2p - Replace jumps": lambda e: tp.replace_jumps_exp(site, e, layers=layers.get(e), **options),
+        "2p - Undo": lambda e: restore_registration(site.adata_path(e), **options),
         "Wid - Boundary20": lambda e: register_wid_exp(site, e, frac_boundary=0.2, overwrite_flag=2, **options),
     }
     if method not in todo:
