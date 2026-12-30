@@ -122,6 +122,24 @@ def test_estimated_time(tmp_path, monkeypatch):
     assert jobs.time_left(waiting) == 0  # takes longer than expected
 
 
+def test_time_of_a_job_that_saves_nothing(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("calliopy.app._jobs.time.monotonic", lambda: now[0])
+
+    def run(exp_id):
+        now[0] += 100
+        return [ExpResult(exp_id, (), None, None)] if exp_id == 1 else []  # 2 needs none
+
+    jobs = JobList(lambda job: None, threaded=False)
+    kind = "new registration"
+    waiting = Job("A", kind, [1], run, size_of={1: 24_000_000_000})
+    jobs.jobs.append(waiting)
+    assert jobs.time_left(waiting) == pytest.approx(312)  # a first guess
+    jobs.jobs.clear()
+    jobs.add(Job("A", kind, [1, 2], run, sizes=lambda ids: {1: 1000, 2: 1000}))
+    assert jobs.speeds == {kind: pytest.approx(0.1)}
+
+
 def test_much_faster_than_before():
     jobs = JobList(lambda job: None, {"a": 0.6})
     job = Job("A", "a", [1, 2, 3], lambda e: [], size_of={1: 1000, 2: 1000, 3: 1000})

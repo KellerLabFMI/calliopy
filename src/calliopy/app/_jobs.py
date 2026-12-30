@@ -25,8 +25,11 @@ log = logging.getLogger(__name__)
 
 WAITING, RUNNING, DONE, STOPPED, FAILED = "waiting", "running", "done", "stopped", "failed"
 
-FIRST_SPEED = {"register": 5e-9}
-"""Seconds per byte before anything was measured on this computer: a two-photon recording of 24 GB on a file server took 111 s."""
+FIRST_SPEED = {"register": 5e-9, "new registration": 1.3e-8}
+"""Seconds per byte before anything was measured on this computer: a two-photon recording of 24 GB on a file server took 111 s.
+A new registration of as much was estimated from made-up data."""
+SAVES_NOTHING = {"new registration"}
+"""Kinds of jobs that change no file: they count for the speed if they have a result."""
 OTHER_SPEED = 2.0
 """Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""
 
@@ -47,7 +50,7 @@ class Job:
     ``run(exp_id)`` does the work and returns the results of that experiment, or raises. ``kind``: jobs of
     the same kind have the same speed. ``whose``: animal or project, for the list. ``sizes(exp_ids)`` gives
     the bytes to read per experiment, 0 where nothing is left to do. ``path_of(exp_id)`` is the file that
-    the step changes: only an experiment that changed it counts for the speed. ``done(results)`` is for the window.
+    the step changes: only an experiment that changed it counts for the speed, see also ``SAVES_NOTHING``. ``done(results)`` is for the window.
     """
 
     title: str
@@ -187,7 +190,7 @@ class JobList:
                 except Exception as err:  # noqa: BLE001 - shown in the window
                     results = [ExpResult(exp_id, (), None, err)]
                 error = next((r.error for r in results if r.error is not None), None)
-                if error is None and self._stamp(job, exp_id) != before:
+                if error is None and (bool(results) if job.kind in SAVES_NOTHING else self._stamp(job, exp_id) != before):
                     self._learn(job, exp_id, time.monotonic() - job.began)
                 job.results += results
                 job.n_done += 1

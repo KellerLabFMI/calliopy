@@ -361,6 +361,7 @@ def load_bin(
     *,
     layer_shift: int = 0,
     copy: bool = False,
+    purpose: str | None = None,
 ) -> BinData:
     """Load two-photon ``.bin`` stacks, split by piezo layer.
 
@@ -388,6 +389,8 @@ def load_bin(
         keeps the file order; see *Differences from MATLAB*.
     copy
         Return in-memory arrays instead of memory maps.
+    purpose
+        What the files are read for, for the log; None: they are loaded.
 
     Returns
     -------
@@ -462,7 +465,7 @@ def load_bin(
 
     layers: list[list[np.ndarray]] = [[] for _ in range(n_lay)]
     for p, _, _, n in infos:
-        logger.info("loading file %s", p)
+        logger.info("loading file %s", p) if purpose is None else logger.info("reading %s %s", p, purpose)
         raw = _memmap(p, "<i2", 4, (n, x_res, y_res))  # frame-major, y_res fastest
         view = raw.transpose(1, 2, 0)  # (x_res, y_res, n) as in MATLAB
         for lay in range(n_lay):
