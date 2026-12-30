@@ -292,15 +292,28 @@ class Site:
         """
         if not self.reads_parts:
             return self.exp_log()
-        key = ("project", project, contains)
-        if key not in self._parts:
-            names = [project] if project else []
-            if contains and project:
-                ids = get_exp_log_projects(self.connection).exp_log_projects["projectid"]
-                names = [p for p in ids if project.lower() in p.lower()]
-            parts = [get_exp_log_part(self.connection, project=p) for p in names]
-            self._parts[key] = _stack_tables(parts)
-        return self._parts[key]
+        if (table := self.kept_project(project, contains)) is None:
+            table = self.fetch_project(project, contains)
+            self.keep_project(project, contains, table)
+        return table
+
+    def fetch_project(self, project: str, contains: bool) -> MatStruct:
+        """The rows of :meth:`exp_log_of_project` from the ExpLogClient, without keeping them. Can run in any thread."""
+        names = [project] if project else []
+        if contains and project:
+            ids = get_exp_log_projects(self.connection).exp_log_projects["projectid"]
+            names = [p for p in ids if project.lower() in p.lower()]
+        return _stack_tables([get_exp_log_part(self.connection, project=p) for p in names])
+
+    def kept_project(self, project: str, contains: bool) -> MatStruct | None:
+        """What :meth:`exp_log_of_project` has fetched and kept, None before that."""
+        return self._parts.get(("project", project, contains))
+
+    def keep_project(self, project: str, contains: bool, table: MatStruct) -> None:
+        """Use ``table`` (:meth:`fetch_project`) for this project from now on, in place of what was kept."""
+        self._exp_log = None
+        self._parts = {k: t for k, t in self._parts.items() if k[0] == "project"}  # sites may have the old rows
+        self._parts["project", project, contains] = table
 
     def _rows(self, exp_id: int) -> np.ndarray:
         rows = exp_log_rows(self.exp_log_of(exp_id), exp_id)

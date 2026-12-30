@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 import shiboken6
-from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, Signal
+from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, Signal, qInstallMessageHandler
 from PySide6.QtGui import QColor, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -42,6 +42,13 @@ from .labstyle import COLOR, SIZE, Panel, apply_style, icon, set_kind
 __all__: list[str] = []
 
 
+def _qt_message(_kind, _context, text: str) -> None:
+    """What Qt writes to the console, without one message that means nothing: every drop-down list starts one short
+    timer in Qt, and Windows before version 1803 does not have the precise timer that Qt tries first."""
+    if "Failed to create a precise timer" not in text and sys.stderr is not None:
+        print(text, file=sys.stderr, flush=True)
+
+
 def application() -> QApplication:
     """The application of this process with the lab style; it is made when there is none."""
     app = QApplication.instance()
@@ -50,6 +57,7 @@ def application() -> QApplication:
     if not app.property("calliopy_style"):
         apply_style(app)
         app.setProperty("calliopy_style", True)
+        qInstallMessageHandler(_qt_message)
     return app
 
 

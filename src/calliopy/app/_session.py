@@ -95,6 +95,16 @@ WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610"
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
 
 
+class Fetched(NamedTuple):
+    """What :meth:`CalliopySession.fetch` read; ``projects`` and ``users`` only when it read the lists."""
+
+    project: str
+    contains: bool
+    table: Any
+    projects: list[str] | None
+    users: list[str] | None
+
+
 class WidCheckFrames(NamedTuple):
     """Frames of MATLAB ``check_registration_widefield``.
 
@@ -404,7 +414,33 @@ class CalliopySession:
         rows = [p for p, u in zip(self._text_col("project"), self._text_col("pi")) if uname in u]
         return sorted(set(rows))
 
-    def user_changed(self, uname: str) -> None:
+    # Reading an ExpLogClient takes a moment. The window calls fetch in a worker thread and then one of the methods
+    # that show it; without ``fetched`` these read by themselves.
+    def fetch(self, project: str, uname: str = "") -> Fetched:
+        """Read a project from the ExpLogClient, with ``uname`` also the lists of projects and users. Changes nothing.
+
+        Of a user who does not have ``project``, the first project is read.
+        """
+        users = projects = None
+        if uname:
+            users, projects = [SELECT_USER, *self.pis()], self.user_projects(uname) or ["none"]
+            project = project if project in projects else projects[0]
+        contains = self.match == "contains"
+        return Fetched(project, contains, self.site.fetch_project(project, contains), projects, users)
+
+    def show_again(self, fetched: Fetched, *, tell: bool = True) -> None:
+        """Show what was read again of the selected project; what is selected stays. New mice are named in the info
+        area; with ``tell`` it also says when there are none."""
+        before = set(self.mice)
+        self.site.keep_project(fetched.project, fetched.contains, fetched.table)
+        same = fetched.project == self.project
+        self.project, self.projects, self.users = fetched.project, fetched.projects or self.projects, fetched.users or self.users
+        self.update_mice(keep=True)
+        new = [m for m in self.mice if m not in before] if same else []
+        if new or tell:
+            self.update_info(f"ExpLog read again, {self.project}: " + (f"new: {', '.join(new)}" if new else "no new mice"))
+
+    def user_changed(self, uname: str, fetched: Fetched | None = None) -> None:
         """MATLAB ``UserDropDownValueChanged`` (Data-tab part).
 
         Clears the info area, fills the project list (``updateProjectList``) and the mice
@@ -414,6 +450,11 @@ class CalliopySession:
         self.user_was_selected = True
         self.user = uname
         self.info_lines = []
+        if fetched is not None:
+            self.site.keep_project(fetched.project, fetched.contains, fetched.table)
+            self.project, self.projects, self.users = fetched.project, fetched.projects, fetched.users
+            self.update_mice()
+            return
         self.update_project_list(uname)
         self.update_mice()
         self.users = [SELECT_USER, *self.pis()]
@@ -430,13 +471,15 @@ class CalliopySession:
             self.project = self.projects[0]
 
     # ------------------------------------------------------------------ selection chain
-    def project_changed(self, project: str) -> None:
+    def project_changed(self, project: str, fetched: Fetched | None = None) -> None:
         """MATLAB ``DataProjectDropDownValueChanged``."""
+        if fetched is not None:
+            self.site.keep_project(fetched.project, fetched.contains, fetched.table)
         self.project = project
         self.update_mice()
 
-    def update_mice(self) -> None:
-        """MATLAB ``updateMice``: mice of the project, last one selected.
+    def update_mice(self, *, keep: bool = False) -> None:
+        """MATLAB ``updateMice``: mice of the project, last one selected (with ``keep``, the present one if it is there).
 
         Mice are ``unique(ExpLog.animalid(strcmp(ExpLog.project, project)))`` (sorted, exact
         project name); the last is selected and the ExpIDs list is refilled.
@@ -450,7 +493,8 @@ class CalliopySession:
         animals = np.asarray(self._text_col("animalid"), dtype=object)[proj]
         self.mice = sorted(set(animals.tolist()))
         if self.mice:
-            self.mouse = self.mice[-1]
+            if not keep or self.mouse not in self.mice:
+                self.mouse = self.mice[-1]
             self.update_exp_ids()
         else:
             self.mouse = ""
