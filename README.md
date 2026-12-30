@@ -39,7 +39,7 @@ first start. `CALLIOPY_RAW_DATA_DIR`, `CALLIOPY_ADATA_DIR` and `CALLIOPY_EXPLOG`
 
 Windows shows no icon of its own for a `.bat` file. The first start therefore makes a shortcut `calliopy` in the same folder,
 which has the symbol of calliopy and starts the same file. The symbol is the wings of a hummingbird (`src/calliopy/symbol.py`):
-they open and beat once while the program is loaded, and fold at the end. A click ends the animation.
+they open and beat once while the program is loaded, and beat once more and fold at the end. A click ends the animation.
 
 A lab can keep the settings and a log of each person in one folder for all its computers: `Site(user_dir=...)` in `calliopy.app`. The
 Log panel then shows what the same person did before.
