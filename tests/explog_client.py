@@ -53,3 +53,6 @@ class FakeClient:
         first = {r["animalid"]: r for r in self.rows if pi is None or r["pi"] == pi}
         return [{"animalid": a, "pi": r["pi"], "gender": None, "strain": r["strain"], "dob": "2020-01-01T00:00:00",
                  "dod": None, "vivariumid": None, "pyratid": None, "registrationid": None} for a, r in first.items()]
+
+    def metadata_files(self):
+        return []

@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -43,6 +44,7 @@ __all__ = [
     "list_projects_exp_log",
     "qexp",
     "remove_html",
+    "undocumented_metafiles",
 ]
 
 log = logging.getLogger(__name__)
@@ -859,15 +861,51 @@ def get_exp_log_metadata_files(connection, *, uname: str = "") -> MatStruct:
 
     Columns ``metadataname``, ``projectid``, ``description``, ``recordinglocation``,
     ``stimulationlocation``, ``paradigm``, ``marker``. With ``uname``, only the rows of
-    that user's projects (:func:`get_exp_log_projects`). Needs a DB-API connection.
+    that user's projects (:func:`get_exp_log_projects`). ``connection`` is a DB-API
+    connection or an ExpLogClient.
     """
-    table = _query(connection, SQL_METADATA_FILES)
+    if is_client(connection):
+        table = client_table(connection.metadata_files(),
+                             ("metadataname", "projectid", "description", "recordinglocation", "stimulationlocation",
+                              "paradigm", "marker"))
+    else:
+        table = _query(connection, SQL_METADATA_FILES)
     if uname:
         projects = get_exp_log_projects(connection, uname=uname).exp_log_projects
         rows = np.flatnonzero(np.isin(np.asarray(table["projectid"], dtype=object).astype(str),
                                       np.asarray(projects, dtype=object).astype(str)))
         table = _select_rows(table, rows)
     return table
+
+
+def undocumented_metafiles(stored: Iterable[str], documented: Iterable[str], projects: Iterable[str]) -> dict[str, str]:
+    """Metafiles that are not described in the ExpLog (part of calliope ``04_Calliope/checkMetaFileLog.m``).
+
+    Parameters
+    ----------
+    stored : iterable of str
+        Names in the folder of the metafiles.
+    documented : iterable of str
+        ``metadataname`` of :func:`get_exp_log_metadata_files`.
+    projects : iterable of str
+        IDs of all projects.
+
+    Returns
+    -------
+    dict
+        ``{name: project}``, sorted by name. Names that begin with no project ID are left out.
+
+    Differences from MATLAB
+    -----------------------
+    A name belongs to the longest project ID it begins with: ``A1V1_x.mat`` to ``A1V1``, not also
+    to ``A1``.
+    """
+    projects = [p for p in projects if p]
+    out = {}
+    for name in sorted(set(stored) - set(documented)):
+        if project := max((p for p in projects if name.startswith(p)), key=len, default=""):
+            out[name] = project
+    return out
 
 
 def get_exp_log_pis(connection, select: str | None = None) -> np.ndarray:

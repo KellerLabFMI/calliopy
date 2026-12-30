@@ -20,6 +20,7 @@ from calliopy.explog import (
     get_mice_exp_log,
     qexp,
     read_info_from_exp_log,
+    undocumented_metafiles,
 )
 from calliopy.explog._client import client_table
 from calliopy.roiquest import RoiQuestSession
@@ -118,8 +119,17 @@ def test_other_tables(client):
     assert get_exp_log_projects(client, uname="usera").exp_log_projects.tolist() == ["PRA", "PRB"]
     assert get_exp_log_projects(client).exp_log_projects.startdate[0] == "01.01.2020"
     assert get_mice_exp_log(client, uname="usera").animalid.tolist() == ["AA_1", "AA_10"]
-    with pytest.raises(NotImplementedError):
-        get_exp_log_metadata_files(client)
+    assert get_exp_log_metadata_files(client).metadataname.size == 0
+    row = {"metadataname": "PRA_1_meta.mat", "projectid": "PRA", "description": "d", "recordinglocation": "V1",
+           "stimulationlocation": None, "paradigm": "", "marker": None}
+    client.metadata_files = lambda: [row, {**row, "metadataname": "PRC_1_meta.mat", "projectid": "PRC"}]
+    assert get_exp_log_metadata_files(client, uname="usera").metadataname.tolist() == ["PRA_1_meta.mat"]
+
+
+def test_undocumented_metafiles():
+    stored = ["A1_1_meta.mat", "A1V1_1_meta.mat", "A1V1_2_meta.mat", "other.mat", "pm_info"]
+    assert undocumented_metafiles(stored, ["A1V1_2_meta.mat", "gone.mat"], ["A1", "A1V1", "", "B"]) == {
+        "A1V1_1_meta.mat": "A1V1", "A1_1_meta.mat": "A1"}
 
 
 def test_a_missing_column_is_an_error():
