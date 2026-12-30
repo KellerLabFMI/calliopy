@@ -391,7 +391,8 @@ class OnlineResponse(NamedTuple):
     """The (registered, tiled) stack the map was computed on."""
 
 
-def online_response(tdata: Any, aux_data: Any, frame_times: Any, *, nbr_piezo_layers: int = 1,
+def online_response(tdata: Any, aux_data: Any, frame_times: Any, *,
+                    nbr_piezo_layers: int = ONLINE_RESPONSE_LAYERS,
                     aux_channel: int = 8, n_frames_avg: int = 20, thr: float = 1,
                     min_intertrig_samples: int = 10, register: bool = False,
                     template_frames: Sequence[int] = range(49, 80),
@@ -409,7 +410,7 @@ def online_response(tdata: Any, aux_data: Any, frame_times: Any, *, nbr_piezo_la
         Frame times from the frame channel (:func:`calliopy.preprocessing.get_frame_times`
         of ``aux_data[1]``), MATLAB 1-based sample numbers.
     nbr_piezo_layers
-        ``piezo.nbrlayers`` of the ``.ini`` file (only used when ``register``).
+        ``piezo.nbrlayers`` of the ``.ini`` file.
     aux_channel
         **0-based** aux channel with the trigger (MATLAB default 9 = 0-based 8).
     n_frames_avg, thr, min_intertrig_samples
@@ -431,19 +432,18 @@ def online_response(tdata: Any, aux_data: Any, frame_times: Any, *, nbr_piezo_la
         No trigger, or no trigger far enough from the start and end (MATLAB plotted the aux
         trace and returned; see :func:`plot_online_response` for the plot).
 
-    Notes
-    -----
-    As in MATLAB, the layer tiling and the subsampling of the frame times use 4 layers
-    whatever ``nbr_piezo_layers`` is (:data:`ONLINE_RESPONSE_LAYERS`), except when
-    registering a single-layer stack, where the stack is not tiled. This looks unintended
-    for stacks without 4 layers but is kept.
-
-    Differences from MATLAB: no file lookup in the temp folder, no viewer
-    (``view_stack``), no printing; the plot is :func:`plot_online_response`.
+    Differences from MATLAB
+    -----------------------
+    - The layers are placed side by side, and the frame times taken, with the number of layers
+      of the stack. MATLAB used 4 whatever the stack had, so other stacks mixed layers and
+      times. An incomplete last volume is left out.
+    - No file lookup in the temp folder, no viewer (``view_stack``), no printing; the plot is
+      :func:`plot_online_response`.
     """
     td = np.asarray(tdata)
+    k = int(nbr_piezo_layers)
+    td = td[:, :, :td.shape[2] // k * k]
     h, w, n = td.shape
-    k = ONLINE_RESPONSE_LAYERS
     tf = np.asarray(list(template_frames), dtype=np.int64)
     if register:
         if nbr_piezo_layers == 1:

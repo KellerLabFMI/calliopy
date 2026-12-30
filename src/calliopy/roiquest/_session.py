@@ -973,13 +973,12 @@ class RoiQuestSession:
     # ---------------------------------------------------------------------------------
     # display settings
     # ---------------------------------------------------------------------------------
-    def _source_image(self, k: int, z: int, original: bool = False, filter_type=None):
+    def _source_image(self, k: int, z: int, original: bool = False):
         tmpl = self.orig_template if original else self.template
         if k == 0:
             return tmpl[z]
         if k == 1:
-            ft = self.filter_type if filter_type is None else filter_type
-            return filter_template(tmpl[z], self.filter_win_size, ft)
+            return filter_template(tmpl[z], self.filter_win_size, self.filter_type)
         return (self.orig_act_map if original else self.act_map)[z]
 
     def set_contrast(self, mode: str) -> Redraw:
@@ -1024,9 +1023,11 @@ class RoiQuestSession:
         Notes
         -----
         The limits are applied to the current image kind of every layer and stored in
-        ``img_lo``/``img_hi``. Kept as in MATLAB (suspected bugs, reported): the filtered
-        template is recomputed with the ``'legacy'`` filter whatever ``filter_type`` is, and
-        the original recording's images are not updated.
+        ``img_lo``/``img_hi``.
+
+        Differences from MATLAB: the filtered template keeps the chosen filter (MATLAB went back
+        to ``'legacy'``), and the original recording's images get the same limits (MATLAB left
+        them unchanged).
         """
         black, white = float(black), float(white)
         if moved == "white":
@@ -1038,14 +1039,9 @@ class RoiQuestSession:
         else:
             raise ValueError("moved must be 'white' or 'black'")
         k = self.img_idx
-        for z in range(self.num_layers):
-            src = self._source_image(k, z, filter_type="legacy")
-            self.imgs[k][z] = adjust_img_contrast(src, "custom", (black, white))
         self.img_lo[k] = black
         self.img_hi[k] = white
-        log.info("Contrast mode for %s set to Custom. Limits:[%0.2f, %0.2f]",
-                 self.img_names[k], black, white)
-        return Redraw.DISPLAY | Redraw.HISTOGRAM
+        return self.set_contrast("custom")
 
     def set_colormap(self, name: str) -> Redraw:
         """Image colormap (``clbk.setImageColormap``); see :func:`calliopy.roiquest.colormap`."""

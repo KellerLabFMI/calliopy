@@ -174,13 +174,10 @@ def tpi_alignment_figures(adata_path: str | PathLike, *, data: Sequence[Any] | N
     AlignmentDecision
         With the figures and the ``check_raw`` lines.
 
-    Notes
-    -----
-    Kept from MATLAB (reported earlier in ``tpi_inspection_flags``): the site ROIs are
-    shown on low *activity* similarity and the activity on low *ROI* similarity.
-
     Differences from MATLAB
     -----------------------
+    The site ROIs are shown on low ROI similarity and the activity on low activity similarity;
+    MATLAB showed them the other way round.
     Finding the adata file, the site's experiments and the raw data by ExpID is left to the
     caller (ExpLog); when the inputs a view needs are not given, it is skipped with a log
     message.
@@ -192,9 +189,9 @@ def tpi_alignment_figures(adata_path: str | PathLike, *, data: Sequence[Any] | N
     text = [SEP, f"Inspecting ExpID: {ad.exp_id if ad.exp_id is not None else ad.path.name}", SEP]
     text += _summary(check_raw)
     show_site, show_act = tpi_inspection_flags(check_raw)
-    if show_site:
-        text.append("This ExpID failed activity similarity")
     if show_act:
+        text.append("This ExpID failed activity similarity")
+    if show_site:
         text.append("This ExpID failed ROI similarity")
     text.append(SEP)
     for line in text:

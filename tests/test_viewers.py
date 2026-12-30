@@ -842,7 +842,7 @@ def test_wid_alignment_figures_two_channels(tmp_path):
     assert len(dec.figures) == 2
 
 
-def _tpi_file(tmp_path, roi_similarity):
+def _tpi_file(tmp_path, roi_similarity, act_similarity=0.5):
     rng = np.random.default_rng(4)
     data = [rng.random((6, 5, 40)).astype(np.float32)]
     idx = [np.array([1, 2, 7]), np.array([10, 11])]
@@ -850,21 +850,22 @@ def _tpi_file(tmp_path, roi_similarity):
     rois = np.empty((1, 1), dtype=object)
     rois[0, 0] = struct_array([{"indices": i.astype(float).reshape(-1, 1), "activity": a.reshape(-1, 1)}
                                for i, a in zip(idx, acts, strict=True)], (1, 2))
-    cr = MatStruct(passed=0.0, act_similarity=np.array([[0.5]]), roi_similarity=roi_similarity)
+    cr = MatStruct(passed=0.0, act_similarity=np.array([[act_similarity]]), roi_similarity=roi_similarity)
     p = tmp_path / "Adata-S1-T42.mat"
     save_mat(p, {"check_raw": cr, "ROIs": rois})
     return p, data
 
 
 def test_tpi_alignment_figures(tmp_path, viewer_log):
-    p, data = _tpi_file(tmp_path, 0.99)
+    p, data = _tpi_file(tmp_path, 0.9, act_similarity=1.0)
     site_fig = Figure()
     dec = tpi_alignment_figures(p, site_figures=[site_fig])
     assert dec.figures == [("site ROIs 1", site_fig)]
-    assert "This ExpID failed activity similarity" in dec.text
-    assert "This ExpID failed activity similarity" in viewer_log.text
-    p, data = _tpi_file(tmp_path, 0.9)
+    assert "This ExpID failed ROI similarity" in dec.text
+    assert "This ExpID failed ROI similarity" in viewer_log.text
+    p, data = _tpi_file(tmp_path, 0.99, act_similarity=0.5)
     dec = tpi_alignment_figures(p, data=data)
+    assert "This ExpID failed activity similarity" in dec.text
     assert [t for t, _ in dec.figures] == ["activity similarity"]
     assert dec.figures[0][1].axes[0].get_title().startswith("Correlation coefficient: 1")
     assert tpi_alignment_figures(p).figures == []

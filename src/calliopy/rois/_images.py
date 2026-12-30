@@ -126,7 +126,7 @@ def adjust_img_contrast(double_img, contrast_mode: str = "bestFit", clims=(0.0, 
     - ``'bestFit'`` (default): limits at the 0.5 % and 99.5 % quantiles (MATLAB
       ``quantile``, NaNs ignored);
     - ``'custom'``: with ``m``/``M`` the image minimum/maximum, limits
-      ``[m + (M - m)*clims[0], M*clims[1]]``.
+      ``[m + (M - m)*clims[0], m + (M - m)*clims[1]]``.
 
     Parameters
     ----------
@@ -144,10 +144,8 @@ def adjust_img_contrast(double_img, contrast_mode: str = "bestFit", clims=(0.0, 
 
     Notes
     -----
-    Kept as in MATLAB (suspected bug, reported): in ``'custom'`` mode the upper limit is
-    ``M*clims[1]``, not ``m + (M - m)*clims[1]``.
-
-    Differences from MATLAB: an unknown ``contrast_mode`` raises (MATLAB failed later with an
+    Differences from MATLAB: in ``'custom'`` mode MATLAB used ``M*clims[1]`` as upper limit,
+    which is right only for an image with a minimum of 0. An unknown ``contrast_mode`` raises (MATLAB failed later with an
     undefined output).
     """
     img = np.asarray(double_img, dtype=np.float64)
@@ -168,7 +166,7 @@ def adjust_img_contrast(double_img, contrast_mode: str = "bestFit", clims=(0.0, 
         m = np.nanmin(img)
         mx = np.nanmax(img)
         rng = mx - m
-        g = mat2gray(img, [m + rng * cl[0], mx * cl[1]])
+        g = mat2gray(img, [m + rng * cl[0], m + rng * cl[1]])
     else:
         raise ValueError("contrast_mode must be 'minMax', 'bestFit' or 'custom'")
     return matlab_cast(g * 255, np.uint8)
@@ -309,9 +307,10 @@ def valid_area(dx, dy, img_hw) -> np.ndarray:
 
     Notes
     -----
-    Kept as in MATLAB (suspected bug, reported): MATLAB indexes with the vectors of all
-    layers' maxima, so the colon operator uses the **first layer's** maxima for every layer.
     A layer with only NaN shifts gives an empty valid area (MATLAB: ``NaN:...`` is empty).
+
+    Differences from MATLAB: each layer has the border of its own shifts. MATLAB used the first
+    layer's largest shifts for every layer.
     """
     dxs = _cell_list(dx)
     dys = _cell_list(dy)
@@ -325,15 +324,12 @@ def valid_area(dx, dy, img_hw) -> np.ndarray:
     h, w = int(img_hw[0]), int(img_hw[1])
     nz = len(dxs)
     out = np.zeros((h, w, nz), dtype=bool)
-    mdx, mdy = max_dx[0], max_dy[0]
-    if np.isnan(mdx) or np.isnan(mdy):
-        return out
-    if mdx != int(mdx) or mdy != int(mdy):
-        raise ValueError("registration shifts must be integers")
-    x0, x1 = int(mdx) + 1, h - int(mdx)
-    y0, y1 = int(mdy) + 1, w - int(mdy)
-    if x1 >= x0 and y1 >= y0:
-        out[x0 - 1 : x1, y0 - 1 : y1, :] = True
+    for z, (mdx, mdy) in enumerate(zip(max_dx, max_dy, strict=True)):
+        if np.isnan(mdx) or np.isnan(mdy):
+            continue
+        if mdx != int(mdx) or mdy != int(mdy):
+            raise ValueError("registration shifts must be integers")
+        out[int(mdx) : max(h - int(mdx), 0), int(mdy) : max(w - int(mdy), 0), z] = True
     return out
 
 
