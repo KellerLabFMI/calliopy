@@ -29,7 +29,7 @@ FAINT = 0.5
 
 
 def page_icon(name: str) -> QIcon:
-    """An icon of the folder ``icons`` (Phosphor, as in ``labstyle``) in the colour of the text."""
+    """An icon of the folder ``icons`` (Phosphor, as in ``labstyle``; ``mouse-animal`` is our own) in the colour of the text."""
     svg = (resources.files(__package__) / "icons" / f"{name}.svg").read_text(encoding="utf-8")
     pixmap = QPixmap()
     pixmap.loadFromData(svg.replace("currentColor", COLOR["text"]).encode(), "SVG")

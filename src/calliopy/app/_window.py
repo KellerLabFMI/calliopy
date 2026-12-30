@@ -86,7 +86,7 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
-TAB_ICONS = {"Data": "stack", "Mice": "paw-print", "Project": "folders", "Metafile": "table"}
+TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table"}
 STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": ("to be deleted", "idle"),
           "blue": ("has adata", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
