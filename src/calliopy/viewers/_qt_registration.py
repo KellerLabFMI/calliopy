@@ -5,13 +5,16 @@ registration (``12_Widefield/register_widefield_exp_manual.m``).
 from __future__ import annotations
 
 import logging
-import tkinter as tk
 from collections.abc import Sequence
 from os import PathLike
 
 import numpy as np
 from matplotlib.figure import Figure
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
 
+from .. import _qt as qt
+from ..labstyle import SIZE
 from ._manual_registration import (
     MANUAL_REGISTRATION_KEYS,
     ManualRegistrationSession,
@@ -19,8 +22,8 @@ from ._manual_registration import (
     manual_registration_inputs,
     overlay_figure,
 )
+from ._qt_common import ViewerWindow, split_key
 from ._stack_aligner import StackAlignerSession, StackAlignerView
-from ._tk_common import ViewerWindow, split_key
 
 __all__ = [
     "ManualRegistrationWindow",
@@ -45,16 +48,17 @@ class StackAlignerWindow(ViewerWindow):
         otherwise (MATLAB returns ``[]``).
     """
 
-    def __init__(self, session: StackAlignerSession, master: tk.Misc | None = None, *, dialogs=None) -> None:
-        super().__init__("Stack Aligner [Enter to Save]", master, dialogs=dialogs, figsize=(10, 5.5))
+    def __init__(self, session: StackAlignerSession, parent=None, *, dialogs=None) -> None:
+        super().__init__("Stack Aligner [Enter to Save]", parent, dialogs=dialogs, figsize=(10, 5.5))
         self.session = session
         self.result: np.ndarray | None = None
-        self.make_canvas(self.top)
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.canvas)
         self.view = StackAlignerView(self.figure, session)
         self.canvas.mpl_connect("key_press_event", self._on_key)
-        self.draw()
-        self.canvas.get_tk_widget().focus_set()
+        self.show()
+        self.canvas.setFocus()
 
     def _on_key(self, event) -> None:
         key, mods = split_key(event.key)
@@ -72,7 +76,7 @@ class StackAlignerWindow(ViewerWindow):
 
 
 def run_stack_aligner(ref_stack, stack, start_xyz: Sequence[float], *, block: bool = True,
-                      master: tk.Misc | None = None, dialogs=None) -> StackAlignerWindow:
+                      parent=None, dialogs=None) -> StackAlignerWindow:
     """Align a reference stack in a larger stack by hand (MATLAB ``StackAligner``).
 
     Parameters
@@ -81,8 +85,8 @@ def run_stack_aligner(ref_stack, stack, start_xyz: Sequence[float], *, block: bo
         See :class:`StackAlignerSession` (``start_xyz`` is **0-based**).
     block : bool, default True
         Wait until Enter or the window is closed.
-    master, dialogs
-        Parent Tk widget and replacement dialogs (tests).
+    parent, dialogs
+        Window that this one stays in front of, and replacement dialogs (tests).
 
     Returns
     -------
@@ -94,7 +98,7 @@ def run_stack_aligner(ref_stack, stack, start_xyz: Sequence[float], *, block: bo
     -----
     Keys: see :data:`calliopy.viewers.STACK_ALIGNER_KEYS`.
     """
-    win = StackAlignerWindow(StackAlignerSession(ref_stack, stack, start_xyz), master, dialogs=dialogs)
+    win = StackAlignerWindow(StackAlignerSession(ref_stack, stack, start_xyz), parent, dialogs=dialogs)
     if block:
         win.wait()
     return win
@@ -122,28 +126,32 @@ class ManualRegistrationWindow(ViewerWindow):
     view in its own window instead of ``view_stack``.
     """
 
-    def __init__(self, session: ManualRegistrationSession, master: tk.Misc | None = None, *,
+    def __init__(self, session: ManualRegistrationSession, parent=None, *,
                  dialogs=None) -> None:
-        super().__init__("register_widefield_exp_manual", master, dialogs=dialogs, figsize=(11, 5.5),
+        super().__init__("register_widefield_exp_manual", parent, dialogs=dialogs, figsize=(11, 5.5),
                          facecolor="w")
         self.session = session
         self.armed: tuple[str, int] | None = None
-        self.status = tk.StringVar(value="")
-        side = tk.Frame(self.top)
-        side.pack(side="right", fill="y")
-        tk.Label(side, text=_HELP, justify="left", font=("TkDefaultFont", 9)).pack(padx=6, pady=6, anchor="n")
-        tk.Label(self.top, textvariable=self.status, anchor="w").pack(side="bottom", fill="x")
-        self.make_canvas(self.top)
-        self.canvas.get_tk_widget().pack(side="left", fill="both", expand=True)
+        self.status = qt.label("", "")
+        layout, line = QVBoxLayout(self), QHBoxLayout()
+        layout.setSpacing(SIZE["gap"])
+        line.setSpacing(SIZE["padding"])
+        line.addWidget(self.canvas, 1)
+        help_text = qt.label(_HELP, wrap=True)
+        help_text.setFixedWidth(260)
+        line.addWidget(help_text, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(line, 1)
+        layout.addWidget(self.status)
+        self.resize(1300, 640)
         self.view = ManualRegistrationView(self.figure, session)
         self.canvas.mpl_connect("key_press_event", self._on_key)
         self.canvas.mpl_connect("button_press_event", self._on_click)
         self.overlay_frame = 0
-        self.overlay_window: tk.Toplevel | None = None
+        self.overlay_window: qt.Window | None = None
         self._overlay_fig: Figure | None = None
         self._overlay_stack: np.ndarray | None = None
-        self.draw()
-        self.canvas.get_tk_widget().focus_set()
+        self.show()
+        self.canvas.setFocus()
 
     def _on_key(self, event) -> None:
         key, _mods = split_key(event.key)
@@ -158,13 +166,13 @@ class ManualRegistrationWindow(ViewerWindow):
         s = self.session
         if key == "escape":
             self.armed = None
-            self.status.set("")
+            self.status.setText("")
             return
         slot = s.point_slot(key)
         if slot is not None:
             self.armed = slot
             side = "left" if slot[0] == "fixed" else "right"
-            self.status.set(f"click point {slot[1] + 1} in the {side} image")
+            self.status.setText(f"click point {slot[1] + 1} in the {side} image")
             return
         if key == "t":
             try:
@@ -172,7 +180,7 @@ class ManualRegistrationWindow(ViewerWindow):
             except ValueError as err:
                 self.dialogs.errordlg("register_widefield_exp_manual", str(err))
                 return
-            self.status.set(f"Similarity={s.similarity:.2f}")
+            self.status.setText(f"Similarity={s.similarity:.2f}")
             self.show_overlay()
         elif key in ("s", "q"):
             self.save(export_refpoints=key == "q")
@@ -191,7 +199,7 @@ class ManualRegistrationWindow(ViewerWindow):
             return
         self.session.set_point(image, k, float(event.xdata), float(event.ydata))
         self.armed = None
-        self.status.set("")
+        self.status.setText("")
         self.redraw()
 
     def show_overlay(self) -> None:
@@ -212,9 +220,8 @@ class ManualRegistrationWindow(ViewerWindow):
             return
         self.overlay_frame = 1 - self.overlay_frame
         overlay_figure(self._overlay_stack, self.overlay_frame, self._overlay_fig)
-        canvas = getattr(self.overlay_window, "_viewer_canvas", None)
-        if canvas is not None:
-            canvas.draw_idle()
+        if self.overlay_window is not None and self.overlay_window.exists():
+            self.overlay_window.canvas.draw_idle()
 
     def save(self, *, export_refpoints: bool = False) -> bool:
         """``s`` / ``q``: confirm, then write the result into the adata file.
@@ -237,14 +244,14 @@ class ManualRegistrationWindow(ViewerWindow):
         if ans != "Save":
             return False
         s.save(export_refpoints=export_refpoints)
-        self.status.set(f"saved to {s.adata_path.name}")
+        self.status.setText(f"saved to {s.adata_path.name}")
         return True
 
 
 def run_register_widefield_exp_manual(adata_path: str | PathLike, origin_adata_path: str | PathLike | None = None,
                                       *, channel: str | None = None, frac_boundary: float = 0.1,
                                       normalize_template: bool = False, refpoints=None, block: bool = True,
-                                      master: tk.Misc | None = None, dialogs=None) -> ManualRegistrationWindow:
+                                      parent=None, dialogs=None) -> ManualRegistrationWindow:
     """Register a widefield experiment to its site by two point pairs (MATLAB
     ``register_widefield_exp_manual``).
 
@@ -261,7 +268,7 @@ def run_register_widefield_exp_manual(adata_path: str | PathLike, origin_adata_p
         As MATLAB's name-value arguments (defaults 0.1 and 0).
     refpoints
         ``[4 x 2]`` points of an earlier call for the ``e`` key (MATLAB ``rp``).
-    block, master, dialogs
+    block, parent, dialogs
         As :func:`run_cell_browser`.
 
     Returns
@@ -275,32 +282,22 @@ def run_register_widefield_exp_manual(adata_path: str | PathLike, origin_adata_p
     Keys: see :data:`calliopy.viewers.MANUAL_REGISTRATION_KEYS`. The ExpID lookup of the
     adata files (ExpLog) is left to the caller.
     """
-    own_root = master is None
-    root = tk.Tk() if own_root else master
-    if own_root:
-        root.withdraw()
     try:
         inputs = manual_registration_inputs(adata_path, origin_adata_path, channel=channel)
     except ValueError as err:
         if channel is not None or "channel" not in str(err):
-            if own_root:
-                root.destroy()
             raise
-        from calliopy.roiquest._tk_dialogs import TkDialogs
-
-        dlg = dialogs if dialogs is not None else TkDialogs(root)
+        qt.application()
+        dlg = dialogs if dialogs is not None else qt.Dialogs(parent)
         pick = dlg.listdlg("Channel", "Found 2 channels. Which channel to fix registration?", ["ch525", "ch610"])
         if pick is None:
-            if own_root:
-                root.destroy()
             raise ValueError("no channel chosen") from None
         inputs = manual_registration_inputs(adata_path, origin_adata_path, channel=("ch525", "ch610")[pick])
     session = ManualRegistrationSession(
         inputs.fixed, inputs.moving, frac_boundary=frac_boundary, normalize_template=normalize_template,
         rp_string=inputs.rp_string, adata_path=adata_path, fixed_exp_id=inputs.fixed_exp_id,
         moving_exp_id=inputs.moving_exp_id, previous_refpoints=refpoints)
-    win = ManualRegistrationWindow(session, root, dialogs=dialogs)
-    win._own_root = own_root
+    win = ManualRegistrationWindow(session, parent, dialogs=dialogs)
     if block:
         win.wait()
     return win

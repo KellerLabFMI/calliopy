@@ -5,7 +5,7 @@ Port of the Data-tab parts of calliope ``kalliope.mlapp`` (r2003): ``startupFcn`
 ``updateStackIDs``, ``updateInfo`` and the callbacks of the Data tab's buttons. A
 :class:`CalliopySession` holds what the MATLAB app holds in its properties and list boxes,
 with one method per MATLAB callback. The questions MATLAB asks (``questdlg``, ``input``)
-are arguments here; :mod:`calliopy.app._window` asks them in tkinter.
+are arguments here; :mod:`calliopy.app._window` asks them.
 
 The Mice tab is in :mod:`calliopy.app._mice`, the Project tab in ``_project_tab.py``; the Metafile
 tab is still empty (:data:`TAB_FUNCTIONS`). These tabs and the buttons of the Data tab that save in
@@ -104,15 +104,6 @@ INSPECT_CHOICES = ("All in this animal", "Just selected")
 
 WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
-
-COLOURS = {
-    "green": "#008000",  # uistyle('FontColor', [0 0.5 0])
-    "magenta": "#ff00ff",
-    "red": "#ff0000",
-    "blue": "#0000ff",
-    "black": "#000000",
-}
-"""Font colours of the ExpIDs list (MATLAB ``updateExpIDs``)."""
 
 
 class WidCheckFrames(NamedTuple):
@@ -222,6 +213,13 @@ def _tform_matrix(value: Any) -> np.ndarray | None:
     raise ValueError("the adata file holds this transform as a MATLAB object that calliopy cannot decode")
 
 
+def text_of(value: Any) -> str:
+    """A cell of an ExpLog table as text: empty for NULL, which is None, NaN or an empty array."""
+    if isinstance(value, np.ndarray):
+        value = value.item() if value.size == 1 else ""
+    return "" if value is None or isinstance(value, float) and np.isnan(value) else str(value).strip()
+
+
 def _load_vars(path: Path, names: Sequence[str]) -> dict[str, Any]:
     """The named variables of an adata file that exist in it (lazy reader)."""
     from ..io import load_adata
@@ -263,7 +261,7 @@ class CalliopySession:
         Mice of the project (sorted, as MATLAB ``unique``) and the selected mouse.
     exp_ids, site_ids_of_mouse, exp_items, exp_colours, exp_selection
         ExpIDs of the mouse (ExpLog order), their site IDs, display texts, font colours
-        (keys of :data:`COLOURS`) and the 0-based selected items.
+        (MATLAB's font colours by name; the window shows a word for each) and the 0-based selected items.
     site_id, exp_group
         Site of the first selected ExpID and the ExpIDs of the mouse at that site.
     stack_items, file_types, file_selection

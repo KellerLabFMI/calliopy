@@ -9,7 +9,7 @@
   ``simtform2d`` object instead (extra helper);
 - :class:`ManualRegistrationView` draws both frames with the points.
 
-The tkinter window is in ``_tk_registration.py``.
+The window is in ``_qt_registration.py``.
 """
 
 from __future__ import annotations

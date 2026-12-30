@@ -55,7 +55,7 @@ __all__ = [
 ]
 
 
-def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="error", block=True, master=None,
+def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="error", block=True,
         dialogs=None, threaded=True):
     """Open the calliopy window (Data tab), MATLAB ``kalliope``.
 
@@ -63,13 +63,13 @@ def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="e
     ``adata_dir`` and ``explog`` or, for those not given, from the environment variables
     ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``. ``missing='skip'``
     starts with "process present stacks only" checked; ``block=False`` returns without
-    running the Tk main loop. Returns the :class:`CalliopyWindow`. tkinter is imported only
-    when this is called.
+    running the event loop (:meth:`CalliopyWindow.mainloop` does it). Returns the
+    :class:`CalliopyWindow`. PySide6 is imported only when this is called.
     """
     from ._window import run as _run
 
     return _run(site, raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog, missing=missing, block=block,
-                master=master, dialogs=dialogs, threaded=threaded)
+                dialogs=dialogs, threaded=threaded)
 
 
 def __getattr__(name):

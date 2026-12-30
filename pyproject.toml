@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]  # imported only by the functions that need them, see README
 xlsx = ["openpyxl>=3.1.5"]       # score sheets
 video = ["pillow"]               # Motion-JPEG videos
-gui = ["PySide6-Essentials>=6.8", "pyqtgraph"]  # the data viewer
+gui = ["PySide6-Essentials>=6.8", "pyqtgraph"]  # the windows
 
 [dependency-groups]              # developer tools; installed by `uv sync`, never by users
 dev = ["pytest", "ruff"]

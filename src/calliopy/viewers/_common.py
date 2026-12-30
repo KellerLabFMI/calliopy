@@ -1,4 +1,4 @@
-"""Private helpers shared by the viewer sessions (no tkinter here).
+"""Private helpers shared by the viewer sessions (no windows here).
 
 - reading a MAT-file of either format (v7.3 through :mod:`calliopy.io`, v5/v7 through
   ``scipy.io.loadmat``; MATLAB's plain ``save`` writes v7 by default);

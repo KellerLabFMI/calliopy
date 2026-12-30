@@ -1,4 +1,4 @@
-"""The Mice tab of the calliopy window in tkinter: observations, new mouse, date of death.
+"""The Mice tab of the calliopy window: observations, new mouse, date of death.
 
 The logic is in :mod:`calliopy.app._mice`. What saves in the ExpLog are the functions of
 ``Site.saves``: each is called as a check first, its answer is shown in a question, and only
@@ -10,13 +10,22 @@ from __future__ import annotations
 import datetime
 import logging
 import math
-import tkinter as tk
 from collections.abc import Callable, Mapping
-from tkinter import ttk
 from typing import TYPE_CHECKING, Any
 
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import _qt as qt
 from ..explog._client import is_client
-from . import _theme as theme
+from ..labstyle import SIZE, Panel
 from ._mice import (
     Mouse,
     RecordResult,
@@ -72,143 +81,143 @@ def parse_weight(text: str, what: str) -> float:
     return value
 
 
-class MiceTab:
-    """List of the user's living mice and the forms beside it, in ``frame`` of ``win``."""
+class MiceTab(QWidget):
+    """List of the user's living mice and the forms beside it, in the window ``win``."""
 
-    def __init__(self, win: CalliopyWindow, frame: ttk.Frame):
-        self.win, self.frame = win, frame
+    def __init__(self, win: CalliopyWindow):
+        super().__init__()
+        self.win = win
         self.site = win.session.site
         self.mice: list[Mouse] = []
         self.user = ""  # user whose mice are in the list
-        self.weight_vars: dict[str, tk.StringVar] = {}
-        self._weight_rows: list[ttk.Widget] = []
-        self._weight_entries: list[ttk.Entry] = []
-        self._score_labels: dict[str, ttk.Label] = {}
-        self._inputs: dict[str, list[ttk.Widget]] = {"mouse": [], "human": []}
-        self._build()
+        self.weights: dict[str, qt.Line] = {}  # field for the new weight of each selected mouse
+        self.scores: dict[str, QLabel] = {}  # and its total score
+        self._inputs: dict[str, list[QWidget]] = {"mouse": [], "human": []}
+        gap = SIZE["gap"]
+        left = Panel("Mice")
+        left.body.addWidget(qt.label("Mouse - days in experiment - days since observation"))
+        self.list = qt.TextList(several=True)
+        self.list.changed.connect(self.on_select)
+        self.list.itemDoubleClicked.connect(lambda *_: self.on_open_sheet())
+        self.about = qt.label(wrap=True)
+        self.open_button = qt.button("Open score sheet", self.on_open_sheet)
+        self.reload_button = qt.button("Check again", self.reload)
+        left.body.addWidget(self.list, 1)
+        left.body.addWidget(self.about)
+        left.body.addLayout(qt.row(self.open_button, self.reload_button))
 
-    # ------------------------------------------------------------------ layout
-    def _build(self) -> None:
-        win = self.win
-        self.frame.columnconfigure(0, weight=2, uniform="mice")
-        self.frame.columnconfigure(1, weight=3, uniform="mice")
-        self.frame.rowconfigure(0, weight=1)
-        left = win._card(self.frame, "Mice  ·  days in exp. - days since obs.",
-                         legend=(("problem", "red"),))
-        left.grid(row=0, column=0, sticky="nsew")
-        self.list = win._list(left, 1, selectmode="extended", height=12, width=34)
-        self.list.bind("<<ListboxSelect>>", lambda e: self.on_select())
-        self.list.bind("<Double-Button-1>", lambda e: self.on_open_sheet())
-        self.about = ttk.Label(left, style="K.Notice.TLabel", justify="left", wraplength=360)
-        self.about.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        row = ttk.Frame(left, style="K.CardInner.TFrame")
-        row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        self.open_button = ttk.Button(row, text="Open score sheet", command=self.on_open_sheet, style="K.TButton")
-        self.open_button.pack(side="left")
-        self.reload_button = ttk.Button(row, text="Check again", command=self.reload, style="K.TButton")
-        self.reload_button.pack(side="left", padx=(8, 0))
-
-        self.forms = ttk.Notebook(self.frame, style="K.TNotebook")
-        self.forms.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self.forms = QTabWidget()
         self._build_observation(self._form("Observation"))
         self._build_new_mouse(self._form("New mouse"))
         self._build_death(self._form("Date of death"))
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, gap, 0, 0)
+        layout.setSpacing(gap)
+        layout.addWidget(left, 2)
+        layout.addWidget(self.forms, 3)
 
-    def _form(self, title: str) -> ttk.Frame:
-        form = ttk.Frame(self.forms, style="K.Card.TFrame", padding=theme.PAD)
-        form.columnconfigure(1, weight=1)
-        self.forms.add(form, text=title)
-        return form
+    # ------------------------------------------------------------------ layout
+    def _form(self, title: str) -> QVBoxLayout:
+        page = QWidget()
+        body = QVBoxLayout(page)
+        body.setContentsMargins(*[SIZE["padding"]] * 4)
+        body.setSpacing(SIZE["gap"])
+        self.forms.addTab(page, title)
+        return body
 
-    def _label(self, parent, row: int, text: str) -> ttk.Label:
-        label = ttk.Label(parent, text=text, style="K.Notice.TLabel")
-        label.grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
-        return label
-
-    def _entry(self, parent, row: int, text: str, width: int = 24) -> tuple[tk.StringVar, list[ttk.Widget]]:
-        label, var = self._label(parent, row, text), tk.StringVar()
-        entry = ttk.Entry(parent, textvariable=var, width=width, style="K.TEntry")
-        entry.grid(row=row, column=1, sticky="w", pady=2)
-        return var, [label, entry]
-
-    def _choice(self, parent, row: int, text: str, values, *, free: bool) -> tuple[tk.StringVar, list[ttk.Widget]]:
-        label, values = self._label(parent, row, text), [str(v) for v in values]
-        var = tk.StringVar(value=values[0] if values else "")
-        box = self.win._combo(parent, var, 22, values=values)
-        if free or not values:
-            box.configure(state="normal")
-        box.grid(row=row, column=1, sticky="w", pady=2)
-        return var, [label, box]
-
-    def _build_observation(self, form: ttk.Frame) -> None:
-        self.obs_vars: dict[str, tk.Variable] = {}
-        for row, (name, text, section) in enumerate(_CHECKS):
+    def _build_observation(self, form: QVBoxLayout) -> None:
+        self.obs: dict[str, QCheckBox | qt.Choice] = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(3 * SIZE["gap"])
+        column = QVBoxLayout()
+        for name, text, section in _CHECKS:
             if section:
-                ttk.Label(form, text=section.upper(), style="K.Section.TLabel").grid(row=row, column=0, sticky="w")
+                column = QVBoxLayout()
+                column.setSpacing(SIZE["gap"])
+                column.addWidget(qt.label(section))
+                grid.addLayout(column, 0, grid.columnCount() if grid.count() else 0)
             if name in _DEGREES:
-                line = ttk.Frame(form, style="K.CardInner.TFrame")
-                var: tk.Variable = tk.StringVar(value=_DEGREES[name][0])
-                box = self.win._combo(line, var, 14, values=_DEGREES[name])
-                box.pack(side="left")
-                box.bind("<<ComboboxSelected>>", lambda e: self.update_score())
-                ttk.Label(line, text=text, style="K.Notice.TLabel").pack(side="left", padx=(8, 0))
+                box = self.obs[name] = qt.Choice(_DEGREES[name])
+                box.picked.connect(lambda _: self.update_score())
+                column.addLayout(qt.field(text, box))
             else:
-                var = tk.BooleanVar(value=False)
-                line = ttk.Checkbutton(form, text=text, variable=var, command=self.update_score,
-                                       style="K.Card.TCheckbutton")
-            line.grid(row=row, column=1, sticky="w", pady=1)
-            self.obs_vars[name] = var
-        row = len(_CHECKS)
-        ttk.Label(form, text="WEIGHT (G)", style="K.Section.TLabel").grid(row=row, column=0, sticky="nw", pady=(8, 0))
-        self.weights = ttk.Frame(form, style="K.CardInner.TFrame")
-        self.weights.grid(row=row, column=1, sticky="w", pady=(8, 0))
-        ttk.Label(form, text="MEASURES", style="K.Section.TLabel").grid(row=row + 1, column=0, sticky="nw", pady=(8, 0))
-        self.measures = ttk.Label(form, style="K.Notice.TLabel", justify="left", wraplength=380)
-        self.measures.grid(row=row + 1, column=1, sticky="w", pady=(8, 0))
-        self.obs_date, _ = self._entry(form, row + 2, "Day of the observation", 12)
-        self.record_button = ttk.Button(form, text="Record observation", command=self.on_record,
-                                        style="K.Primary.TButton")
-        self.record_button.grid(row=row + 3, column=1, sticky="w", pady=(8, 0))
+                box = self.obs[name] = QCheckBox(text)
+                box.toggled.connect(lambda _: self.update_score())
+                column.addWidget(box)
+        for i in range(grid.columnCount()):
+            grid.itemAtPosition(0, i).layout().addStretch(1)
+        grid.setColumnStretch(grid.columnCount(), 1)
+        form.addLayout(grid)
+        self.weight_grid = QGridLayout()
+        self.weight_grid.setHorizontalSpacing(2 * SIZE["gap"])
+        self.weight_grid.setVerticalSpacing(2)
+        form.addWidget(qt.label("Weight (g)"))
+        form.addLayout(qt.row(self.weight_grid))
+        form.addWidget(qt.label("Measures"))
+        self.measures = qt.label("", "", wrap=True)
+        form.addWidget(self.measures)
+        self.obs_date = qt.Line()
+        self.obs_date.setFixedWidth(120)
+        form.addLayout(qt.row(qt.field("Day of the observation", self.obs_date)))
+        self.record_button = qt.button("Record observation", self.on_record, "primary")
+        form.addLayout(qt.row(self.record_button))
+        form.addStretch(1)
 
-    def _build_new_mouse(self, form: ttk.Frame) -> None:
+    def _build_new_mouse(self, form: QVBoxLayout) -> None:
         menus = self.site.menus
-        self.human_var = tk.BooleanVar(value=False)
-        self.human_box = ttk.Checkbutton(form, text="Human subject", variable=self.human_var, command=self.on_human,
-                                         style="K.Card.TCheckbutton")
-        self.human_box.grid(row=0, column=1, sticky="w")
-        self.new_name, _ = self._entry(form, 1, "Name")
-        self.new_vars: dict[str, tk.StringVar] = {}
-        for row, (key, text, values, free) in enumerate((
-                ("gender", "Gender", ("F", "M"), False),
+        self.human_box = QCheckBox("Human subject")
+        self.human_box.clicked.connect(lambda: self.on_human())
+        form.addWidget(self.human_box)
+        grid = QGridLayout()
+        grid.setSpacing(SIZE["gap"])
+        for column in range(2):
+            grid.setColumnStretch(column, 1)
+        form.addLayout(grid)
+
+        def add(place: int, text: str, widget: QWidget, kind: str = "") -> QWidget:
+            part = QWidget()
+            part.setLayout(qt.field(text, widget))
+            part.layout().setContentsMargins(0, 0, 0, 0)
+            grid.addWidget(part, *divmod(place, 2))
+            if kind:
+                self._inputs[kind].append(part)
+            return widget
+
+        self.new_name = add(0, "Name", qt.Line())
+        self.new: dict[str, qt.Line | qt.Choice] = {}
+        for i, (key, text, values, free) in enumerate((
                 ("genotype", "Genotype", menus.get("genotype", ()), True),
-                ("date_of_birth", "Date of birth", None, True),
+                ("gender", "Gender", ("F", "M"), False),
+                ("date_of_birth", "Date of birth (dd.mm.yyyy)", None, True),
                 ("origin", "Origin", menus.get("origin", ()), True),
                 ("pyrat_id", "PyRAT ID", None, True),
                 ("licence", "Licence", menus.get("licence", ()), False),
                 ("weight", "Weight (g)", None, True),
-                ("start_of_experiment", "Start of experiment", None, True),
-                ("registration_code", "Registration code", None, True)), start=2):
-            self.new_vars[key], widgets = (self._entry(form, row, text) if values is None
-                                           else self._choice(form, row, text, values, free=free))
-            self._inputs["mouse"] += widgets
-        self.comment, widgets = self._entry(form, 2, "Comment", 40)
-        self._inputs["human"] += widgets
-        self.create_button = ttk.Button(form, text="Create", command=self.on_create, style="K.Primary.TButton")
-        self.create_button.grid(row=20, column=1, sticky="w", pady=(8, 0))
+                ("start_of_experiment", "Start of experiment (dd.mm.yyyy)", None, True),
+                ("registration_code", "Registration code", None, True)), start=1):
+            box = qt.Line() if values is None else qt.Choice(values, free=free or not values)
+            self.new[key] = add(i, text, box, "mouse")
+        self.comment = add(1, "Comment", qt.Line(), "human")
+        self.create_button = qt.button("Create", self.on_create, "primary")
+        form.addLayout(qt.row(self.create_button))
+        form.addStretch(1)
         self._show_new_form()
 
-    def _build_death(self, form: ttk.Frame) -> None:
-        self.death_mice = ttk.Label(form, style="K.Notice.TLabel", justify="left", wraplength=420)
-        self.death_mice.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        self.death_date, _ = self._entry(form, 1, "Date of death", 12)
-        self.death_button = ttk.Button(form, text="Set date of death", command=self.on_death, style="K.Primary.TButton")
-        self.death_button.grid(row=2, column=1, sticky="w", pady=(8, 0))
+    def _build_death(self, form: QVBoxLayout) -> None:
+        self.death_mice = qt.label("", "", wrap=True)
+        self.death_date = qt.Line()
+        self.death_date.setFixedWidth(120)
+        self.death_button = qt.button("Set date of death", self.on_death, "primary")
+        form.addWidget(self.death_mice)
+        form.addLayout(qt.row(qt.field("Date of death", self.death_date)))
+        form.addLayout(qt.row(self.death_button))
+        form.addStretch(1)
 
     # ------------------------------------------------------------------ list
-    def show(self) -> None:
+    def show_user(self) -> None:
         """Read the mice when the tab is in front and shows those of another user."""
         s = self.win.session
-        if self.win.busy or self.win.tabs.select() != str(self.frame) or s.user in (self.user, SELECT_USER):
+        if self.win.busy or self.win.tabs.currentWidget() is not self or s.user in (self.user, SELECT_USER):
             return
         self.reload()
 
@@ -235,7 +244,7 @@ class MiceTab:
             get_table = read_table
 
         def done(mice):
-            self.win.status_var.set("")
+            self.win.status.setText("")
             self.mice, self.user = mice, user
             if new_user:
                 self.set_defaults()
@@ -255,59 +264,53 @@ class MiceTab:
                          done, failed)
 
     def fill_list(self) -> None:
-        self.list.delete(0, "end")
-        for mouse in self.mice:
-            self.list.insert("end", mouse.text)
-        self.colour_list()
+        self.list.fill([m.text for m in self.mice], [("problem", "error") if m.problem else ("", "") for m in self.mice])
+        self.list.choose([])
         self.on_select()
-
-    def colour_list(self) -> None:
-        for i, mouse in enumerate(self.mice):
-            self.list.itemconfig(i, foreground=theme.status_colour(self.win.palette, "red" if mouse.problem else "black"))
 
     @property
     def selected(self) -> list[Mouse]:
-        return [self.mice[i] for i in self.list.curselection() if i < len(self.mice)]
+        return [self.mice[i] for i in self.list.chosen() if i < len(self.mice)]
 
     def set_defaults(self) -> None:
         """Names and days that the forms begin with (MATLAB ``updateNewMouseDefaults``)."""
         today = self.win.session.clock().strftime(DATE_FORMAT)
-        for var in (self.obs_date, self.death_date, self.new_vars["start_of_experiment"]):
-            var.set(today)
+        for line in (self.obs_date, self.death_date, self.new["start_of_experiment"]):
+            line.set_text(today)
         for key in ("date_of_birth", "pyrat_id", "weight", "registration_code"):
-            self.new_vars[key].set("")
-        self.comment.set("")
-        self.human_var.set(False)
+            self.new[key].set_text("")
+        self.comment.set_text("")
+        self.human_box.setChecked(False)
         self._show_new_form()
-        self.new_name.set(suggest_mouse_name(self.user, self.win.session.clock().date()))
+        self.new_name.set_text(suggest_mouse_name(self.user, self.win.session.clock().date()))
 
     def on_select(self) -> None:
         """Other mice were selected: an empty observation form with one weight line for each."""
         mice = self.selected
-        for name, var in self.obs_vars.items():
-            var.set(_DEGREES[name][0] if name in _DEGREES else False)
-        for w in self._weight_rows:
-            w.destroy()
-        self._weight_rows, self._weight_entries = [], []
-        self.weight_vars, self._score_labels = {}, {}
+        for name, box in self.obs.items():
+            if name in _DEGREES:
+                box.set_text(_DEGREES[name][0])
+            else:
+                box.setChecked(False)
+        while (item := self.weight_grid.takeAt(0)) is not None:
+            item.widget().hide()
+            item.widget().deleteLater()
+        self.weights, self.scores = {}, {}
         if not mice:
             self._cells(0, "Select one or more mice in the list")
         elif len(mice) > MAX_WEIGHTS:
             self._cells(0, f"Select at most {MAX_WEIGHTS} mice at a time")
         else:
-            self._cells(0, "", "Initial", "Last", "New", "Total score")
+            self._cells(0, "Mouse", "Initial", "Last", "New", "Total score")
             for row, mouse in enumerate(mice, start=1):
                 last = mouse.initial_weight if math.isnan(mouse.last_weight) else mouse.last_weight
                 self._cells(row, mouse.name, *("-" if math.isnan(v) else f"{v:g}" for v in (mouse.initial_weight, last)))
-                var = tk.StringVar()
-                var.trace_add("write", lambda *a: self.update_score())
-                entry = ttk.Entry(self.weights, textvariable=var, width=7, style="K.TEntry")
-                entry.grid(row=row, column=3, padx=(0, 10), pady=1)
-                score = ttk.Label(self.weights, style="K.Notice.TLabel")
-                score.grid(row=row, column=4, sticky="w")
-                self.weight_vars[mouse.name], self._score_labels[mouse.name] = var, score
-                self._weight_rows += [entry, score]
-                self._weight_entries.append(entry)
+                entry, score = qt.Line(), qt.label("", "numbers")
+                entry.setFixedWidth(80)
+                entry.textChanged.connect(lambda _: self.update_score())
+                self.weight_grid.addWidget(entry, row, 3)
+                self.weight_grid.addWidget(score, row, 4)
+                self.weights[mouse.name], self.scores[mouse.name] = entry, score
         about = ""
         if len(mice) == 1:
             m = mice[0]
@@ -316,17 +319,15 @@ class MiceTab:
             about = ", ".join(f for f in facts if f) + (f"\n{m.problem}" if m.problem else "")
         elif mice:
             about = f"{len(mice)} mice selected"
-        self.about.configure(text=about)
-        self.death_mice.configure(text="Mice: " + ", ".join(m.name for m in mice) if mice
+        self.about.setText(about)
+        self.death_mice.setText("Mice: " + ", ".join(m.name for m in mice) if mice
                                   else "Select one or more mice in the list")
         self.update_score()
         self.update_state()
 
     def _cells(self, row: int, *texts: str) -> None:
         for column, text in enumerate(texts):
-            label = ttk.Label(self.weights, text=text, style="K.Notice.TLabel")
-            label.grid(row=row, column=column, sticky="w", padx=(0, 10))
-            self._weight_rows.append(label)
+            self.weight_grid.addWidget(qt.label(text, "numbers" if row and column else "secondary" if not row else ""), row, column)
 
     # ------------------------------------------------------------------ state
     def update_state(self) -> None:
@@ -336,50 +337,52 @@ class MiceTab:
         mice = self.selected
 
         def on(widget, ok):
-            widget.configure(state="normal" if usable and ok else "disabled")
+            widget.setEnabled(bool(usable and ok))
 
         on(self.open_button, len(mice) == 1 and mice[0].sheet is not None)
         on(self.reload_button, True)
         on(self.record_button, 0 < len(mice) <= MAX_WEIGHTS and all(m.sheet is not None for m in mice))
         on(self.death_button, bool(mice) and self.site.save_function("set_date_of_death"))
-        human = self.human_var.get()
+        human = self.human_box.isChecked()
         on(self.human_box, self.site.save_function("create_human_subject"))
         on(self.create_button, self.site.save_function("create_human_subject" if human else "create_mouse"))
         for title, names in (("New mouse", ("create_mouse", "create_human_subject")),
                              ("Date of death", ("set_date_of_death",))):
-            tab = next(t for t in self.forms.tabs() if self.forms.tab(t, "text") == title)
-            self.forms.tab(tab, state="normal" if any(map(self.site.save_function, names)) else "disabled")
+            i = next(i for i in range(self.forms.count()) if self.forms.tabText(i) == title)
+            missing = not any(map(self.site.save_function, names))
+            self.forms.setTabEnabled(i, not missing)
+            self.forms.setTabToolTip(i, f"This installation supplies no function {' or '.join(names)}" if missing else "")
 
     # ------------------------------------------------------------------ observation
     def observations(self) -> dict[str, Any]:
         """The form with MATLAB's field names (the drop-down lists count from 1)."""
-        return {name: _DEGREES[name].index(var.get()) + 1 if name in _DEGREES else int(var.get())
-                for name, var in self.obs_vars.items()}
+        return {name: box.currentIndex() + 1 if name in _DEGREES else int(box.isChecked())
+                for name, box in self.obs.items()}
 
     def update_score(self) -> None:
         """Total score of each selected mouse and the measures (MATLAB ``updateScore``)."""
         lines = []
         for mouse in self.selected:
-            label = self._score_labels.get(mouse.name)
+            label = self.scores.get(mouse.name)
             if label is None:
                 continue
             try:
-                weight = parse_weight(self.weight_vars[mouse.name].get(), mouse.name)
+                weight = parse_weight(self.weights[mouse.name].text(), mouse.name)
                 score = mouse.score(self.observations(), weight)
             except ValueError as err:
-                label.configure(text="")
+                label.setText("")
                 lines.append(str(err))
                 continue
-            label.configure(text=f"{score.total:g}")
-            lines.append(f"{mouse.name}: {score.measures}" if len(self._score_labels) > 1 else score.measures)
-        self.measures.configure(text="\n".join(lines))
+            label.setText(f"{score.total:g}")
+            lines.append(f"{mouse.name}: {score.measures}" if len(self.scores) > 1 else score.measures)
+        self.measures.setText("\n".join(lines))
 
     def on_record(self) -> None:
         """MATLAB ``RecordobservationButtonPushed``."""
         mice = self.selected
         try:
-            date = parse_date(self.obs_date.get(), "Day of the observation")
-            weights = {m.name: parse_weight(self.weight_vars[m.name].get(), m.name) for m in mice}
+            date = parse_date(self.obs_date.text(), "Day of the observation")
+            weights = {m.name: parse_weight(self.weights[m.name].text(), m.name) for m in mice}
             if date > self.win.session.clock().date():
                 raise ValueError("the day of the observation is in the future")
             for m in mice:
@@ -407,7 +410,7 @@ class MiceTab:
                     return
                 log.info("Not recorded: %s", ", ".join(result.late))
             if result.failed:
-                self.win.dialogs.errordlg("Observation", "Not recorded:\n" + "\n".join(
+                self.win.problems.add("Observation not recorded:\n" + "\n".join(
                     f"{name}: {why}" for name, why in result.failed.items()))
             self.reload()
 
@@ -425,36 +428,33 @@ class MiceTab:
         self.win.check_and_save(title, name, form, done, self.reload)
 
     def _show_new_form(self) -> None:
-        human = self.human_var.get()
+        human = self.human_box.isChecked()
         for kind, widgets in self._inputs.items():
             for w in widgets:
-                if (kind == "human") == human:
-                    w.grid()
-                else:
-                    w.grid_remove()
+                w.setVisible((kind == "human") == human)
 
     def on_human(self) -> None:
         """Mouse or human subject: other fields, and the next free name of a subject."""
         self._show_new_form()
         self.update_state()
         user, suggest = self.win.session.user, self.site.save_function("suggest_human_subject")
-        if not self.human_var.get():
-            self.new_name.set(suggest_mouse_name(user, self.win.session.clock().date()))
+        if not self.human_box.isChecked():
+            self.new_name.set_text(suggest_mouse_name(user, self.win.session.clock().date()))
             return
-        self.new_name.set("")
+        self.new_name.set_text("")
         if suggest is not None:
             def done(name):
-                self.win.status_var.set("")
-                self.new_name.set(name)
+                self.win.status.setText("")
+                self.new_name.set_text(name)
 
             self.win.run_job("Looking for the next number", lambda: suggest(user), done)
 
     def new_mouse_form(self) -> dict[str, Any]:
         """What was entered: text, days as ``datetime.date``, the weight in grams or None."""
-        user, name = self.win.session.user, self.new_name.get().strip()
-        if self.human_var.get():
-            return {"user": user, "name": name, "comment": self.comment.get().strip()}
-        form: dict[str, Any] = {k: v.get().strip() for k, v in self.new_vars.items()}
+        user, name = self.win.session.user, self.new_name.text().strip()
+        if self.human_box.isChecked():
+            return {"user": user, "name": name, "comment": self.comment.text().strip()}
+        form: dict[str, Any] = {k: box.text().strip() for k, box in self.new.items()}
         form["date_of_birth"] = parse_date(form["date_of_birth"], "Date of birth")
         form["start_of_experiment"] = parse_date(form["start_of_experiment"], "Start of experiment")
         weight = parse_weight(form["weight"], "Weight")
@@ -473,14 +473,14 @@ class MiceTab:
             self.set_defaults()
             self.reload()
 
-        human = self.human_var.get()
+        human = self.human_box.isChecked()
         self.check_and_save("New human subject" if human else "New mouse",
                             "create_human_subject" if human else "create_mouse", form, done)
 
     def on_death(self) -> None:
         """MATLAB ``EuthanizemouseButtonPushed``."""
         try:
-            date = parse_date(self.death_date.get(), "Date of death")
+            date = parse_date(self.death_date.text(), "Date of death")
         except ValueError as err:
             self.win.dialogs.msgbox("Date of death", str(err), "warn")
             return

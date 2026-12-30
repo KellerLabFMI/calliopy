@@ -2,8 +2,8 @@
 ``07_ViewStack/StackAligner.m``.
 
 :class:`StackAlignerSession` holds the offset and the slice and has the key callback;
-:class:`StackAlignerView` draws both images on a matplotlib figure; the tkinter window is
-in ``_tk_registration.py``.
+:class:`StackAlignerView` draws both images on a matplotlib figure; the window is
+in ``_qt_registration.py``.
 """
 
 from __future__ import annotations

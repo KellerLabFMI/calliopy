@@ -1,8 +1,8 @@
-"""Interactive viewers: sessions, matplotlib views and tkinter windows.
+"""Interactive viewers: sessions, matplotlib views and windows.
 
 Ports of calliope r2003 interactive tools, each split as in :mod:`calliopy.roiquest`: a
 session class without any GUI toolkit (state and one method per callback, 0-based
-positions), a view that draws it on matplotlib axes, and a thin tkinter window opened by
+positions), a view that draws it on matplotlib axes, and a thin PySide6 window opened by
 ``run_<name>(..., block=True)``.
 
 - cell browser (``20_MetaData/cell_browser.m`` and its plugins ``cb_plugin_ACX``, ``_M1``,
@@ -20,7 +20,7 @@ positions), a view that draws it on matplotlib axes, and a thin tkinter window o
   AlignmentDecision, set_check_raw_passed
 
 Nothing here looks up an ExpID: adata files, metafiles and annotation files are passed in
-by path. tkinter is imported only when a window is opened.
+by path. PySide6 is imported only when a window is opened.
 
 Backwards compatibility: the cell browser's annotations file (MATLAB's default v7 format)
 and ``check_raw.passed`` keep MATLAB's layout (variables, fields, classes, 1-based values).
@@ -85,16 +85,16 @@ __all__ = [
 ]
 
 _RUNNERS = {
-    "run_cell_browser": "._tk_cell_browser",
-    "run_stack_aligner": "._tk_registration",
-    "run_register_widefield_exp_manual": "._tk_registration",
-    "run_tpi_alignment_visualize": "._tk_alignment",
-    "run_wid_alignment_visualize": "._tk_alignment",
+    "run_cell_browser": "._qt_cell_browser",
+    "run_stack_aligner": "._qt_registration",
+    "run_register_widefield_exp_manual": "._qt_registration",
+    "run_tpi_alignment_visualize": "._qt_alignment",
+    "run_wid_alignment_visualize": "._qt_alignment",
 }
 
 
 def __getattr__(name: str):
-    """Import the tkinter windows only when a ``run_*`` function is first used."""
+    """Import the windows only when a ``run_*`` function is first used."""
     if name in _RUNNERS:
         import importlib
 

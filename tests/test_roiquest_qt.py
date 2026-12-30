@@ -1,7 +1,7 @@
-"""RoiQuest and ActiQuest tkinter windows, driven by synthetic matplotlib events.
+"""RoiQuest and ActiQuest windows, driven by synthetic matplotlib events.
 
-Skipped when tkinter or a Tcl/Tk display is not available. Windows are created under a hidden
-root, never with a running main loop, and closed at teardown; dialogs are replaced by a fake.
+Skipped when PySide6 is not installed. Windows are not shown on a screen and closed at
+teardown; dialogs are replaced by a fake.
 """
 
 from __future__ import annotations
@@ -11,10 +11,10 @@ import sys
 
 import numpy as np
 import pytest
-
-tk = pytest.importorskip("tkinter")
-
 from matplotlib.backend_bases import KeyEvent, MouseEvent
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QPushButton
+from qt_helpers import qt
 from test_roiquest_data import (
     BLOBS_Z0,
     H,
@@ -28,18 +28,7 @@ from test_roiquest_data import (
 
 from calliopy.io import load_mat
 from calliopy.roiquest import cellpose_available, run
-from calliopy.roiquest._tk import selection_type
-
-
-@pytest.fixture(scope="module")
-def root():
-    try:
-        r = tk.Tk()
-    except tk.TclError as err:
-        pytest.skip(f"Tk cannot start here: {err}")
-    r.withdraw()
-    yield r
-    r.destroy()
+from calliopy.roiquest._qt import selection_type
 
 
 class FakeDialogs:
@@ -84,12 +73,12 @@ class FakeDialogs:
 
 
 @pytest.fixture
-def open_window(root):
+def open_window():
     wins = []
 
     def make(path=None, answers=None, **kw):
         d = FakeDialogs(answers)
-        w = run(path, block=False, master=root, dialogs=d, **kw)
+        w = run(path, block=False, dialogs=d, **kw)
         wins.append(w)
         return w
 
@@ -163,8 +152,8 @@ def test_selection_type():
 
 def test_window_and_menus_2p(open_window, two_p):
     w = open_window(two_p)
-    assert w.top.title() == "RoiQuest (beta) - The ROIing adventure begins now!"
-    assert str(w.canvas.get_tk_widget().cget("cursor")) == "crosshair"
+    assert w.windowTitle() == "RoiQuest (beta) - The ROIing adventure begins now!"
+    assert w.canvas.cursor().shape() == Qt.CursorShape.CrossCursor
     st = w.menu_structure()
     assert [m for m, _ in st] == ["File", "View", "ROIs", "Widefield", "Help"]
     file_ = dict(st)["File"]
@@ -199,9 +188,9 @@ def test_window_and_menus_2p(open_window, two_p):
     assert "Change filter Type" in _labels(dict(w.menu_structure())["View"])
 
 
-def test_single_instance(open_window, two_p, root):
+def test_single_instance(open_window, two_p):
     w = open_window(two_p)
-    assert run(two_p, block=False, master=root, dialogs=FakeDialogs()) is w
+    assert run(two_p, block=False, dialogs=FakeDialogs()) is w
 
 
 def test_mouse_zoom_accept_select_scroll(open_window, two_p):
@@ -294,13 +283,14 @@ def test_view_dialogs_and_contrast_window(open_window, two_p, tmp_path):
     # custom contrast window
     w.invoke_menu("View", "Contrast", "Change custom contrast")
     d = w.contrast_dialog
-    assert d is not None and d.exists() and d.top.title() == "Custom Contrast"
+    assert d is not None and d.exists() and d.windowTitle() == "Custom contrast"
     d.set_values(0.6, 0.3)
+    assert s.contrast_mode == "minMax"  # nothing was moved yet
     d.apply("white")
     assert (s.img_lo[0], s.img_hi[0]) == (0.6, pytest.approx(0.61))
-    assert d.white.get() == pytest.approx(0.61)
+    assert d.values()[1] == pytest.approx(0.61)
     key(w, "]")
-    assert d.black.get() == 0.0 and d.white.get() == 1.0  # limits of the filtered image
+    assert d.values() == (0.0, 1.0)  # limits of the filtered image
     # god mode filter size dialog
     for _ in range(5):
         key(w, "g")
@@ -322,8 +312,8 @@ def test_view_dialogs_and_contrast_window(open_window, two_p, tmp_path):
 def test_histogram_window(open_window, two_p):
     w = open_window(two_p)
     key(w, "h")
-    assert w.histogram_window is not None and w.histogram_window.winfo_exists()
-    assert w.histogram_window.title() == "RoiQuest - Histogram"
+    assert w.histogram_window is not None and w.histogram_window.exists()
+    assert w.histogram_window.windowTitle() == "RoiQuest - Histogram"
     hv = w.view.histogram
     assert hv.bars.get_data().values.sum() == H * W
     r, c = BLOBS_Z0[1]
@@ -332,7 +322,7 @@ def test_histogram_window(open_window, two_p):
     key(w, "up")
     assert hv.threshold_line.get_xdata()[0] == 159.0
     key(w, "h")  # second press updates the open window
-    assert w.histogram_window.winfo_exists()
+    assert w.histogram_window.exists()
 
 
 def test_actiquest_window(open_window, two_p):
@@ -345,7 +335,7 @@ def test_actiquest_window(open_window, two_p):
     key(w, "ctrl+v")
     aq = w.actiquest
     assert aq is not None and aq.exists()
-    assert aq.top.title() == "ActiQuest - take a look at those traces! (by RoiQuest)"
+    assert aq.windowTitle() == "ActiQuest - take a look at those traces! (by RoiQuest)"
     aq.key_press("shift+up")
     assert aq.session.raster_hi == pytest.approx(2.2)
     aq.key_press("d")
@@ -435,48 +425,33 @@ def test_command_line(tmp_path):
     assert r.returncode == 0 and "--templates" in r.stdout
 
 
-def _press_button(widget, text):
-    for child in widget.winfo_children():
-        if isinstance(child, tk.Button) and child.cget("text") == text:
-            child.invoke()
-            return True
-        if _press_button(child, text):
-            return True
-    return False
+def _press(text):
+    next(b for b in QApplication.activeModalWidget().findChildren(QPushButton) if b.text() == text).click()
 
 
-def _newest_toplevel(root):
-    tops = [c for c in root.winfo_children() if isinstance(c, tk.Toplevel)]
-    return tops[-1]
-
-
-def test_real_dialogs(root):
-    from calliopy.roiquest._tk_dialogs import TkDialogs
-
-    d = TkDialogs(root)
-    root.after(200, lambda: _press_button(_newest_toplevel(root), "Delete all selected"))
+def test_real_dialogs():
+    qt.application()
+    d = qt.Dialogs()
+    QTimer.singleShot(100, lambda: _press("Delete all selected"))
     ans = d.questdlg("ROIs deletion", ["a", "b"],
                      ["Delete only new ROIs", "Delete all selected", "Cancel"], "Cancel")
     assert ans == "Delete all selected"
-    root.after(200, lambda: _newest_toplevel(root).destroy())
+    QTimer.singleShot(100, lambda: QApplication.activeModalWidget().close())
     assert d.questdlg("Q", "closed", ["Yes", "No"], "Yes") is None
+    QTimer.singleShot(100, lambda: QApplication.activeModalWidget().reject())
+    assert d.questdlg("Q", "Escape", ["Yes", "No"], "Yes") is None
 
     def pick_second():
-        top = _newest_toplevel(root)
-        lb = next(c for f in top.winfo_children() for c in f.winfo_children()
-                  if isinstance(c, tk.Listbox))
-        lb.selection_clear(0, "end")
-        lb.selection_set(1)
-        _press_button(top, "OK")
+        QApplication.activeModalWidget().findChild(qt.TextList).choose([1])
+        _press("Continue")
 
-    root.after(200, pick_second)
+    QTimer.singleShot(100, pick_second)
     assert d.listdlg("ROI template selection", "Select", ["a.mat", "b.mat"]) == 1
+    QTimer.singleShot(100, lambda: _press("Close"))
+    d.errordlg("E", ["a", "<b>"])
 
 
-def test_run_with_own_root(two_p):
-    w = run(two_p, block=False, dialogs=FakeDialogs())
-    try:
-        assert w._own_root and w.exists()
-    finally:
-        w.close()
+def test_waits_until_the_window_is_closed(two_p):
+    QTimer.singleShot(300, lambda: qt.application().activeWindow().close())
+    w = run(two_p, dialogs=FakeDialogs())
     assert not w.exists()
