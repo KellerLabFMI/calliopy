@@ -46,14 +46,16 @@ def group_files(paths: Iterable[str | os.PathLike]) -> list[RecordingFiles]:
     return list(groups.values())
 
 
-def mean_image(series: FrameSeries, frame: int, n: int = 1) -> np.ndarray:
-    """The 0-based ``frame``, or the average of ``n`` frames around it (fewer at the ends)."""
+def mean_image(series: FrameSeries, frame: int, n: int = 1, *, registered: bool = False) -> np.ndarray:
+    """The 0-based ``frame``, or the average of ``n`` frames around it (fewer at the ends).
+    ``registered``: moved as in the registration, if there is one."""
     if n <= 1:
-        return series.image(frame)
+        return series.image(frame, registered=registered)
     if not 0 <= frame < series.n_frames:
         raise IndexError(f"{series.name}: no frame {frame}, there are {series.n_frames}")
     first = max(frame - n // 2, 0)
-    return np.mean(series.data[:, :, first : max(frame - n // 2 + n, 1)], axis=2, dtype=np.float32)
+    images = series.images(first, max(frame - n // 2 + n, 1), registered=registered)
+    return np.mean(images, axis=2, dtype=np.float32)
 
 
 def load_channels(rec: Recording, channels: Sequence[int], block: int = 1 << 20) -> np.ndarray:

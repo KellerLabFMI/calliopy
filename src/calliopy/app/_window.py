@@ -717,7 +717,8 @@ class CalliopyWindow(qt.Window):
 
         def view() -> int:
             files = self.session.files_to_view()
-            viewer = launch_viewer(files)
+            site = self.session.site
+            viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]))
             try:
                 code = viewer.wait(2)
             except subprocess.TimeoutExpired:

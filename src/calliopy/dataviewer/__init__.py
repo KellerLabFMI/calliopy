@@ -1,11 +1,12 @@
 """The data viewer: the files of a recording in one window, linked in time.
 
-The images (two-photon, widefield, eye, video) and the aux traces share one time cursor. Nothing is
-written, and only the images that are looked at are read. ``python -m calliopy.dataviewer FILE...``
+The images (two-photon, widefield, eye, video) and the aux traces share one time cursor. The files are
+never changed, and only the images that are looked at are read. ``python -m calliopy.dataviewer FILE...``
 opens the window, :func:`launch_viewer` does so from another program without waiting for it. The
-window needs the extra ``gui`` (PySide6 and pyqtgraph), which is imported only when it opens.
+window needs the extra ``gui`` (PySide6, pyqtgraph and imageio-ffmpeg), which is imported only when it opens.
 """
 
+from ._analysis import Progress, area_activity, average
 from ._engine import (
     Position,
     RecordingFiles,
@@ -15,38 +16,47 @@ from ._engine import (
     load_traces,
     mean_image,
 )
+from ._export import save_areas, save_png, save_tiff, save_video
 
 __all__ = [
     "Position",
+    "Progress",
     "RecordingFiles",
     "Trace",
+    "area_activity",
+    "average",
     "group_files",
     "launch_viewer",
     "load_channels",
     "load_traces",
     "mean_image",
     "open_viewer",
+    "save_areas",
+    "save_png",
+    "save_tiff",
+    "save_video",
 ]
 
 
-def open_viewer(paths, parent=None):
+def open_viewer(paths, parent=None, *, adata_file=None, stack_ids=None):
     """A viewer window (``QMainWindow``) with these files, shown. New in Python.
 
     ``paths``: the files to show, see :func:`group_files`. There has to be a ``QApplication`` with the
     lab style applied. The images of a recording are matched in time by
-    :func:`calliopy.data.open_recording`.
+    :func:`calliopy.data.open_recording`; ``adata_file`` and ``stack_ids``, for the registration, are
+    passed on to it.
     """
     from ._window import ViewerWindow
 
-    window = ViewerWindow(paths, parent)
+    window = ViewerWindow(paths, parent, adata_file=adata_file, stack_ids=stack_ids)
     window.show()
     return window
 
 
-def launch_viewer(paths):
+def launch_viewer(paths, *, adata_file=None, stack_ids=None):
     """Open the viewer as a program of its own and return at once (``subprocess.Popen``).
 
-    ``paths``: as for :func:`open_viewer`. Raises :class:`ImportError` when the extra ``gui`` is not
+    Arguments as for :func:`open_viewer`. Raises :class:`ImportError` when the extra ``gui`` is not
     installed, and :class:`ValueError` without files.
     """
     import subprocess
@@ -56,7 +66,10 @@ def launch_viewer(paths):
     files = [str(p) for p in paths]
     if not files:
         raise ValueError("no files to show")
-    missing = [name for name in ("PySide6", "pyqtgraph") if find_spec(name) is None]
+    missing = [name for name in ("PySide6", "pyqtgraph", "imageio_ffmpeg") if find_spec(name) is None]
     if missing:
         raise ImportError(f"the data viewer needs {' and '.join(missing)} (the extra 'gui' of calliopy)")
-    return subprocess.Popen([sys.executable, "-m", "calliopy.dataviewer", *files])
+    options = [f"--adata={adata_file}"] if adata_file is not None else []
+    if stack_ids is not None:
+        options.append("--stacks=" + ",".join(str(int(i)) for i in stack_ids))
+    return subprocess.Popen([sys.executable, "-m", "calliopy.dataviewer", *options, *files])

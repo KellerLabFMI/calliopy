@@ -11,18 +11,27 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_recording import START, _aux, _bin, _eye, _signals
+from test_recording import START, _aux, _bin, _eye, _registered_recording, _signals
 
 import calliopy.dataviewer
+from calliopy import protect
 from calliopy.data import FrameSeries, open_recording
 from calliopy.dataviewer import (
     Position,
+    Progress,
     Trace,
+    area_activity,
+    average,
     group_files,
     launch_viewer,
     load_channels,
     mean_image,
+    save_areas,
+    save_png,
+    save_tiff,
+    save_video,
 )
+from calliopy.dataviewer._analysis import Stopped
 
 
 @pytest.fixture
@@ -118,6 +127,94 @@ def test_the_window_has_no_style_of_its_own():
         assert not re.findall(r"#[0-9A-Fa-f]{6}\b|setStyleSheet|QFont\(|setFont", path.read_text(encoding="utf-8"))
 
 
+def _registered(tmp_path, line_shift=2):
+    truth = _registered_recording(tmp_path, line_shift=line_shift)
+    return truth, open_recording(tmp_path / "S1-T7.lvd", adata_file=tmp_path / "Adata-S1-T6.mat",
+                                 stack_ids=[6, 7]).series["ch525"]
+
+
+@pytest.mark.parametrize("line_shift", [0, 2, -3])
+def test_the_activity_of_an_area(tmp_path, monkeypatch, line_shift):
+    monkeypatch.setattr("calliopy.dataviewer._analysis._BLOCK_BYTES", 24 * 32 * 2 * 7)  # 7 frames at a time
+    truth, s = _registered(tmp_path, line_shift)
+    assert s.line_shift == line_shift
+    for rows, columns in (((8, 13), (9, 20)), ((9, 10), (12, 13))):
+        area = (slice(*rows), slice(*columns))
+        progress = Progress()
+        got = area_activity(s, rows, columns, registered=True, progress=progress)
+        assert got == pytest.approx(np.full(80, truth[area].mean()), rel=1e-6)  # it does not move any more
+        assert progress.percent == 100 and got.dtype == np.float32
+        assert area_activity(s, rows, columns) == pytest.approx(s.images(0, 80)[area].mean(axis=(0, 1)), rel=1e-6)
+    whole = area_activity(s, (0, 24), (0, 32), registered=True)
+    assert np.isfinite(whole).all() and whole == pytest.approx(np.full(80, truth.mean()), rel=0.05)
+    with pytest.raises(ValueError, match="not within"):
+        area_activity(s, (0, 25), (0, 4))
+    progress = Progress()
+    progress.stop = True
+    with pytest.raises(Stopped):
+        area_activity(s, (0, 4), (0, 4), progress=progress)
+
+
+def test_the_average_of_a_recording(tmp_path):
+    truth, s = _registered(tmp_path)
+    inner = (slice(4, -4), slice(6, -6))
+    np.testing.assert_array_equal(average(s, 3, 60, registered=True)[inner], truth[inner])
+    np.testing.assert_allclose(average(s), s.images(0, 80).mean(axis=2), rtol=1e-6)
+    with pytest.raises(ValueError, match="no frames"):
+        average(s, 5, 5)
+
+
+# ------------------------------------------------------------------ export
+def _grey():
+    return np.repeat(np.arange(256, dtype=np.uint8)[:, None], 3, axis=1)
+
+
+def test_images_and_areas_are_saved(recording, tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    import tifffile
+
+    image = np.array([[0, 50, 100], [200, -10, 25]], np.float32)
+    save_png(tmp_path / "a.png", image, (0, 100), _grey())
+    with Image.open(tmp_path / "a.png") as saved:
+        assert np.asarray(saved)[:, :, 0].tolist() == [[0, 128, 255], [255, 0, 64]]
+    save_tiff(tmp_path / "a.tif", image)
+    np.testing.assert_array_equal(tifffile.imread(tmp_path / "a.tif"), image)
+    s = open_recording(recording).series["ch525"]
+    save_areas(tmp_path / "a.csv", [("Area 1", s, (0, 2), (3, 4), area_activity(s, (0, 2), (3, 4)))])
+    lines = (tmp_path / "a.csv").read_text().splitlines()
+    assert len(lines) == 81 and lines[0].startswith("area,image,first_row")
+    assert lines[3] == f"Area 1,ch525,1,2,4,4,3,{s.times[2]:.4f},206"
+
+
+def test_a_video_is_saved(recording, tmp_path, monkeypatch):
+    ffmpeg = pytest.importorskip("imageio_ffmpeg")
+    pytest.importorskip("PIL")
+    s = open_recording(recording).series["ch525"]
+    path = tmp_path / "out" / "a.mp4"
+    path.parent.mkdir()
+    save_video(path, s, 0, 80, levels=(0, 8000), lut=_grey(), average=2, rate=10, label=False)
+    reader = ffmpeg.read_frames(str(path))
+    meta = next(reader)
+    frames = [np.frombuffer(f, np.uint8).mean() for f in reader]
+    assert (meta["codec"], meta["fps"], len(frames)) == ("h264", 10, 40) and "yuv420p" in meta["pix_fmt"]
+    assert np.all(np.diff(frames) > 0)  # the images of _bin get brighter
+    assert [p.name for p in path.parent.iterdir()] == ["a.mp4"]
+    progress = Progress()
+    progress.stop = True
+    with pytest.raises(Stopped):
+        save_video(path.with_name("b.mp4"), s, 0, 80, levels=(0, 1), lut=_grey(), progress=progress)
+    assert [p.name for p in path.parent.iterdir()] == ["a.mp4"]
+    with pytest.raises(ValueError, match="no video"):
+        save_video(path, s, 5, 5, levels=(0, 1), lut=_grey())
+
+    def refuse(path):
+        raise protect.ProtectedError(path)
+
+    monkeypatch.setattr("calliopy.dataviewer._export.check_write", refuse)
+    with pytest.raises(protect.ProtectedError):
+        save_video(path.with_name("c.mp4"), s, 0, 80, levels=(0, 1), lut=_grey())
+
+
 # ------------------------------------------------------------------ window
 @pytest.fixture(scope="module")
 def app():
@@ -146,8 +243,8 @@ def show(app):
             app.processEvents()
             time.sleep(0.005)
 
-    def show(paths):
-        windows.append(calliopy.dataviewer.open_viewer(paths))
+    def show(paths, **registration):
+        windows.append(calliopy.dataviewer.open_viewer(paths, **registration))
         return windows[-1], wait
 
     yield show
@@ -162,15 +259,15 @@ def test_window_shows_images_and_traces_of_the_same_time(recording, show):
     assert window.problems.isHidden() and [p.series.name for p in window.images] == ["ch525", "eye"]
     window.traces.cursor.setValue(5.02)
     window.traces.cursor.sigDragged.emit(window.traces.cursor)
-    wait(lambda: [p.shown for p in window.images] == [(40, 1), (80, 1)])
+    wait(lambda: [p.shown for p in window.images] == [(40, 1, True), (80, 1, True)])
     np.testing.assert_array_equal(window.images[0].image.image, 4000 + np.arange(24).reshape(4, 6))
     wait(lambda: window.images[0].frame_box.value() == 41)  # shown from 1, as in MATLAB
     assert window.slider.value() == 5020
     assert window.traces.table.item(3, 1).text() == "5.020"
     window.images[0].frame_box.setValue(11)
-    wait(lambda: window.images[0].shown == (10, 1) and window.traces.cursor.value() == window.position.time)
+    wait(lambda: window.images[0].shown == (10, 1, True) and window.traces.cursor.value() == window.position.time)
     window.average.setValue(3)
-    wait(lambda: window.images[0].shown == (10, 3))
+    wait(lambda: window.images[0].shown == (10, 3, True))
     window.toggle_play()
     at = window.position.time
     wait(lambda: window.position.time > at + 0.1)
@@ -193,20 +290,112 @@ def test_window_says_what_does_not_fit(recording, show):
     assert "S1-T8_ch525.bin cannot be opened" in window.problems._label.text() and not window.images
     window.recordings.setCurrentIndex(2)
     wait(lambda: window.position is not None)
-    assert "no aux file" in window.problems._label.text() and window.traces is None
+    assert "no aux file" in window.problems._label.text() and window.traces.isHidden()
     window.slider.setValue(3)
-    wait(lambda: window.images[0].shown == (3, 1))
+    wait(lambda: window.images[0].shown == (3, 1, True))
     assert "Not linked" in window.images[0].state._label.text()
+
+
+def test_window_shows_registered_images(tmp_path, show):
+    truth = _registered_recording(tmp_path)
+    window, wait = show([tmp_path / "S1-T7.lvd", tmp_path / "S1-T7_ch525.bin"],
+                        adata_file=tmp_path / "Adata-S1-T6.mat", stack_ids=[6, 7])
+    wait(lambda: window.images and window.images[0].values is not None)
+    panel, inner = window.images[0], (slice(4, -4), slice(6, -6))
+    assert panel.shown[2] and "registered" in panel.state._label.text()
+    np.testing.assert_array_equal(panel.values[inner], truth[inner])
+    area = window.add_area(panel)
+    area.roi.setSize([6, 4])
+    area.roi.setPos([9, 8])
+    assert area.pixels() == ((8, 12), (9, 15))
+    wait(lambda: area.future.done() and window.traces.area_table.item(0, 1).text() not in ("", "0 %"))
+    assert area.values == pytest.approx(np.full(80, truth[8:12, 9:15].mean()), rel=1e-6)
+    assert not window.traces.area_plot.isHidden()
+    window._update_menus()
+    assert window.unregistered.isEnabled() and window.csv_action.isEnabled()
+    window.unregistered.setChecked(True)
+    wait(lambda: not panel.shown[2] and "unregistered" in panel.state._label.text() and area.future.done())
+    np.testing.assert_array_equal(panel.values, panel.series.image(panel.shown[0]))
+    assert np.ptp(area.values) > 0
+    window.remove_areas()
+    assert window.traces.areas == [] and window.traces.area_plot.isHidden() and not window.traces.isHidden()
+
+
+def test_window_averages_and_exports(recording, tmp_path, show, monkeypatch):
+    pytest.importorskip("imageio_ffmpeg")
+    out = tmp_path / "out"
+    out.mkdir()
+    window, wait = show([recording, recording.parent / "S1-T7_ch525.bin"])
+    wait(lambda: window.images and window.images[0].values is not None)
+    window.colormap.setCurrentText("Grey, sigmoid, inverted")
+    assert window.images[0].lut[0, 0] > 250 and window.images[0].lut[-1, 0] < 5
+    window.show_average()
+    wait(lambda: window._job is None)
+    s = window.images[0].series
+    np.testing.assert_allclose(window.stills.views[0].values, s.images(0, 80).mean(axis=2), rtol=1e-6)
+    window.show_ends(10)
+    wait(lambda: window._job is None)
+    first, last = window.stills.views
+    assert first.image.lut[0, 0] > 250  # the chosen colors, also after the window has been laid out
+    np.testing.assert_allclose(last.values, s.images(70, 80).mean(axis=2), rtol=1e-6)
+    assert first.levels == last.levels
+    first.histogram.setLevels(3, 9000)
+    assert last.levels == (3, 9000)
+
+    names = []
+
+    def ask(parent, title, name, ending, kind):
+        names.append(name + ending)
+        return out / names[-1]
+
+    monkeypatch.setattr("calliopy.dataviewer._window.ask_file", ask)
+    monkeypatch.setattr("calliopy.dataviewer._dialogs.ask_file", ask)
+    monkeypatch.setattr("calliopy.dataviewer._dialogs.VideoDialog.exec", lambda dialog: dialog.traces.setChecked(True) or 1)
+    area = window.add_area(window.images[0])
+    wait(lambda: area.future.done())
+    export = window.menuBar().actions()[1].menu()
+    for action in export.actions():
+        action.trigger()
+    wait(lambda: window._job is None)
+    assert names == ["S1-T7_ch525.png", "S1-T7_ch525.tif", "S1-T7_areas.csv", "S1-T7_ch525.mp4"]
+    assert window.problems.isHidden(), window.problems._label.text()
+    assert sorted(p.name for p in out.iterdir()) == sorted(names) and "is saved" in window.job_status._label.text()
+
+    def broken(*args, **kwargs):
+        raise protect.ProtectedError("not into this folder")
+
+    monkeypatch.setattr("calliopy.dataviewer._dialogs.save_tiff", broken)
+    export.actions()[1].trigger()
+    assert "not into this folder" in window.problems._label.text()
+
+
+def test_areas_without_times(tmp_path, show):
+    _bin(tmp_path / "S1-T9_ch525.bin", 5)
+    window, wait = show([tmp_path / "S1-T9_ch525.bin"])
+    wait(lambda: window.images and window.images[0].values is not None)
+    area = window.add_area(window.images[0])
+    wait(lambda: area.future.done())
+    assert not window.traces.isHidden() and area.x.tolist() == [1, 2, 3, 4, 5]
+    window.traces.moved.emit(3.2)
+    wait(lambda: window.images[0].shown[0] == 2 and window.traces.area_cursor.value() == 3)
 
 
 def test_the_program_opens_and_reports(recording, app):
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     code = ("import sys\nfrom PySide6.QtCore import QTimer\nimport calliopy.dataviewer.__main__ as m\n"
             "import calliopy.dataviewer as d\nopen_viewer = d.open_viewer\n"
-            "def quick(paths):\n    w = open_viewer(paths)\n    QTimer.singleShot(1000, w.close)\n    return w\n"
+            "def quick(paths, **more):\n    w = open_viewer(paths, **more)\n    QTimer.singleShot(1000, w.close)\n    return w\n"
             "d.open_viewer = quick\nsys.exit(m.main(sys.argv[1:]))")
     done = subprocess.run([sys.executable, "-c", code, str(recording)], env=env, check=False,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and "Traceback" not in done.stderr, done.stderr
     with pytest.raises(ValueError):
         launch_viewer([])
+
+
+def test_launch_passes_the_registration_on(monkeypatch):
+    pytest.importorskip("imageio_ffmpeg")
+    called = []
+    monkeypatch.setattr("subprocess.Popen", called.append)
+    launch_viewer(["a.bin"], adata_file="x.mat", stack_ids=[np.int64(6), 7])
+    assert called[0][3:] == ["--adata=x.mat", "--stacks=6,7", "a.bin"]

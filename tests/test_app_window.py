@@ -204,7 +204,7 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
     code = [None]
     monkeypatch.setattr("calliopy.app._window.launch_viewer",
-                        lambda files: opened.append([f.name for f in files]) or Viewer(code[0]))
+                        lambda files, **registration: opened.append([f.name for f in files]) or Viewer(code[0]))
     win = open_window()
     choose(win, exp=30)
     win.files_list.choose([0, 1])

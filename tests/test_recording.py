@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from calliopy.data import FrameSeries, open_recording
+from calliopy.io import save_mat
 
 START, STOP = 1.0, 9.0  # shutter, in s of 10
 
@@ -145,6 +146,62 @@ def test_video_with_the_times_beside_it(tmp_path):
     np.testing.assert_allclose(body.times, START + np.array([0, 100, 300, 400, 500, 600]) / 1000, atol=0.002)
     assert (eye.image(3) == 30).all() and eye.image(3).shape == (4, 8) and eye.data[:, :, 1:3].shape == (4, 8, 2)
     assert not odd.linked and rec.problems == ["odd: not linked, there is no S1-T7_odd_times.csv"]
+
+
+def _registered_recording(tmp_path, n_layers=1, line_shift=2):
+    """Two files of one experiment, S1-T6 and S1-T7, with an adata file. Returns the truth."""
+    rng = np.random.default_rng(3)
+    truth = rng.integers(100, 1000, (24, 32)).astype(np.int16)
+    shifts = {}
+    for stack in (6, 7):
+        folder = tmp_path / str(stack)
+        folder.mkdir()
+        path = _aux(folder, 1000.0, **_signals(1000.0))
+        for f in (path, path.with_suffix(".ach")):
+            f.rename(tmp_path / f.name.replace("T7", f"T{stack}"))
+        by = rng.integers(-3, 4, (80, 2))
+        # MATLAB's rows 1, 3, ... were recorded line_shift columns too far left
+        lines = truth.copy()
+        lines[0::2] = np.roll(lines[0::2], -line_shift, axis=1)
+        frames = np.stack([np.roll(lines, tuple(b), axis=(0, 1)) for b in by])
+        (tmp_path / f"S1-T{stack}_ch525.bin").write_bytes(np.array(truth.shape, "<i2").tobytes() + frames.tobytes())
+        if n_layers > 1:
+            (tmp_path / f"S1-T{stack}_ch525.ini").write_text(f'[main]\npiezo.nbrlayers = "{n_layers}"\n')
+        shifts[stack] = by
+    every = np.concatenate([shifts[6], shifts[7]]).astype(float)
+    dx, dy, template = (np.empty(n_layers, dtype=object) for _ in range(3))
+    for k in range(n_layers):
+        dx[k], dy[k], template[k] = every[k::n_layers, :1], every[k::n_layers, 1:], truth.astype(float)
+    save_mat(tmp_path / "Adata-S1-T6.mat", {"dx": dx[None], "dy": dy[None], "template": template[None],
+                                            "nbr_frames": np.array([[80.0, 80.0]])})
+    return truth
+
+
+@pytest.mark.parametrize("n_layers", [1, 4])
+def test_images_as_registered(tmp_path, n_layers):
+    truth = _registered_recording(tmp_path, n_layers)
+    rec = open_recording(tmp_path / "S1-T7.lvd", adata_file=tmp_path / "Adata-S1-T6.mat", stack_ids=[6, 7])
+    assert rec.problems == [] and len(rec.series) == n_layers
+    inner = (slice(4, -4), slice(6, -6))
+    for s in rec.series.values():
+        assert s.line_shift == 2
+        for k in (0, 7, 19):
+            np.testing.assert_array_equal(s.image(k, registered=True)[inner], truth[inner])
+            assert not np.array_equal(s.image(k)[inner], truth[inner])
+        np.testing.assert_array_equal(s.images(5, 9, registered=True)[:, :, 2][inner], truth[inner])
+
+
+def test_a_registration_that_does_not_fit(tmp_path):
+    _registered_recording(tmp_path)
+    path, adata = tmp_path / "S1-T7.lvd", tmp_path / "Adata-S1-T6.mat"
+    rec = open_recording(path, adata_file=adata)  # one stack ID, two in the file
+    assert "shown as recorded" in rec.problems[0] and rec.series["ch525"].shifts is None
+    rec = open_recording(path, adata_file=adata, stack_ids=[6, 7], nbr_piezo_layers=2)
+    assert len(rec.problems) == 2 and all("does not fit" in p for p in rec.problems)
+    rec = open_recording(path, adata_file=tmp_path / "none.mat", stack_ids=[6, 7])
+    assert rec.problems == [] and rec.series["ch525"].shifts is None
+    s = rec.series["ch525"]
+    np.testing.assert_array_equal(s.image(3, registered=True), s.image(3))
 
 
 def test_only_the_chosen_files(tmp_path):

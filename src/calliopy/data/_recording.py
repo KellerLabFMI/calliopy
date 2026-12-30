@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from ..io import (
+    Adata,
     load_ach_chans,
     load_bin,
     load_eye_monitor_data,
@@ -31,6 +32,7 @@ from ..io import (
 from ..preprocessing import get_frame_times
 from ..twophoton import get_iframe_times
 from ..widefield import frame_times_widefield
+from ..widefield._frames import shift_data
 
 __all__ = ["FrameSeries", "Recording", "open_recording"]
 
@@ -50,18 +52,27 @@ class FrameSeries:
     read-only memory map where the file allows it. ``times``: float64 ``(frames,)``, the start of
     each frame in seconds from the first aux sample; NaN where it is not known. ``period``: median
     distance of the frames in seconds, NaN if unknown.
+
+    ``shifts``: ``(frames, 2)`` rows and columns by which the registration of the adata file moves each
+    frame (``dx``, ``dy``, as in calliope ``shift_data.m``), NaN for frames that were not
+    registered; None without a registration. ``line_shift``: columns by which it moves the rows
+    0, 2, 4, ... (:func:`calliopy.data.correct_line_shift`).
     """
 
     name: str
     kind: str
     data: np.ndarray
     times: np.ndarray
+    shifts: np.ndarray | None = None
+    line_shift: int = 0
     period: float = field(init=False)
 
     def __post_init__(self) -> None:
         self.times = np.asarray(self.times, dtype=np.float64).ravel()
         if self.times.size != self.n_frames:
             raise ValueError(f"{self.name}: {self.times.size} times for {self.n_frames} frames")
+        if self.shifts is not None and np.shape(self.shifts) != (self.n_frames, 2):
+            raise ValueError(f"{self.name}: {np.shape(self.shifts)[0]} shifts for {self.n_frames} frames")
         known = np.isfinite(self.times)
         self._known = np.flatnonzero(known)
         self._sorted = self.times[known]
@@ -90,11 +101,25 @@ class FrameSeries:
             return None
         return int(self._known[k])
 
-    def image(self, frame: int) -> np.ndarray:
-        """A copy of the 0-based ``frame``; only this one is read from the file."""
+    def image(self, frame: int, *, registered: bool = False) -> np.ndarray:
+        """A copy of the 0-based ``frame``; only this one is read from the file. ``registered``: moved
+        as in the registration, if there is one."""
         if not 0 <= frame < self.n_frames:
             raise IndexError(f"{self.name}: no frame {frame}, there are {self.n_frames}")
+        if registered and self.shifts is not None:
+            return self.images(frame, frame + 1, registered=True)[:, :, 0]
         return np.array(self.data[:, :, frame])
+
+    def images(self, first: int, last: int, *, registered: bool = False) -> np.ndarray:
+        """A copy of the frames from ``first`` up to, without, ``last`` (0-based), ``(rows, columns, frames)``."""
+        block = np.array(self.data[:, :, first:last])
+        if not registered or self.shifts is None or not block.size:
+            return block
+        by = np.nan_to_num(self.shifts[first:last])
+        block = shift_data(block, by[:, 0], by[:, 1])
+        if self.line_shift:
+            block[0::2] = np.roll(block[0::2], self.line_shift, axis=1)
+        return block
 
 
 @dataclass
@@ -137,7 +162,7 @@ class Recording:
 
 class _Video:
     """An ``.avi`` file as ``(rows, columns, frames)`` uint8 in gray, for the indexing that is needed
-    here: ``[:, :, frame]`` and ``[:, :, first:last]``. An image is decoded when it is asked for."""
+    here: ``[rows, columns, frame]`` and ``[rows, columns, first:last]``. An image is decoded when it is asked for."""
 
     def __init__(self, path: Path):
         from ..behavior._avi import AviFrames
@@ -147,10 +172,10 @@ class _Video:
         self.shape = (rows, columns, n)
 
     def __getitem__(self, key):
-        *_, frames = key
+        rows, columns, frames = key
         if isinstance(frames, slice):
-            return np.stack([self[:, :, k] for k in range(*frames.indices(self.shape[2]))], axis=2)
-        return np.round(self._frames.frame(int(frames)).mean(axis=2)).astype(np.uint8)
+            return np.stack([self[rows, columns, k] for k in range(*frames.indices(self.shape[2]))], axis=2)
+        return np.round(self._frames.frame(int(frames))[rows, columns].mean(axis=2)).astype(np.uint8)
 
 
 def _video_times(path: Path, n: int) -> np.ndarray:
@@ -212,6 +237,66 @@ def _match_scanner(starts: np.ndarray, n: int, name: str, problems: list[str]) -
     return np.full(n, np.nan)
 
 
+def _line_shift(series: FrameSeries, template: np.ndarray, registered: int, n: int = 50) -> int:
+    """The line shift that is in the ``template`` of an adata file, which is the mean of the images after
+    the correction. Found by comparing it with the mean of ``n`` of the ``registered`` images
+    without it."""
+    frames = np.unique(np.linspace(0, registered - 1, n).astype(int))
+    mean = np.mean([series.image(int(k), registered=True) for k in frames], axis=0, dtype=np.float64)[0::2]
+    lines = np.asarray(template, dtype=np.float64)[0::2]
+    both = np.fft.rfft(lines - lines.mean()) * np.conj(np.fft.rfft(mean - mean.mean()))
+    columns = mean.shape[1]
+    best = int(np.argmax(np.fft.irfft(both.sum(axis=0), n=columns)))
+    return best - columns if best > columns // 2 else best
+
+
+def _add_registration(rec: Recording, adata_file: Path, stack_ids: Sequence[int]) -> None:
+    """Give the two-photon series the shifts of an adata file; what does not fit is a problem."""
+    if not adata_file.is_file() or not (scanned := [s for s in rec.series.values() if s.kind == "two-photon"]):
+        return
+    def cells(value) -> list[np.ndarray]:
+        value = np.asarray(value)
+        one = value.ravel(order="F") if value.dtype == object else [value]
+        return [np.asarray(v, dtype=np.float64) for v in one]
+
+    log.info("reading the registration in %s", adata_file.name)
+    try:
+        adata = Adata(adata_file)
+        if not {"dx", "dy", "nbr_frames"} <= set(adata.variables):
+            return
+        dx, dy = cells(adata["dx"]), cells(adata["dy"])
+        templates = cells(adata["template"]) if "template" in adata.variables else []
+        counts = np.ravel(np.asarray(adata["nbr_frames"], dtype=np.float64)).astype(np.int64)
+    except (OSError, ValueError, KeyError, AttributeError) as err:
+        rec.problems.append(f"the registration cannot be read from {adata_file.name}: {err}")
+        return
+    ids = [int(i) for i in stack_ids]
+    found = re.search(r"T(\d+)$", rec.path.stem)
+    if found is None or int(found[1]) not in ids or len(ids) != counts.size:
+        rec.problems.append(f"{adata_file.name} has a registration of {counts.size} files, the experiment has "
+                            f"{len(ids)}; images shown as recorded")
+        return
+    k = ids.index(int(found[1]))
+    n_layers = len(dx)
+    start, n = int(counts[:k].sum()) // n_layers, int(counts[k]) // n_layers
+    for s in scanned:
+        layer = int(s.name.rsplit(" layer ", 1)[1]) - 1 if " layer " in s.name else 0
+        layers = max(int(o.name.rsplit(" layer ", 1)[1]) if " layer " in o.name else 1 for o in scanned)
+        fits = layers == n_layers and dx[layer].size == dy[layer].size == int(counts.sum()) // n_layers
+        if not fits or n == 0:
+            rec.problems.append(f"{s.name}: the registration in {adata_file.name} does not fit the file; "
+                                "shown as recorded")
+            continue
+        shifts = np.full((s.n_frames, 2), np.nan)
+        m = min(n, s.n_frames)
+        shifts[:m] = np.stack([np.ravel(d[layer], order="F")[start : start + m] for d in (dx, dy)], axis=1)
+        s.shifts = shifts
+        if layer < len(templates) and templates[layer].shape == s.data.shape[:2]:
+            s.line_shift = _line_shift(s, templates[layer], m)
+        if m < s.n_frames:
+            rec.problems.append(f"{s.name}: only the first {m} of {s.n_frames} frames are registered")
+
+
 def open_recording(
     aux_file: str | os.PathLike,
     *,
@@ -220,6 +305,8 @@ def open_recording(
     shutter_channel: str = "Shutter",
     camera_channel: str = "CamExp",
     nbr_piezo_layers: int | None = None,
+    adata_file: str | os.PathLike | None = None,
+    stack_ids: Sequence[int] | None = None,
 ) -> Recording:
     """Open the files of one stack ID, with the time of every image on the aux clock.
 
@@ -242,6 +329,12 @@ def open_recording(
         first aux channel is taken when there is no channel ``shutter_channel``, as in MATLAB.
     nbr_piezo_layers : int, optional
         Default: ``piezo.nbrlayers`` of the ``.ini`` file beside each ``.bin`` file, 1 without it.
+    adata_file : path, optional
+        The adata file of the experiment. If it has a two-photon registration, the series get its
+        ``shifts`` and ``line_shift``, for ``image(..., registered=True)``. It need not exist.
+    stack_ids : sequence of int, optional
+        All stack IDs of the experiment in the order of the ExpLog, which is that of the frames in the
+        adata file. Default: only this one.
 
     Returns
     -------
@@ -269,7 +362,7 @@ def open_recording(
     -----------------------
     - ``get_iframe_times.m`` adds milliseconds to aux samples, which is right only at 1000 samples
       per second. Here the times are in seconds and hold for every rate.
-    - Two-photon images are as recorded: not registered, lines not shifted. The number of
+    - Two-photon images are as recorded, unless they are asked for as registered. The number of
       frames is that of the file, not that in the adata file.
     - Where ``load_exp`` stops or cuts the data because frames and aux signal do not match,
       the images are kept and those that cannot be placed have no time.
@@ -390,6 +483,9 @@ def open_recording(
             return shutter_opens() + _video_times(p, n) / 1000
 
         add(name, "video", data, times_or_none(name, data.shape[2], start_signal))
+    if adata_file is not None:
+        own = re.search(r"T(\d+)$", aux_file.stem)
+        _add_registration(rec, Path(adata_file), stack_ids if stack_ids is not None else [int(own[1])] if own else [])
     for line in problems:
         log.warning("%s: %s", aux_file.stem, line)
     return rec
