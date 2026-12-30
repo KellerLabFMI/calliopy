@@ -8,23 +8,29 @@ import logging
 
 def main(argv=None) -> int:
     """Command line entry point (see ``python -m calliopy --help``)."""
-    from .app._site import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR
-
     p = argparse.ArgumentParser(
         prog="python -m calliopy",
         description="calliopy (Data tab): browse experiments by user, project and mouse, "
                     "register them, calculate activity and check adata.")
     p.add_argument("--raw-data-dir", metavar="DIR",
-                   help=f"raw data root <root>/<user>/<animal>/S1-T... (default: ${ENV_RAW_DATA_DIR})")
+                   help="raw data root <root>/<user>/<animal>/S1-T... (default: $CALLIOPY_RAW_DATA_DIR)")
     p.add_argument("--adata-dir", metavar="DIR",
-                   help=f"adata root <root>/<user>/<animal>/Adata-S1-T<exp>.mat (default: ${ENV_ADATA_DIR})")
+                   help="adata root <root>/<user>/<animal>/Adata-S1-T<exp>.mat (default: $CALLIOPY_ADATA_DIR)")
     p.add_argument("--explog", metavar="FILE",
-                   help=f"ExpLog SQLite file or ExpLog MAT-file (default: ${ENV_EXPLOG})")
+                   help="ExpLog SQLite file or ExpLog MAT-file (default: $CALLIOPY_EXPLOG)")
     p.add_argument("--present-stacks-only", action="store_true",
                    help="start with 'process present stacks only' checked (missing='skip')")
     p.add_argument("--quiet", action="store_true", help="log warnings only")
     args = p.parse_args(argv)
-    from .app._site import Site
+    try:
+        from .symbol import open_calliopy
+
+        open_calliopy()  # before calliopy.app is imported, which takes longest
+    except ModuleNotFoundError as err:
+        if (err.name or "").partition(".")[0] not in ("PySide6", "shiboken6", "pyqtgraph"):
+            raise
+        p.error(f"the window needs the extra 'gui' (README.md): {err}")
+    from .app import Site, run
 
     try:
         site = Site.from_env(raw_data_dir=args.raw_data_dir, adata_dir=args.adata_dir, explog=args.explog)
@@ -39,13 +45,6 @@ def main(argv=None) -> int:
             "the adata folder does not exist yet: %s (it is created when data are registered)", site.adata_dir)
     if site.explog is not None and not site.explog.is_file():
         p.error(f"the ExpLog file does not exist: {site.explog}")
-
-    try:
-        from .app._window import run
-    except ModuleNotFoundError as err:
-        if (err.name or "").partition(".")[0] not in ("PySide6", "shiboken6", "pyqtgraph"):
-            raise
-        p.error(f"the window needs the extra 'gui' (README.md): {err}")
 
     run(site, missing="skip" if args.present_stacks_only else "error", block=True)
     return 0

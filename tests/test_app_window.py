@@ -366,7 +366,7 @@ class FakeAccount:
 
 def signed(site, *who, **kw):  # noqa: F811
     fake = FakeAccount(*who)
-    site.account = kpkg.Account(fake.sign_in, kw.get("sign_out", fake.sign_out))
+    site.account = kpkg.Account(fake.sign_in, kw.get("sign_out", fake.sign_out), kw.get("user"))
     return fake
 
 
@@ -431,6 +431,29 @@ def test_sign_in_as_someone_else(open_window, site):  # noqa: F811
     assert win.session.mouse == "AA_1" and state(win, "load") == "normal"
     win.sign_in_button.click()  # nobody signs in: the name of the last person does not stay
     assert win.signed_in_as == "" and state(win, "load") == "disabled"
+
+
+def test_own_user_is_selected_after_signing_in(open_window, site):  # noqa: F811
+    signed(site, "usera@lab", "userb@lab", "gone@lab", user=lambda who: who.partition("@")[0])
+    win = open_window()
+    assert win.session.user == win.user_box.text() == "usera" and win.session.project and win.session.mice
+    choose(win, user="userb")  # the data of others can still be shown
+    assert win.session.user == win.user_box.text() == "userb"
+    win.sign_in()  # the same person again, for example after an error: nothing is changed
+    assert win.session.user == "userb"
+    win.user_box.set_text("usera")
+    win.on_user()
+    win.sign_in_button.click()  # someone else
+    assert win.signed_in_as == "userb@lab" and win.session.user == win.user_box.text() == "userb"
+    win.sign_in_button.click()  # not in the list: the selection stays, no error
+    assert win.signed_in_as == "gone@lab" and win.session.user == "userb" and errors(win) == []
+
+
+def test_own_user_who_is_not_in_the_list(open_window, site):  # noqa: F811
+    signed(site, "gone@lab", user=lambda who: who.partition("@")[0])
+    win = open_window()
+    assert win.session.user == win.user_box.text() == win.session.users[0] and errors(win) == []
+    assert "no user gone in the list" in info_text(win)
 
 
 def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypatch):  # noqa: F811

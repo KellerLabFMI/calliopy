@@ -37,6 +37,10 @@ On Windows, double-click `calliopy.bat` in the clone. It needs [uv](https://docs
 first start. `CALLIOPY_RAW_DATA_DIR`, `CALLIOPY_ADATA_DIR` and `CALLIOPY_EXPLOG` say where the data are; so do the options of
 `uv run python -m calliopy --help`, which starts the window on other systems.
 
+Windows shows no icon of its own for a `.bat` file. The first start therefore makes a shortcut `calliopy` in the same folder,
+which has the symbol of calliopy and starts the same file. The symbol is a calliope hummingbird (`src/calliopy/symbol.py`): it
+opens its wing while the program is loaded and folds it at the end. A click ends the animation.
+
 A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
 beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
 

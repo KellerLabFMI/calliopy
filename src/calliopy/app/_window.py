@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
+from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
 from ..io import Adata
@@ -149,7 +150,9 @@ class CalliopyWindow(qt.Window):
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
         self.viewers: list[subprocess.Popen] = []  # data viewers that were opened
+        self.animation = False  # the bird folds its wings at the end
         self.signed_in_as = ""
+        self._shown_for = ""  # person whose own user was selected after signing in
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, QFrame] = {}
         self.last_problem: report.Problem | None = None
@@ -629,6 +632,7 @@ class CalliopyWindow(qt.Window):
             self.status.setText("")
             self.notify("explog", "")
             self.refresh()
+            self._select_own_user()
 
         def failed(err):
             self.explog_problem = f"ExpLog cannot be used: {err}"
@@ -640,6 +644,19 @@ class CalliopyWindow(qt.Window):
 
         self.signed_in_as = ""
         self.run_job("Signing in", work, done, failed)
+
+    def _select_own_user(self) -> None:
+        """Select the user of the person who has signed in. Signing in again as the same person changes nothing."""
+        own, person = self.session.site.account.user, self.signed_in_as
+        if own is None or person == self._shown_for:
+            return
+        self._shown_for = person
+        name = own(person)
+        if name not in self.session.users[1:]:
+            log.info("no user %s in the list, please select one", name)
+            return
+        self.user_box.set_text(name)
+        self.on_user()
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
@@ -1341,6 +1358,8 @@ class CalliopyWindow(qt.Window):
 
         matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
         super().mainloop()
+        if self.animation:
+            symbol.play(closing=True)
 
     def closeEvent(self, event) -> None:
         """Close the figure windows and data viewers too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
@@ -1375,7 +1394,8 @@ class CalliopyWindow(qt.Window):
 
 
 def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=None,
-        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True) -> CalliopyWindow:
+        missing: str = "error", block: bool = True, dialogs=None, threaded: bool = True,
+        animation: bool = False) -> CalliopyWindow:
     """Open the calliopy window, MATLAB ``kalliope``.
 
     Parameters
@@ -1393,6 +1413,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         Replacement dialog object (tests).
     threaded : bool, default True
         Run long steps in a worker thread.
+    animation : bool, default False
+        Show the bird that folds its wings after the last window was closed.
 
     Returns
     -------
@@ -1415,6 +1437,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         session.startup()
     qt.application()
     win = CalliopyWindow(session, dialogs=dialogs, threaded=threaded)
+    win.animation = animation
     win.show()
     if site.account is not None:
         win.sign_in()

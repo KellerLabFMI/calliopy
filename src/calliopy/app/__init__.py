@@ -63,7 +63,7 @@ __all__ = [
 
 
 def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="error", block=True,
-        dialogs=None, threaded=True):
+        dialogs=None, threaded=True, animation=True):
     """Open the calliopy window (Data tab), MATLAB ``kalliope``.
 
     ``site`` is a :class:`Site`; without it the locations come from ``raw_data_dir``,
@@ -72,11 +72,17 @@ def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="e
     starts with "process present stacks only" checked; ``block=False`` returns without
     running the event loop (:meth:`CalliopyWindow.mainloop` does it). Returns the
     :class:`CalliopyWindow`. PySide6 is imported only when this is called.
+    ``animation=False`` leaves out the bird that opens before the window is there and folds after it.
     """
+    if site is None:
+        site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
+    if animation:
+        from ..symbol import open_calliopy
+
+        open_calliopy()
     from ._window import run as _run
 
-    return _run(site, raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog, missing=missing, block=block,
-                dialogs=dialogs, threaded=threaded)
+    return _run(site, missing=missing, block=block, dialogs=dialogs, threaded=threaded, animation=animation)
 
 
 def __getattr__(name):

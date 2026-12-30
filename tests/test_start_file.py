@@ -45,3 +45,18 @@ def test_shared_installation(clone):
     (shared / "start.cmd").write_text(f'@echo SHARED %*\n@(for /l %%i in (1,1,99) do @echo @echo CHANGED) > "{clone / "calliopy.bat"}"\n')
     said = start(clone, "--no-update")[1]
     assert "SHARED --no-update" in said and "UV" not in said and "CHANGED" not in said
+
+
+def test_shortcut_with_the_icon(clone):
+    """Made by the first start, also in a folder with a space and brackets; one that is there stays as it is."""
+    said = start(clone)[1]
+    link = clone / "calliopy.lnk"
+    assert link.is_file() and "UV" in said
+    ask = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); $s.TargetPath; $s.WorkingDirectory; $s.IconLocation"
+    told = subprocess.run(["powershell", "-NoProfile", "-Command", ask], env={**os.environ, "LINK": str(link)},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
+    assert Path(told[0]).samefile(clone / "calliopy.bat") and Path(told[1]).samefile(clone)
+    assert told[2].endswith(r"calliopy\src\calliopy\calliopy.ico,0") and (BAT.parent / "src/calliopy/calliopy.ico").is_file()
+    link.write_bytes(b"own")
+    start(clone)
+    assert link.read_bytes() == b"own"

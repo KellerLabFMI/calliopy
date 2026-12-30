@@ -68,10 +68,14 @@ class Account:
     ``sign_out`` forgets the person, so that the next ``sign_in`` asks again; without it the
     calliopy window has no button for signing in as someone else. The window calls both in a
     worker thread.
+    ``user`` turns the name from ``sign_in`` into the person's user name in the ExpLog; the window
+    then starts with that user selected. Without it, or if the ExpLog does not list the user,
+    nobody is selected.
     """
 
     sign_in: Callable[[], str]
     sign_out: Callable[[], None] | None = None
+    user: Callable[[str], str] | None = None
 
 
 @dataclass(frozen=True)
