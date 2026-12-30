@@ -558,11 +558,8 @@ class TwoPhotonPage(QWidget):
         x = np.arange(1, c.n_frames + 1)
         for k, curves in enumerate(self.new_curves):
             on = self.new is not None and k in self.new[2]
-            for curve, d in zip(curves, self.new[:2] if on else ([], [])):
-                curve.setData(x, d[k][:, 0])
-            if not on:
-                for curve in curves:
-                    curve.setData([], [])
+            for curve, d in zip(curves, self.new[:2] if on else (None, None), strict=True):
+                curve.setData(x if on else [], d[k][:, 0] if on else [])
         others = [e for e in self.window_.chosen() if e != c.exp_id]
         if others and ok and by_layer:
             text += " The other chosen experiments are fixed in the same way" + (
@@ -584,16 +581,13 @@ class TwoPhotonPage(QWidget):
     def apply(self) -> None:
         method, ids = self.methods.checkedId(), self.window_.chosen()
         if method == JUMPS:
-            layers = {self.check.exp_id: self.chosen_layers()}
-            one = {"limit": float(self.limit.value())}  # the others have limits of their own
-
-            def options(e):
-                return {"source": self._source, "layers": layers, **(one if e == self.check_id else {})}
-
-            self._source, self.check_id = self._jump_source(), self.check.exp_id
-            self.window_.fix("2p - Replace jumps", ids, options)
+            shown, more = self.check.exp_id, {"source": self._jump_source()}
+            # the other experiments have limits of their own, and all of their layers that jump are fixed
+            one = {**more, "limit": float(self.limit.value()), "layers": {shown: self.chosen_layers()}}
+            self.window_.fix("2p - Replace jumps", ids, lambda e: dict(one if e == shown else more))
         elif method == COPY:
-            more = {"z_plane": self.copy_source.currentIndex(), "z_to_correct": [k for k in self.chosen_layers() if k != self.copy_source.currentIndex()]}
+            source = self.copy_source.currentIndex()
+            more = {"z_plane": source, "z_to_correct": [k for k in self.chosen_layers() if k != source]}
             self.window_.fix("2p - Replace layers", ids, lambda e: dict(more))
         elif method == OVER_TIME:
             fta = self.fta.value()
@@ -938,9 +932,9 @@ class RegistrationWindow(qt.Window):
         self.before: dict[int, dict] = {}
         self.candidates: dict[tuple[int, str], rc.Candidate] = {}
         self.current: int | None = None
+        self._held: set[int] = set()  # experiments in the list of jobs
         self._pools = ThreadPoolExecutor(1, "check-registration"), ThreadPoolExecutor(1, "check-registration-slow")
         self._waiting: dict[str, tuple[Future, Callable, Callable]] = {}
-        self._stop = False
 
         self.title_text = qt.label("", "")
         self.state = StatusDot("ok", "Ready")
@@ -1152,6 +1146,16 @@ class RegistrationWindow(qt.Window):
             self.show_exp(self.current)
         self._read_words([e for e in exp_ids if any(e == entry.exp_id for entry in self.entries)])
 
+    def jobs_changed(self) -> None:
+        """The list of jobs is another one: what has left it may have a new registration."""
+        held = set(self.owner.jobs.held([e.exp_id for e in self.entries]))
+        done, new, self._held = self._held - held, held - self._held, held
+        if done:
+            self.changed(sorted(done))
+        elif new:
+            self.show_words()
+            self._selected()
+
     # ------------------------------------------------------------------ fixes
     def fix(self, method: str, exp_ids: list[int], options: Callable[[int], dict]) -> None:
         """Put a fix of a two-photon registration into the jobs. What it replaces is kept for Undo."""
@@ -1175,7 +1179,6 @@ class RegistrationWindow(qt.Window):
             return results
 
         self.owner.add_job(FIX, f"fix {method}", exp_ids, run, self.owner._fix_reg_done)
-        self._after_adding()
 
     def undo(self, exp_id: int) -> None:
         old = self.before.get(exp_id)
@@ -1189,12 +1192,6 @@ class RegistrationWindow(qt.Window):
             return results
 
         self.owner.add_job("Undo fix of registration", "undo fix", [exp_id], run, self.owner._fix_reg_done)
-        self._after_adding()
-
-    def _after_adding(self) -> None:
-        self.show_words()
-        if self.pages.currentWidget() is self.two_photon and self.two_photon.check is not None:
-            self.two_photon.preview()
 
     def save_candidates(self) -> None:
         """Write the new widefield registrations into the adata files."""
