@@ -254,6 +254,10 @@ def test_online_response_recovers_response():
     assert isinstance(plot_online_response(res), Figure)
     with pytest.raises(ValueError):
         online_response(td, aux * 0, frame_times)
+    # one layer: MATLAB would still have put four frames side by side
+    one = online_response(td, aux, frame_times, n_frames_avg=5, nbr_piezo_layers=1)
+    assert one.trigs.tolist() == [4 * (trig_tile + 1) - 1] and one.data.shape == td.shape
+    np.testing.assert_allclose(one.response_map, 0.1)
 
 
 def test_compare_stacks():
@@ -277,13 +281,12 @@ def _rois(shape, centers):
     return [MatStruct(indices=_lin([r, r + 1], [c, c], shape).astype(float)[:, None]) for r, c in centers]
 
 
-def test_roi_positions_overwrite_across_layers():
+def test_roi_positions_of_all_layers():
     shape = (10, 10)
     l1 = _rois(shape, [(0, 0), (4, 4)])
     l2 = _rois(shape, [(8, 8)])
     pos = roi_positions([l1, l2], [shape, shape])
-    np.testing.assert_allclose(pos[:, 0], [9.5, 9])  # layer 2 overwrote column 0 (1-based)
-    np.testing.assert_allclose(pos[:, 1], [5.5, 5])
+    np.testing.assert_allclose(pos, [[1.5, 5.5, 9.5], [1, 5, 9]])  # 1-based; MATLAB lost the first
 
 
 def test_roi_similarity_and_tpi_adata_check(stack):
@@ -298,6 +301,11 @@ def test_roi_similarity_and_tpi_adata_check(stack):
     other = roi_activity(stack, _rois(shape, [(0, 0)]))
     with pytest.raises(ValueError):
         roi_similarity([rois], [shape], [other], [shape])
+    # an ROI moved in the first layer is found (in MATLAB the second layer replaced the first)
+    moved = _rois(shape, [(0, 0), (3, 2), (0, 4)])
+    assert roi_similarity([rois, rois], [shape] * 2, [moved, rois], [shape] * 2) < 0.98
+    # a layer with one ROI has no layout to compare
+    assert roi_similarity([rois, rois[:1]], [shape] * 2, [rois, rois[:1]], [shape] * 2) == pytest.approx(1)
     mt = tpi_mean_roi_traces([stack], [rois])
     assert mt[0].dtype == np.float32
     assert isinstance(plot_tpi_activity_similarity([rois], mt), Figure)
@@ -313,8 +321,8 @@ def test_tpi_adata_incomplete_and_flags(stack):
     assert "template" in tpi_adata_incomplete({**good, "template": [np.zeros(shape)]})
     assert "np" in tpi_adata_incomplete({**good, "np": [[MatStruct()]]})
     assert "Projections" in tpi_adata_incomplete({**good, "projections": None})
-    assert tpi_inspection_flags({"act_similarity": [[0.5, 1]], "roi_similarity": 0.99}) == (True, False)
-    assert tpi_inspection_flags({"act_similarity": [[1]], "roi_similarity": 0.5}) == (False, True)
+    assert tpi_inspection_flags({"act_similarity": [[0.5, 1]], "roi_similarity": 0.99}) == (False, True)
+    assert tpi_inspection_flags({"act_similarity": [[1]], "roi_similarity": 0.5}) == (True, False)
 
 
 def test_registration_failed():
@@ -412,7 +420,12 @@ def test_score_sheet_problem():
     assert score_sheet_problem(d0, obs, datetime.datetime(2024, 1, 6))
     zeros = [(d0 + datetime.timedelta(days=k), 0.0) for k in range(1, 5)]
     assert not score_sheet_problem(d0, zeros, datetime.datetime(2024, 1, 10))  # weekly mode
-    # kept MATLAB bug: a 5-day gap between observations is not flagged
+    # an earlier gap is not flagged (open question in docs/matlab_errors.md) ...
     gap = [(d0 + datetime.timedelta(days=1), 1.0), (d0 + datetime.timedelta(days=6), 1.0)]
     assert not score_sheet_problem(d0, gap, datetime.datetime(2024, 1, 7, 12))
+    # ... but the days without an observation are not days with a score of 0
+    gap0 = [(d0 + datetime.timedelta(days=1), 1.0), (d0 + datetime.timedelta(days=6), 0.0)]
+    assert score_sheet_problem(d0, gap0, datetime.datetime(2024, 1, 10))
+    assert not observation_too_late(5, [0, 0, 0]) and observation_too_late(2, [0, 0])
+    assert observation_too_late(2, [0, 0, float("nan")])
     assert observation_too_late(2, [1, 0, 0]) and not observation_too_late(5, [0, 0, 0])

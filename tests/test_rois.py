@@ -156,7 +156,7 @@ def test_roi_move_drops_pixels_and_accumulates_shift():
     assert row.indices.shape == (1, 2)
 
 
-def test_roi_label_images_and_type_quirk():
+def test_roi_label_images_and_empty_type():
     hw = (4, 4)
     a = rq.Roi(lin1([0], [0], hw), hw, type=3)
     b = rq.Roi(lin1([1], [1], hw), hw, type=None)
@@ -164,7 +164,7 @@ def test_roi_label_images_and_type_quirk():
     assert b.to_label_type_image()[1, 1] == 13  # single ROI, empty type
     stack = rq.rois_label_type_image([a, b])
     assert stack.shape == (4, 4, 2) and stack.dtype == np.uint8
-    assert stack[0, 0, 0] == 4 and stack[1, 1, 1] == 12  # array: empty type -> 12
+    assert stack[0, 0, 0] == 4 and stack[1, 1, 1] == 13  # as for a single ROI (MATLAB: 12)
     lab = rq.rois_label_image([a, b])
     assert lab[0, 0, 0] == a.rand_color_idx and lab[1, 1, 1] == b.rand_color_idx
     m = rq.rois_binary_mask([a, b])
@@ -195,8 +195,8 @@ def test_roiwf_struct_equals_flip_and_rank_image():
     assert next(iter(r.to_struct(rename_indices_as="indices_ch525"))) == "indices_ch525"
     other = rq.RoiWf(np.array([[1.0], [2.0]]), hw)
     assert r.equals(other)
-    odd = rq.RoiWf(np.array([[0.0], [3.0]]), hw)  # sum of differences is 0 -> "equal"
-    assert r.equals(odd)
+    odd = rq.RoiWf(np.array([[0.0], [3.0]]), hw)  # sum of differences is 0: equal in MATLAB
+    assert not r.equals(odd)
     r.fliplr()
     np.testing.assert_array_equal(r.indices, lin1([0, 1], [4, 4], hw))
     a = rq.RoiWf(lin1([0], [0], hw), hw, 1, allen_index=50)
@@ -220,15 +220,18 @@ def test_roiwf_channel_transforms_with_translation():
     pt = rq.RoiWf(lin1([3], [6], hw), hw)
     pt.transform_green2red(a)
     np.testing.assert_array_equal(pt.indices, lin1([3], [hw[1] - 1 - 4], hw))
-    # red2green: point branch uses the forward transform, mask branch the inverse
+    # red2green: flip, then the forward transform, for a point and a mask (MATLAB: mask inverse)
     pt2 = rq.RoiWf(lin1([3], [6], hw), hw)
     pt2.transform_red2green(a)
     np.testing.assert_array_equal(pt2.indices, lin1([3], [hw[1] - 1 - 6 + 2], hw))
     roi2 = rq.RoiWf(lin1(rr.ravel(), cc.ravel(), hw), hw)
     roi2.transform_red2green(a)
     exp2 = np.zeros(hw, bool)
-    exp2[3:5, 12 - 8 - 2 : 12 - 5 - 2] = True
+    exp2[3:5, 12 - 8 + 2 : 12 - 5 + 2] = True
     np.testing.assert_array_equal(roi2.to_binary_mask(), exp2)
+    roi2.transform_green2red(a)  # there and back
+    np.testing.assert_array_equal(roi2.indices, lin1(rr.ravel(), cc.ravel(), hw)[np.argsort(
+        lin1(rr.ravel(), cc.ravel(), hw).ravel())])
 
 
 # --------------------------------------------------------------------------- structs
@@ -338,8 +341,11 @@ def test_adjust_img_contrast_modes():
     exp = ml.matlab_cast(np.clip((img - lo) / (hi - lo), 0, 1) * 255, np.uint8)
     assert np.abs(bf.astype(int) - exp.astype(int)).max() <= 1
     cu = rq.adjust_img_contrast(img, "custom", (0.1, 0.5))
-    # limits: m + range*0.1 = 1, M*0.5 = 5 (MATLAB's upper limit, kept)
+    # limits: m + range*0.1 = 1, m + range*0.5 = 5
     assert cu[0, 10] == 0 and cu[0, 50] == 255 and cu[0, 30] == 128
+    # the same picture whatever is added to the image (MATLAB's upper limit was M*0.5)
+    shifted = rq.adjust_img_contrast(img + 64.0, "custom", (0.1, 0.5))
+    assert np.abs(shifted.astype(int) - cu.astype(int)).max() <= 1  # rounding
     with pytest.warns(UserWarning):
         c2 = rq.adjust_img_contrast(img, "custom", (0.6, 0.2))
     np.testing.assert_array_equal(c2, mm)
@@ -396,12 +402,12 @@ def test_segment_neuron():
     assert m3[2:8, 2:8].all()
 
 
-def test_valid_area_uses_first_layer_maxima():
+def test_valid_area_of_each_layer():
     dx = [np.array([1.0, -2.0, np.nan]), np.array([5.0])]
     dy = [np.array([0.0, 3.0]), np.array([0.0])]
     va = rq.valid_area(dx, dy, (10, 12))
     assert va.shape == (10, 12, 2)
-    np.testing.assert_array_equal(va[:, :, 0], va[:, :, 1])  # MATLAB quirk kept
+    assert not va[:, :, 1].any()  # shifts of 5 in 10 rows leave nothing (MATLAB: as layer 0)
     assert va[2:8, 3:9, 0].all() and va[:, :, 0].sum() == 6 * 6
     none = rq.valid_area([np.array([np.nan])], [np.array([0.0])], (5, 5))
     assert not none.any()
@@ -531,10 +537,15 @@ def test_save_rois_chronic_with_new_roi():
     np.testing.assert_array_equal(added_orig[2].shift, [[0, 0]])
     added_cur = rq.struct2rois(res.updated_rois[13][0, 0], hw)
     np.testing.assert_array_equal(added_cur[2].indices, new.indices)
-    assert res.rois_to_add[0]["titles"][0, 0] == "ORIGINAL ExpID: 13 - Z:1"
+    assert res.rois_to_add[0]["titles"][0, 0] == "ORIGINAL ExpID: 10 - Z:1"
     assert res.rois_to_add[1]["titles"][0, 0] == "CURRENT ExpID: 13 - Z:1"
     assert res.rois_to_add[0]["imgs"][0, 0].dtype == np.uint8
     assert isinstance(rq.plot_rois_to_add(res.rois_to_add, hw), Figure)
+    # a new ROI that would leave the image of the original is refused, with its number
+    edge = rq.Roi(lin1([1, 2], [40, 40], hw), hw)
+    with pytest.raises(rq.RoiSaveError, match=r"New ROI\(s\) \[4\] of Z layer 1 .* ExpID 10"):
+        rq.save_rois_chronic([[*cur_rois, edge]], roi_trans, [cur], 13, [10, 11, 12, 13], tps,
+                             filter_win_size=3)
     # fewer ROIs than the original
     with pytest.raises(rq.RoiSaveError, match="less ROIs"):
         rq.save_rois_chronic([cur_rois[:1]], roi_trans, [cur], 13, [10, 13], tps,
@@ -665,5 +676,7 @@ def test_wf_save_rois_two_channel_reset_names():
         out = rq.wf_save_rois(g, rois_ch610=r, exp_group_ids=[1, 2], current_exp_id=1,
                               template_hw=hw, roi_template_parameters=MatStruct(),
                               timepoints=tps, overwrite_policy="overwrite")
-    assert "registration_parameters_525" in out[1] and "registration_parameters_610" in out[1]
+    for ch in ("525", "610"):
+        assert out[1][f"registration_parameters_ch{ch}"]["activity_calculated"] == 0
+        assert f"registration_parameters_{ch}" not in out[1]
     assert list(out[2].ROIs[0, 0][0, 0])[:2] == ["indices_ch525", "indices_ch610"]

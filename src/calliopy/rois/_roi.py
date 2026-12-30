@@ -324,16 +324,14 @@ class RoiWf(Roi):
         return s
 
     def equals(self, other) -> bool:
-        """MATLAB ``Roi_wf.eq``: same number of indices and ``sum(a - b) == 0``.
+        """Same indices in the same order, MATLAB ``Roi_wf.eq``.
 
-        Kept as in MATLAB (suspected bug, reported): the test is on the *sum* of the index
-        differences, so ``[1, 3]`` and ``[2, 2]`` count as equal.
+        Differences from MATLAB: MATLAB tests the *sum* of the index differences, so that
+        ``[1, 3]`` and ``[2, 2]`` count as equal there (corrected).
         """
         a = _lin(self.indices)
         b = _lin(_get(other, "indices"))
-        if a.size != b.size:
-            return False
-        return bool(np.sum(a - b) == 0)
+        return bool(np.array_equal(a, b))
 
     def fliplr(self) -> RoiWf:
         """Mirror the ROI horizontally in place (``cols = img_w + 1 - cols``); returns self."""
@@ -351,11 +349,12 @@ class RoiWf(Roi):
         :mod:`calliopy.widefield`; for a legacy ``affine2d`` pass ``T.T``).
 
         One pixel: flip horizontally, then ``transformPointsForward(tform_ch_map)``, rounded.
-        Several pixels: the mask is flipped and warped with ``invert(tform_ch_map)`` onto the
-        same grid (``imwarp`` with ``'SameAsInput'``), and every non-zero output pixel is kept.
+        Several pixels: the mask is flipped and warped with ``tform_ch_map`` onto the same grid
+        (``imwarp`` with ``'SameAsInput'``), and every non-zero output pixel is kept.
 
-        Kept as in MATLAB (suspected bug, reported): the one-pixel branch applies the forward
-        transform, the mask branch the inverse.
+        Differences from MATLAB: MATLAB warped the mask with ``invert(tform_ch_map)``, the
+        direction of :meth:`transform_green2red`, so ROIs of more than one pixel were moved the
+        wrong way.
 
         Unverified: MATLAB's interpolation of a logical image in ``imwarp``; here the mask is
         interpolated bilinearly as float and every output pixel > 0 is kept.
@@ -420,7 +419,7 @@ def _transform_ch(roi: RoiWf, tform_ch_map, *, red2green: bool) -> RoiWf:
         return roi
     mask = roi.to_binary_mask().astype(np.float64)
     if red2green:
-        out = warp_image(mask[:, ::-1], a_inv, hw, order=1)
+        out = warp_image(mask[:, ::-1], a, hw, order=1)
     else:
         out = warp_image(mask, a_inv, hw, order=1)[:, ::-1]
     roi.indices = _find(out != 0)
@@ -471,12 +470,12 @@ def rois_label_type_image(rois) -> np.ndarray:
     """``rois.toLabelTypeImage()`` on an object array, as MATLAB dispatches it.
 
     :class:`Roi`: ``(H, W)`` uint8 for one ROI (``type + 1``, 13 for an empty type); for
-    N >= 2 ROIs ``(H, W, N)`` uint8 with ``type + 1`` per plane and **12** for an empty type.
+    N >= 2 ROIs ``(H, W, N)`` uint8 with the same labels, one plane per ROI.
     :class:`RoiWf`: ``(H, W)`` float64 dense ranks of the summed ``allen_index`` images (see
     :meth:`RoiWf.to_label_type_image`).
 
-    Kept as in MATLAB (suspected bug, reported): for :class:`Roi` an empty type gives 13 on a
-    single ROI but 12 in an array.
+    Differences from MATLAB: in an array an empty type gives 13, as on a single ROI (MATLAB:
+    12, the label of type 11).
     """
     seq = _seq(rois)
     if isinstance(seq[0], RoiWf):
@@ -487,7 +486,7 @@ def rois_label_type_image(rois) -> np.ndarray:
         return seq[0].to_label_type_image()
     planes = []
     for r in seq:
-        lab = 12 if _is_empty(r.type) else float(np.ravel(r.type)[0]) + 1
+        lab = 13 if _is_empty(r.type) else float(np.ravel(r.type)[0]) + 1
         img = np.zeros(r._hw, dtype=np.uint8)
         img.T.flat[_lin(r.indices) - 1] = _u8(lab)
         planes.append(img)

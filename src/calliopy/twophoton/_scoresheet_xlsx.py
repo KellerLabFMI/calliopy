@@ -344,6 +344,15 @@ def _num_at(num: np.ndarray, i: int, j: int, what: str) -> float:
     return float(num[i - 1, j - 1])
 
 
+def _total_score_row(txt: np.ndarray, name: str) -> int:
+    """Row of ``num`` (1-based) with the total scores, found by its label."""
+    first_col = [str(t) for t in txt[:, 0]] if txt.shape[1] else []
+    rows = [i + 1 for i, t in enumerate(first_col) if t == "TOTAL SCORE"]
+    if len(rows) != 1:
+        raise ValueError(f"{name}: expected one 'TOTAL SCORE' row, found {len(rows)}")
+    return rows[0] - 1
+
+
 def _last_weight(num: np.ndarray, last: int) -> float:
     """``num(19, last_data_index)``; NaN when no weight has been entered in the sheet at all, so
     that the numeric block ends above that row (MATLAB stopped with an index error)."""
@@ -598,13 +607,9 @@ def check_score_sheet_mouse(path: str | os.PathLike,
         No or several ``'TOTAL SCORE'`` rows, a start date in neither format, an unreadable
         date, or indices outside the sheet's blocks (MATLAB errors).
 
-    Notes
-    -----
-    Kept from MATLAB (suspected bug, changes the result): gaps between observations are
-    never flagged, see :func:`score_sheet_problem`.
-
     Differences from MATLAB
     -----------------------
+    - Weekly checks need three observations with a score of 0, see :func:`score_sheet_problem`.
     - Takes the score-sheet path instead of a user name and mouse resolved through the lab
       paths.
     - ``dd/mm/yyyy`` is read like ``dd.mm.yyyy``. Excel shows the ``/`` of a date format as the
@@ -620,11 +625,7 @@ def check_score_sheet_mouse(path: str | os.PathLike,
     _check_layout(xl, path.name)
     num, txt = xl.num, xl.txt
 
-    first_col = [str(t) for t in txt[:, 0]] if txt.shape[1] else []
-    rows = [i + 1 for i, t in enumerate(first_col) if t == "TOTAL SCORE"]
-    if len(rows) != 1:
-        raise ValueError(f"{path.name}: expected one 'TOTAL SCORE' row, found {len(rows)}")
-    total_score_row = rows[0] - 1
+    total_score_row = _total_score_row(txt, path.name)
 
     zeros = np.flatnonzero(num[0, :] == 0) if num.shape[0] else np.array([], dtype=int)
     num_start_ind = int(zeros[0]) + 1 if zeros.size else None
@@ -931,15 +932,6 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
 
     Notes
     -----
-    Kept from MATLAB (suspected bugs, they change the result):
-
-    - The late check takes the total scores of the last two observations *and of the new,
-      still empty column* (``num(15, L - 1:L + 1)``), not of three days. An empty total
-      makes the sum NaN, so the weekly rule then never applies; when the template holds a
-      total of 0 in the empty column, two zero scores suffice for the weekly rule.
-    - The late check and the total-score row use the fixed row 15 of ``num``, while
-      :func:`check_score_sheet_mouse` looks the row up by its label.
-
     Writing uses openpyxl: values, styles, formulas, other sheets, comments, merged cells and
     defined names are kept; the dates are written as text, as MATLAB passed them. Every formula
     is then recomputed from the new values (``_xlsx_formula``) and its result stored in the file
@@ -985,7 +977,8 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
             raise ValueError(f"{path.name}: It looks like you are trying to enter an observation "
                              "that precedes an existing observation - please fix the score "
                              "sheet manually")
-        last_3 = [_num_at(num, 15, j, "a total score") for j in range(max(3, last - 1), last + 2)]
+        score_row = _total_score_row(txt, path.name)
+        last_3 = [_num_at(num, score_row, j, "a total score") for j in range(max(3, last - 2), last + 1)]
         if observation_too_late(n_days, last_3):
             msg = _late_message(n_days, last_3)
             ok = allow_late(msg) if callable(allow_late) else bool(allow_late)

@@ -103,31 +103,28 @@ def auto_adjust_rois(rois, img, ref_img, ignore_global: bool = False) -> AutoAdj
         2-D images of the same size (e.g. filtered templates of the current and the original
         recording).
     ignore_global
-        Skip the global registration (``globalDxdy = [0, 0]``).
+        Leave the global registration out (``globalDxdy = [0, 0]``).
 
     Returns
     -------
     AutoAdjustResult
 
-    Notes
-    -----
-    Kept as in MATLAB (suspected bug, reported): with ``ignore_global`` the global shift is
-    still computed and still added to ``displacement`` and to the out-of-bounds test, although
-    ``global_dxdy`` is returned as ``[0, 0]``. The out-of-bounds test uses ``< 0`` and
-    ``> size`` (MATLAB), not ``< 1``.
+    Differences from MATLAB
+    -----------------------
+    - With ``ignore_global`` the global shift counts nowhere. MATLAB still added it to
+      ``displacement`` and to the out-of-bounds test, so an ROI could be refused because of a
+      shift that is not applied.
+    - An ROI that would touch row or column 0 is out of bounds (MATLAB tested ``< 0``; such an
+      ROI was moved and lost its pixels there).
     """
     im = np.asarray(img, dtype=np.float64)
     ref = np.asarray(ref_img, dtype=np.float64)
     if im.shape != ref.shape or im.ndim != 2:
         raise ValueError("img and ref_img must be 2-D images of the same size")
     h, w = im.shape
-    dx_f, dy_f = _register(im, ref, 0.15)
-    if ignore_global:
-        shifted = im
-        global_dxdy = np.zeros((1, 2))
-    else:
-        shifted = np.roll(im, (-int(dx_f), -int(dy_f)), axis=(0, 1))
-        global_dxdy = np.array([[dx_f, dy_f]])
+    dx_f, dy_f = (0.0, 0.0) if ignore_global else _register(im, ref, 0.15)
+    shifted = np.roll(im, (-int(dx_f), -int(dy_f)), axis=(0, 1))
+    global_dxdy = np.array([[dx_f, dy_f]])
     seq = list(rois)
     n = len(seq)
     start = np.zeros((n, 2))
@@ -159,7 +156,7 @@ def auto_adjust_rois(rois, img, ref_img, ignore_global: bool = False) -> AutoAdj
         disp[i] = (dx + dx_f, dy + dy_f)
         sx = r_x + dx + dx_f
         sy = r_y + dy + dy_f
-        oob[i, 0] = bool(np.any(sx < 0) or np.any(sx > h) or np.any(sy < 0) or np.any(sy > w))
+        oob[i, 0] = bool(np.any(sx < 1) or np.any(sx > h) or np.any(sy < 1) or np.any(sy > w))
     return AutoAdjustResult(dxdy, global_dxdy, oob, start, disp)
 
 
@@ -478,17 +475,11 @@ def exp_group(exp_id, explog_expid, explog_siteid) -> np.ndarray:
     return np.unique(e[s == site[0]])
 
 
-def _blank_like(s: Mapping) -> MatStruct:
-    return MatStruct((k, _EMPTY.copy()) for k in s)
-
-
-def _assign_gaps(items: dict) -> np.ndarray | None:
-    """MATLAB ``A(j) = s`` growth: gaps filled with empty-field structs."""
-    if not items:
-        return None
-    n = max(items) + 1
-    tmpl = next(iter(items.values()))
-    return _struct_array([items[j] if j in items else _blank_like(tmpl) for j in range(n)])
+def _check_new_rois_fit(out_of_bounds: np.ndarray, first_new: int, exp: int, z: int) -> None:
+    bad = [first_new + k + 1 for k in np.flatnonzero(np.ravel(out_of_bounds))]
+    if bad:
+        raise RoiSaveError(f"New ROI(s) [{_num2str(bad)}] of Z layer {z + 1} would leave the image of ExpID "
+                           f"{exp}. Nothing was saved. Move or delete them and save again.")
 
 
 def _concat(old, new) -> object:
@@ -553,20 +544,18 @@ def save_rois_chronic(rois, roi_trans, template, current_exp_id, exp_group_ids, 
     ------
     RoiSaveError
         Original without adata or ROIs, fewer ROIs than the original, or a ROI mismatch
-        (message of :func:`roi_match_message`) -- MATLAB logged it and aborted.
+        (message of :func:`roi_match_message`) -- MATLAB logged it and aborted. Also when a new
+        ROI would leave the image of one of the recordings.
 
     Notes
     -----
-    Kept as in MATLAB (suspected bugs, reported):
+    As in MATLAB, the new ROIs appended to the current recording are the auto-adjusted copies
+    coming back from the original's coordinates, not the ROIs as drawn.
 
-    - a new ROI whose adjusted position is out of bounds is skipped by assigning only the
-      other elements of the struct array, so a skipped ROI in the middle becomes a struct
-      with all fields empty and a skipped last ROI disappears;
-    - for the current recording, the appended new ROIs are the auto-adjusted copies coming
-      back from the original's coordinates, not the ROIs as drawn;
-    - the title of the original's panel uses the last ExpID of the matching loop.
-
-    Differences from MATLAB: ``aDataFile`` is not part of ``rois_to_add`` (the caller knows
+    Differences from MATLAB: a new ROI that would leave the image of a recording is refused.
+    MATLAB skipped it for that recording only, as an empty ROI or, if it was the last one, not
+    at all, so that the ROIs no longer had the same numbers in all recordings. The title of the
+    original's panel names the original (MATLAB: the last ExpID of the series). ``aDataFile`` is not part of ``rois_to_add`` (the caller knows
     the files); concatenating ROI structs with different fields raises ``RoiSaveError`` (a
     MATLAB error as well).
     """
@@ -600,7 +589,6 @@ def save_rois_chronic(rois, roi_trans, template, current_exp_id, exp_group_ids, 
             kept = items[:n_orig]
             new_rois[i] = _struct_array(kept) if kept else _EMPTY.copy()
 
-    last_exp = group[-1]
     for exp in group[1:]:
         if exp == current_exp_id:
             res = check_roi_matching(orig_rois, new_rois, roi_trans, img_hw)
@@ -630,23 +618,25 @@ def save_rois_chronic(rois, roi_trans, template, current_exp_id, exp_group_ids, 
     for i in range(nz):
         orig_f = filt(orig_templ[i])
         this_f = filt(templ[i])
-        titles_o.append(f"ORIGINAL ExpID: {last_exp} - Z:{i + 1}")
+        titles_o.append(f"ORIGINAL ExpID: {orig_id} - Z:{i + 1}")
         imgs_o.append(adjust_img_contrast(orig_f))
         add = rois_to_add_z[i] or []
         if not add:
             rois_o.append(_EMPTY.copy())
             continue
         res_a = auto_adjust_rois(add, this_f, orig_f)
-        moved = {}
+        # the ROIs move by the negative displacement: that position must be inside the image
+        fits = [move_roi_structs([s], -res_a.dxdy[j, 0], -res_a.dxdy[j, 1], -res_a.global_dxdy.ravel(),
+                                 img_hw)[0, 0]["indices"].size == np.size(s["indices"])
+                for j, s in enumerate(add)]
+        _check_new_rois_fit(~np.array(fits), len(_rois_in_layer(orig_rois[i])), orig_id, i)
+        moved = []
         for j, s in enumerate(add):
-            if res_a.is_out_of_bounds[j, 0]:
-                continue
             m = move_roi_structs([s], -res_a.dxdy[j, 0], -res_a.dxdy[j, 1],
                                  -res_a.global_dxdy.ravel(), img_hw)[0, 0]
             m["shift"] = np.zeros((1, 2))
-            moved[j] = m
-        arr = _assign_gaps(moved)
-        rois_o.append(_EMPTY.copy() if arr is None else arr)
+            moved.append(m)
+        rois_o.append(_struct_array(moved))
     r2a = [MatStruct(expID=orig_id, ROIs=_cell_row(rois_o), imgs=_cell_row(imgs_o),
                      titles=_cell_row(titles_o))]
     in_orig = rois_o
@@ -675,14 +665,10 @@ def save_rois_chronic(rois, roi_trans, template, current_exp_id, exp_group_ids, 
                 rois_e.append(_EMPTY.copy())
                 continue
             res_a = auto_adjust_rois(src, this_f, orig_f)
-            moved = {}
-            for k, s in enumerate(src):
-                if res_a.is_out_of_bounds[k, 0]:
-                    continue
-                moved[k] = move_roi_structs([s], res_a.dxdy[k, 0], res_a.dxdy[k, 1],
-                                            res_a.global_dxdy.ravel(), img_hw)[0, 0]
-            arr = _assign_gaps(moved)
-            rois_e.append(_EMPTY.copy() if arr is None else arr)
+            _check_new_rois_fit(res_a.is_out_of_bounds, len(_rois_in_layer(orig_rois[j])), exp, j)
+            rois_e.append(_struct_array([
+                move_roi_structs([s], res_a.dxdy[k, 0], res_a.dxdy[k, 1], res_a.global_dxdy.ravel(),
+                                 img_hw)[0, 0] for k, s in enumerate(src)]))
         r2a.append(MatStruct(expID=exp, ROIs=_cell_row(rois_e), imgs=_cell_row(imgs_e),
                              titles=_cell_row(titles_e)))
 

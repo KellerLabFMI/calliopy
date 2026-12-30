@@ -90,61 +90,66 @@ def tpi_adata_incomplete(adata: Any) -> str | None:
 def roi_positions(rois: Sequence[Any], template_shapes: Sequence[Sequence[int]]) -> np.ndarray:
     """ROI centroids as ``tpi_adata_check.m`` collects them.
 
-    For each layer and ROI ``k`` (0-based), column ``k`` gets the mean (row, column) of the
-    ROI's pixels, **1-based** (MATLAB ``ind2sub``). As in MATLAB, all layers write into the
-    same columns, so column ``k`` holds the ROI ``k`` of the *last* layer that has more
-    than ``k`` ROIs.
+    One column per ROI, layer after layer: the mean (row, column) of the ROI's pixels,
+    **1-based** (MATLAB ``ind2sub``).
 
     Returns
     -------
     numpy.ndarray
-        ``[2 x maxROIs]`` (row 0: mean row, row 1: mean column); an ROI without indices
+        ``[2 x nROIs]`` (row 0: mean row, row 1: mean column); an ROI without indices
         gives NaN.
+
+    Differences from MATLAB: MATLAB wrote all layers into the same columns, so that ROI ``k``
+    of a layer replaced ROI ``k`` of the layers before it.
     """
-    cols: dict[int, tuple[float, float]] = {}
+    cols: list[tuple[float, float]] = []
     for layer, shape in zip(rois, template_shapes, strict=True):
-        for k, s in enumerate(_as_items(layer)):
+        for s in _as_items(layer):
             ix = _indices(s)
             if ix.size == 0:
-                cols[k] = (np.nan, np.nan)
+                cols.append((np.nan, np.nan))
                 continue
             r, c = np.unravel_index(ix - 1, tuple(int(v) for v in shape[:2]), order="F")
-            cols[k] = (r.mean() + 1, c.mean() + 1)
-    n = max(cols) + 1 if cols else 0
-    out = np.full((2, n), np.nan)
-    for k, v in cols.items():
-        out[:, k] = v
-    return out
+            cols.append((r.mean() + 1, c.mean() + 1))
+    return np.array(cols, dtype=np.float64).reshape(-1, 2).T
 
 
 def roi_similarity(site_rois: Sequence[Any], site_template_shapes: Sequence[Sequence[int]],
                    rois: Sequence[Any], template_shapes: Sequence[Sequence[int]]) -> float:
     """ROI-layout similarity of an experiment to its site (``tpi_adata_check.m``).
 
-    The pairwise-distance matrices of the ROI centroids (:func:`roi_positions`) of the site
-    and of the experiment are compared column by column with the correlation coefficient;
-    the result is the minimum over columns.
+    In each layer, the pairwise-distance matrices of the ROI centroids (:func:`roi_positions`)
+    of the site and of the experiment are compared column by column with the correlation
+    coefficient; the result is the minimum over all columns of all layers.
 
     Raises
     ------
     ValueError
-        The two experiments have different numbers of ROI columns (MATLAB failed in
-        ``corrcoef``).
+        The two experiments have different numbers of layers, or of ROIs in a layer (MATLAB
+        failed in ``corrcoef`` when the largest numbers of ROIs differed).
 
-    Notes
-    -----
-    Kept from MATLAB (suspected bug): the layers overwrite each other's ROI positions (see
-    :func:`roi_positions`), so for multi-layer data mostly the last layer is compared.
-    Differences from MATLAB: positions and correlations are not carried over from the
-    previously checked ExpID (MATLAB did not clear ``ROIpos`` and ``dist`` between ExpIDs).
+    Differences from MATLAB
+    -----------------------
+    - Every layer is compared. In MATLAB the layers overwrote each other's ROI positions, so
+      that mostly the last layer was compared.
+    - Positions and correlations are not carried over from the previously checked ExpID
+      (MATLAB did not clear ``ROIpos`` and ``dist`` between ExpIDs).
+    - A layer with fewer than three ROIs is left out if another layer has more: with two ROIs
+      the correlation is always 1, with one it is undefined.
     """
-    p1 = roi_positions(site_rois, site_template_shapes)
-    p2 = roi_positions(rois, template_shapes)
-    if p1.shape != p2.shape:
-        raise ValueError(f"ROI counts differ: site {p1.shape[1]}, experiment {p2.shape[1]}")
-    d1 = squareform(pdist(p1.T))
-    d2 = squareform(pdist(p2.T))
-    vals = [np.corrcoef(d1[:, k], d2[:, k])[0, 1] for k in range(d1.shape[1])]
+    if len(site_rois) != len(rois):
+        raise ValueError(f"numbers of layers differ: site {len(site_rois)}, experiment {len(rois)}")
+    layers = []
+    for z, (r1, s1, r2, s2) in enumerate(zip(site_rois, site_template_shapes, rois, template_shapes,
+                                             strict=True)):
+        p1, p2 = roi_positions([r1], [s1]), roi_positions([r2], [s2])
+        if p1.shape != p2.shape:
+            raise ValueError(f"ROI counts differ in layer {z + 1}: site {p1.shape[1]}, "
+                             f"experiment {p2.shape[1]}")
+        layers.append((squareform(pdist(p1.T)), squareform(pdist(p2.T))))
+    if any(len(d1) > 2 for d1, _ in layers):
+        layers = [d for d in layers if len(d[0]) > 2]
+    vals = [np.corrcoef(d1[:, k], d2[:, k])[0, 1] for d1, d2 in layers for k in range(d1.shape[1])]
     return float(np.min(vals)) if vals else float("nan")
 
 
@@ -235,14 +240,15 @@ def tpi_adata_check(rois: Sequence[Any], data: Sequence[Any], *,
 def tpi_inspection_flags(check_raw: Any) -> tuple[bool, bool]:
     """What ``tpi_alignment_visualize.m`` shows for a failed check.
 
-    Returns ``(show_site_rois, show_activity)``. As in MATLAB, the site ROI views
-    (``check_siteROIs``) are shown when the *activity* similarity is below 0.9, and the
-    activity comparison when the *ROI* similarity is below 0.98 (the flags look swapped in
-    MATLAB; kept and reported).
+    Returns ``(show_site_rois, show_activity)``: the site ROI views (``check_siteROIs``) when
+    the ROI similarity is below 0.98, the activity comparison when the activity similarity is
+    below 0.9.
+
+    Differences from MATLAB: MATLAB showed the two the other way round.
     """
     act = np.asarray(_get(check_raw, "act_similarity"), dtype=np.float64)
     roi = float(np.asarray(_get(check_raw, "roi_similarity")))
-    return bool(np.min(act) < 0.9), bool(roi < TPI_ROI_THRESHOLD)
+    return bool(roi < TPI_ROI_THRESHOLD), bool(np.min(act) < 0.9)
 
 
 def plot_tpi_activity_similarity(rois: Sequence[Any], mean_traces: Sequence[Any]) -> Figure:

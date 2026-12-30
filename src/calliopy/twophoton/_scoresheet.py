@@ -43,9 +43,9 @@ def score_sheet_problem(start_date: datetime.date, observations: Sequence[tuple[
                         relative_to: datetime.datetime) -> bool:
     """Whether a score sheet is out of spec (``checkScoreSheetMouse.m``).
 
-    Rule: observe daily, or weekly once the total score has been 0 on the last three days
-    since the start; the last observation may be at most 1.5 days (daily) or 7 days (weekly)
-    before ``relative_to``.
+    Rule: observe daily, or weekly while the last three observations had a total score of 0.
+    The last observation may be at most 1.5 days (daily) or 7 days (weekly) before
+    ``relative_to``.
 
     Parameters
     ----------
@@ -58,38 +58,34 @@ def score_sheet_problem(start_date: datetime.date, observations: Sequence[tuple[
 
     Notes
     -----
-    Kept from MATLAB (suspected bug, changes the result): the gap between observations is
-    computed as ``start - last_observation`` instead of ``current - last_observation``; it is
-    never positive, so gaps between observations are never flagged, only the time since the
-    last observation is checked.
+    Gaps between earlier observations are not flagged, as in MATLAB. Its code was meant to flag
+    them, but computes ``start - last_observation``, which is never positive. Flagging them would
+    mark a mouse for good, because the past cannot be corrected (open in
+    ``docs/matlab_errors.md``).
+
+    Differences from MATLAB: weekly checks need three observations with a score of 0. MATLAB took
+    days without an observation as days with a score of 0.
     """
     last = start_date
-    check_daily = True
-    problem = False
-    hist: list[float] = []
+    scores: list[float] = []
     for date, score in observations:
-        dss = int(np.round(_days(date, start_date)))
-        dso = _days(start_date, last)
-        if dss > 0:
-            if len(hist) < dss:
-                hist.extend([0.0] * (dss - len(hist)))
-            hist[dss - 1] = float(score)
-        if dss > 2:
-            check_daily = sum(hist[dss - 3 : dss]) != 0
-        if (check_daily and dso > 1) or (not check_daily and dso > 7):
-            problem = True
+        if _days(date, start_date) > 0:
+            scores.append(float(score))
         last = date
-    gap = _days(relative_to, last)
-    if (check_daily and gap > 1.5) or (not check_daily and gap > 7):
-        problem = True
-    return problem
+    return _days(relative_to, last) > (7 if weekly_checks_allowed(scores) else 1.5)
+
+
+def weekly_checks_allowed(scores: Sequence[float]) -> bool:
+    """Whether the last three observations all have a total score of 0; a missing score (NaN)
+    does not count as 0."""
+    last_3 = [float(s) for s in scores][-3:]
+    return len(last_3) == 3 and all(s == 0 for s in last_3)
 
 
 def observation_too_late(n_days_since_last_observation: float, last_3_scores: Sequence[float]) -> bool:
     """``updateScoreSheet.m``'s late-entry warning: weekly checks allowed only after three
-    zero scores, else daily."""
-    zero = float(np.nansum(np.asarray(last_3_scores, dtype=np.float64))) == 0 and not np.any(
-        np.isnan(np.asarray(last_3_scores, dtype=np.float64)))
+    zero scores (:func:`weekly_checks_allowed`), else daily."""
+    zero = weekly_checks_allowed(last_3_scores)
     return (zero and n_days_since_last_observation > 7) or (not zero and n_days_since_last_observation > 1)
 
 

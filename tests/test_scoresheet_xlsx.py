@@ -230,10 +230,13 @@ def test_check_mouse_weekly_after_three_zero_days(tmp_path):
     assert check_score_sheet_mouse(p, datetime.datetime(2024, 3, 12, 1))  # > 7 days
 
 
-def test_check_mouse_kept_gap_bug(tmp_path):
-    # MATLAB compares start - last instead of current - last: a 5-day gap is not flagged
+def test_check_mouse_earlier_gap_is_not_flagged(tmp_path):
+    # open question in docs/matlab_errors.md: only the time since the last observation counts
     p = make_sheet(tmp_path / "g.xlsx", obs=[("02.03.2024", 1, 19), ("07.03.2024", 1, 19)])
     assert not check_score_sheet_mouse(p, datetime.datetime(2024, 3, 7, 12))
+    # days without an observation do not count as days with a score of 0
+    p = make_sheet(tmp_path / "h.xlsx", obs=[("02.03.2024", 1, 19), ("07.03.2024", 0, 19)])
+    assert check_score_sheet_mouse(p, datetime.datetime(2024, 3, 9, 12))
 
 
 def test_check_mouse_matches_core_and_month_names(tmp_path):
@@ -361,17 +364,20 @@ def test_update_cancel_stops_later_sheets(tmp_path):
     assert res.cancelled == late and ok.read_bytes() == before
 
 
-def test_update_kept_late_check_window(tmp_path):
-    # Kept MATLAB quirk: the late check uses the totals of the last two observations and of
-    # the new, still empty column. With a stored 0 there, two zero observations already allow
-    # weekly checks (6 days are not late) ...
+def test_update_late_check_uses_the_last_three_observations(tmp_path):
+    # MATLAB took the last two and the new, still empty column. Two scores of 0 are not enough ...
     p = make_sheet(tmp_path / "k1.xlsx", obs=[("02.03.2024", 0, 19.5), ("03.03.2024", 0, 19.5)])
     res = update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 9)})
-    assert res.success and not res.late_messages
-    # ... and with an empty total in the new column the sum is NaN: daily rule, 2 days late
+    assert res.cancelled == p
+    # ... three are, also if the new column has no total yet
     p = make_sheet(tmp_path / "k2.xlsx", obs=daily_obs(4, total=0), prefill_from=9)
     res = update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 7)})
-    assert res.cancelled == p
+    assert res.success and not res.late_messages
+    # a score before the last three does not count, one among them does
+    p = make_sheet(tmp_path / "k3.xlsx", obs=daily_obs(1, total=2) + daily_obs(4, total=0)[1:])
+    assert update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 9)}).success
+    p = make_sheet(tmp_path / "k4.xlsx", obs=daily_obs(2, total=2)[:2] + daily_obs(4, total=0)[2:])
+    assert update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 9)}).cancelled == p
 
 
 def test_update_write_failure_is_logged_and_next_sheet_written(tmp_path, monkeypatch):

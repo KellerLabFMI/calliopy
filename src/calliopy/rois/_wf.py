@@ -251,10 +251,10 @@ def wf_save_rois(rois, *, exp_group_ids, current_exp_id, template_hw,
     versions compared shapes strictly and always failed for the one-pixel reference ROIs of
     files read with ``squeeze_scalars=True``).
 
-    Kept as in MATLAB (suspected bug, reported): for two-channel data with activity already
-    calculated, the reset registration parameters are written to new variables
-    ``registration_parameters_525`` and ``registration_parameters_610`` instead of
-    ``registration_parameters_ch525`` / ``_ch610``; they are returned under those names.
+    Differences from MATLAB: for two-channel data with activity already calculated, the reset
+    registration parameters are ``registration_parameters_ch525`` / ``_ch610``. MATLAB wrote
+    them to new variables ``registration_parameters_525`` / ``_610``, so the file still said that
+    the activity was calculated, although the ROIs were new.
     """
     group = [int(v) for v in np.ravel(exp_group_ids)]
     if len(group) > 1 and current_exp_id != group[0]:
@@ -317,8 +317,8 @@ def wf_save_rois(rois, *, exp_group_ids, current_exp_id, template_hw,
                 if float(np.ravel(rp5["activity_calculated"])[0]):
                     rp5["activity_calculated"] = 0.0
                     rp6["activity_calculated"] = 0.0
-                    v["registration_parameters_525"] = rp5
-                    v["registration_parameters_610"] = rp6
+                    v["registration_parameters_ch525"] = rp5
+                    v["registration_parameters_ch610"] = rp6
             elif float(np.ravel(rp["activity_calculated"])[0]):
                 rp["activity_calculated"] = 0.0
                 v["registration_parameters"] = rp
