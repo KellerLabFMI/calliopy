@@ -34,7 +34,7 @@ from .. import _qt as qt
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from . import _persist
 from ._load import _struct_items, var_names
-from ._session import RoiQuestSession
+from ._session import EEG_RING_TEMPLATE_FILE, RoiQuestSession
 from ._site_window import CellImage, limits, outline_path
 
 __all__ = ["WidefieldSite", "WidefieldWindow"]
@@ -101,6 +101,8 @@ class WidefieldSite:
         """Take the ROIs of a template file. They are placed as soon as there are two points."""
         from calliopy.widefield import load_roi_template
 
+        if Path(path).name == EEG_RING_TEMPLATE_FILE:
+            raise ValueError("This template is for EEG electrodes, which are moved one by one. Use RoiQuest for it.")
         names = tuple(str(r["name"]) for r in _struct_items(load_roi_template(path)["ROIs"])[:2])
         self.template, self.names = Path(path), names
         self._from_template()

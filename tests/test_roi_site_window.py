@@ -20,6 +20,7 @@ from test_roi_site import (  # noqa: F401
     with_activity,
 )
 
+from calliopy.io import read_history
 from calliopy.roiquest import _site
 from calliopy.roiquest._site_window import ALL, PARTIAL, SiteWindow
 
@@ -71,6 +72,7 @@ def test_take_the_suggestions_check_and_save(open_site, files):  # noqa: F811
     assert k in win.rows
     win.save()
     assert word(win) == "Saved" and first_roi(files[1][1], k)["present"] == 0
+    assert read_history(files[1][1])[-1].step == "Select ROIs" and len(win.backups) == 3
     again = open_site()
     assert again.site.counts() == win.site.counts() and again.pages.currentIndex() == 0
 

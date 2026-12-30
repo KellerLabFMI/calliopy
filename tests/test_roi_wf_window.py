@@ -11,6 +11,7 @@ from test_roiquest_data import WF_REF, adata_path, explog, make_roi_template, ma
 
 from calliopy.app._widefield import read_adata_tform
 from calliopy.io import MatStruct, load_mat, update_mat
+from calliopy.roiquest._session import EEG_RING_TEMPLATE_FILE
 from calliopy.roiquest._wf_window import WidefieldSite, WidefieldWindow
 
 SHIFT = np.array([[1.0, 0.0, 4.0], [0.0, 1.0, 3.0], [0.0, 0.0, 1.0]])  # 4 columns, 3 rows
@@ -116,6 +117,14 @@ def test_lost_activity_is_asked_about(open_site, folder):
     win.save()
     m = load_mat(adata_path(folder, 6))
     assert "activity" not in m["ROIs"].ravel()[0].ravel()[0] and float(np.ravel(m["registration_parameters"]["activity_calculated"])[0]) == 0
+
+
+def test_the_eeg_template_is_left_to_roiquest(open_site, folder):
+    make_roi_template(folder / EEG_RING_TEMPLATE_FILE)
+    win = open_site()
+    win.dialogs.askopenfilename = lambda *a, **k: str(folder / EEG_RING_TEMPLATE_FILE)
+    win.choose_template()
+    assert win.site.template is None and "Use RoiQuest" in win.problems.findChild(QLabel).text()
 
 
 def test_an_error_stays_on_the_window(open_site, folder):

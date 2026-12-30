@@ -203,7 +203,7 @@ class SiteWindow(qt.Window):
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
         self.backups: dict[Path, Path] = {}  # RoiQuest's: a copy of each file before it is written first
-        self.write = write if write is not None else lambda path, variables, _step: _persist.write(self, path, variables)
+        self.write = write if write is not None else lambda path, variables, step: _persist.write(self, path, variables, step=step)
         self.older, self.may_save = older, may_save
         self.site: SiteCells | None = None
         self.day = self.layer = 0
