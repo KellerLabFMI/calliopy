@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from ..data import FrameSeries
 from ..labstyle import SIZE, ProblemStrip, set_kind
 from ._export import save_png, save_tiff
-from ._panels import ImageView
+from ._panels import ImageView, link_contrast
 
 _folder = ""  # where the last file was saved
 
@@ -66,7 +66,7 @@ def export_image(parent: QWidget, problems: ProblemStrip, views: list[ImageView]
         if values:
             save_tiff(path, view.values)
         else:
-            save_png(path, view.values, view.levels, view.lut)
+            save_png(path, view.values, view.levels, view.lut, view.pixel)
     except OSError as err:
         problems.add(f"The image was not saved: {err}")
 
@@ -80,11 +80,12 @@ def add_image_exports(menu: QMenu, parent: QWidget, problems: ProblemStrip, view
 class StillsWindow(QMainWindow):
     """Images beside each other that belong to no time, for example the first and the last frames.
 
-    ``images``: title and values. With ``same_contrast`` all get that of the first.
+    ``images``: title, values, and the view of the same series, which gives contrast and proportions. With
+    ``same_place`` all of them zoom and get their contrast together.
     """
 
-    def __init__(self, title: str, name: str, images: list[tuple[str, np.ndarray]], lut: np.ndarray, *,
-                 same_contrast: bool = False, parent=None):
+    def __init__(self, title: str, name: str, images: list[tuple[str, np.ndarray, ImageView]], lut: np.ndarray, *,
+                 same_place: bool = False, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
@@ -92,26 +93,27 @@ class StillsWindow(QMainWindow):
         self.problems = ProblemStrip()
         self.views = []
         row = QHBoxLayout()
-        for caption, values in images:
-            view = ImageView(caption)
+        for caption, values, like in images:
+            view = ImageView(caption, like.square)
             view.set_colors(lut)
+            view.set_levels(*like.levels)
             view.set_values(values)
             self.views.append(view)
             row.addWidget(view)
-        if same_contrast:
-            first = self.views[0]
+        if same_place:
+            link_contrast(self.views)
             for view in self.views[1:]:
-                view.histogram.setLevels(*first.levels)
-                view.view.setXLink(first.view)
-                view.view.setYLink(first.view)
-                first.histogram.sigLevelsChanged.connect(
-                    lambda _=None, view=view: view.histogram.setLevels(*first.levels))
+                view.view.setXLink(self.views[0].view)
+                view.view.setYLink(self.views[0].view)
         middle = QWidget()
         layout = QVBoxLayout(middle)
         layout.setSpacing(SIZE["gap"])
         layout.addWidget(self.problems)
         layout.addLayout(row, 1)
         self.setCentralWidget(middle)
+        self.contrast = self.menuBar().addMenu("View").addAction("Contrast control")
+        self.contrast.setCheckable(True)
+        self.contrast.toggled.connect(lambda on: [view.show_histogram(on) for view in self.views])
         add_image_exports(self.menuBar().addMenu("Export"), self, self.problems, lambda: self.views, lambda: name)
 
 

@@ -19,7 +19,6 @@ from calliopy.app._session import (
     CHECK_REG_CHOICES,
     CalliopySession,
     _tform_matrix,
-    parse_exp_ids,
 )
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import MatStruct, save_mat
@@ -164,7 +163,7 @@ def test_exact_match_option(site):
     s.project_changed("PRA")
     s.mice_changed("AA_1")
     assert s.exp_ids.tolist() == [20, 30, 32, 10]
-    assert s.batch_exp_ids(BATCH_CHOICES[0]).tolist() == [10, 20, 30, 32, 40, 50]
+    assert s.batch_exp_ids(BATCH_CHOICES[2]).tolist() == [10, 20, 30, 32, 40, 50]
 
 
 def test_exp_selection_and_files(session):
@@ -259,25 +258,14 @@ def test_bad_options(site):
 
 
 # ---------------------------------------------------------------- batch ExpIDs
-def test_parse_exp_ids():
-    assert parse_exp_ids("[10001:10004]").tolist() == [10001, 10002, 10003, 10004]
-    assert parse_exp_ids("5, 3 9;1").tolist() == [5, 3, 9, 1]
-    assert parse_exp_ids("[1:2:7]").tolist() == [1, 3, 5, 7]
-    assert parse_exp_ids("[]").tolist() == []
-    with pytest.raises(ValueError):
-        parse_exp_ids("rm -rf")
-
-
 def test_batch_exp_ids(session):
     session.user_changed("usera")
     session.project_changed("PRA")
     session.mice_changed("AA_1")
-    assert session.batch_exp_ids(BATCH_CHOICES[0]).tolist() == [10, 20, 30, 32, 40, 50, 80]
-    assert session.batch_exp_ids(BATCH_CHOICES[1]).tolist() == [10, 20, 30, 32, 40, 50]
-    assert session.batch_exp_ids(BATCH_CHOICES[2], "[45:5:80] 31 10").tolist() == [10, 50, 80]
-    assert session.batch_exp_ids(BATCH_CHOICES[2], [70, 20]).tolist() == [20]
-    with pytest.raises(ValueError):
-        session.batch_exp_ids(BATCH_CHOICES[2])
+    session.exp_ids_changed([session.exp_ids.tolist().index(e) for e in (50, 20)])
+    assert session.batch_exp_ids("Only selected").tolist() == [20, 50]
+    assert session.batch_exp_ids("Only this animal").tolist() == [10, 20, 30, 32, 40, 50]
+    assert session.batch_exp_ids("All project experiments").tolist() == [10, 20, 30, 32, 40, 50, 80]
     with pytest.raises(ValueError):
         session.batch_exp_ids("Everything")
 
