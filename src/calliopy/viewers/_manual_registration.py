@@ -23,7 +23,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from calliopy._matlab import mround, prctile
-from calliopy.io import Adata, MatStruct, delete_mat_variables, load_mat, update_mat
+from calliopy.io import Adata, MatStruct, load_mat, write_adata
 from calliopy.widefield import compute_tform_manual, warp_image
 
 __all__ = [
@@ -410,11 +410,12 @@ def save_manual_registration(adata_path: str | PathLike, tform, *, similarity: f
     params.fraction_boundary = float(frac_boundary)
     params.status = "SUCCESS"
     params.registration_type = registration_type
-    update_mat(path, {t_name: a, p_name: params})
     written = [t_name, p_name]
     if "ROIs" in ad:
         log.info("Detected ROIs in this Adata file. Deleting them...")
-        written += delete_mat_variables(path, ["ROIs"])
+        written.append("ROIs")
+    write_adata(path, {t_name: a, p_name: params}, "Save a new widefield registration", remove=["ROIs"],
+                settings={"kind": registration_type, "similarity": round(float(similarity), 4), "boundary": float(frac_boundary)})
     log.info("Saved %s to Adata", ad.exp_id if ad.exp_id is not None else path.name)
     return written
 

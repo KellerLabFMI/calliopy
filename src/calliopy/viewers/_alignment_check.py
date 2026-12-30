@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from matplotlib.figure import Figure
 
-from calliopy.io import Adata, MatStruct, load_mat, update_mat
+from calliopy.io import Adata, MatStruct, load_mat, write_adata
 from calliopy.twophoton import (
     plot_tpi_activity_similarity,
     tpi_inspection_flags,
@@ -78,7 +78,7 @@ def set_check_raw_passed(adata_path: str | PathLike) -> MatStruct:
         raise TypeError("check_raw in the adata file is not a struct")
     check_raw = MatStruct(check_raw)
     check_raw.passed = 1.0
-    update_mat(path, {"check_raw": check_raw})
+    write_adata(path, {"check_raw": check_raw}, "Mark check as passed")
     log.info("Updated check_raw and saved to adata")
     return check_raw
 

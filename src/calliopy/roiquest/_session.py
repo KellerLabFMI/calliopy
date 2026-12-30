@@ -1237,7 +1237,7 @@ class RoiQuestSession:
         self.rois = new
         if path.name == EEG_RING_TEMPLATE_FILE:
             self.can_modify_rois = True
-            _persist.write(self, self.adata_full_path, {"is_eeg": True})
+            _persist.write(self, self.adata_full_path, {"is_eeg": True}, step="Mark as EEG")
             log.info('A variable "is_eeg" was saved to the Adata file:\n\t- %s',
                      self.adata_full_path)
         log.info("ROIs selected.")

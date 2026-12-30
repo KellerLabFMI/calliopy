@@ -719,11 +719,11 @@ class CalliopySession:
         MATLAB's ``calc_act(ExpID, ch, 1)`` keeps the projections of the old registration.
         """
         from .. import app as _k
-        from ..io import delete_mat_variables
+        from ..io import write_adata
 
         ids = [int(e) for e in exp_ids]
         for e in ids:
-            delete_mat_variables(self.site.adata_path(e), ["projections"])
+            write_adata(self.site.adata_path(e), {}, "Delete the projections of the old registration", remove=["projections"])
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch, override=True, stop_on_error=self.stop_on_error)
         return self.last_results
 
@@ -811,6 +811,17 @@ class CalliopySession:
         """Refresh the ExpIDs list after a batch (MATLAB ``updateExpIDs`` after check adata)."""
         if self.mouse:
             self.update_exp_ids()
+
+    def history(self, exp_ids: Sequence[int]) -> str:
+        """What was done to the adata files of experiments (:func:`calliopy.io.read_history`), the last change first."""
+        from ..io import history_line, read_history
+
+        parts = []
+        for e in exp_ids:
+            path = self.site.adata_path(int(e))
+            lines = [history_line(x) for x in reversed(read_history(path))] if path.is_file() else ["not registered yet"]
+            parts.append("\n".join([f"Experiment {int(e)}", *(lines or ["nothing recorded"])]))
+        return "\n\n".join(parts)
 
     def reload_adata(self) -> None:
         """MATLAB ``ReloadadataButtonPushed``: list the adata files again and recolour."""
