@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QScrollArea,
     QSplitter,
-    QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -236,10 +236,6 @@ class SiteWindow(qt.Window):
         bar = QFrame()
         set_kind(bar, "bar")
         line = QHBoxLayout(bar)
-        self.page_buttons = [qt.button("Select cells", lambda: self.show_page(0)), qt.button("Check days", lambda: self.show_page(1))]
-        for b in self.page_buttons:
-            b.setCheckable(True)
-            line.addWidget(b)
         line.addWidget(self.title_text)
         line.addStretch(1)
         for part in (self.state, self.older_button, self.undo_button, self.save_button):
@@ -256,9 +252,10 @@ class SiteWindow(qt.Window):
         days.body.addWidget(self.day_list, 1)
         days.body.addLayout(qt.field("Layer", self.layer_box))
         days.body.addWidget(self.count_text)
-        self.pages = QStackedWidget()
-        self.pages.addWidget(self._select_page())
-        self.pages.addWidget(self._check_page())
+        self.pages = QTabWidget()
+        self.pages.addTab(self._select_page(), "Select cells")
+        self.pages.addTab(self._check_page(), "Check days")
+        self.pages.currentChanged.connect(lambda _: self.refresh())
         split = QSplitter()
         split.setChildrenCollapsible(False)
         split.setHandleWidth(SIZE["gap"])
@@ -436,10 +433,7 @@ class SiteWindow(qt.Window):
     # ------------------------------------------------------------------ what is shown
     def show_page(self, k: int) -> None:
         self.pages.setCurrentIndex(k)
-        for i, b in enumerate(self.page_buttons):
-            b.setChecked(i == k)
-        if self.site is not None:
-            self.refresh()
+        self.refresh()
 
     def show_layer(self, z: int) -> None:
         self.layer = max(z, 0)
@@ -475,7 +469,7 @@ class SiteWindow(qt.Window):
                                 + "".join(f"\nLeft out: exp {e}, {why}" for e, why in site.left_out))
         self.title_text.setText(f"Site {site.experiments[0].exp_id}, {len(site.experiments)} days")
         doubts = sum(any(c.doubts()) for each in site.cells for c in each)
-        self.page_buttons[1].setText(f"Check days ({doubts})" if doubts else "Check days")
+        self.pages.setTabText(1, f"Check days ({doubts})" if doubts else "Check days")
         self.show_state()
         if self.pages.currentIndex() == 0:
             self.draw()
