@@ -142,7 +142,7 @@ def _fill_descriptions(data: dict, proj: dict | None) -> None:
 
 
 def _collect(meta_dir: Path, meta: dict | None, proj: dict | None) -> dict:
-    files = [p for p in meta_dir.iterdir() if p.is_file() and p.name.lower().endswith(".mat")]
+    files = [p for p in meta_dir.iterdir() if p.is_file() and p.name.lower().endswith((".h5", ".mat"))]
     stats = [p.stat() for p in files]
     order = sorted(range(len(files)), key=lambda i: stats[i].st_mtime)  # sort(datenums), stable
     files = [files[i] for i in order]
@@ -203,7 +203,7 @@ def _sort(data: dict, sortby: str) -> dict:
 
 def _request_keyword(text: str) -> list[str]:
     """MATLAB request_keyword: split the keyword string as load_meta does."""
-    if re.search(r"\.mat$", text, re.IGNORECASE):
+    if re.search(r"\.(?:mat|h5)$", text, re.IGNORECASE):
         return [text]
     is_string = re.search(r"['\"]", text) is not None
     is_regex = re.search(r"[|?=]", text) is not None
@@ -247,6 +247,10 @@ def _parse_options(words: list[str], sortby: str | None, nocomplete: float) -> t
     return words, sortby, nocomplete
 
 
+def _without_ending(name: str) -> str:
+    return re.sub(r"\.(?:mat|h5)$", "", name, flags=re.IGNORECASE)
+
+
 def _search(regex: str, text: str) -> bool:
     if regex == "":
         return False  # MATLAB regexpi(str, '') finds nothing
@@ -257,7 +261,7 @@ def _table(data: dict, rows: list[int]) -> str:
     lines = []
     for n, i in enumerate(rows[:_MAX_TABLE_ROWS], start=1):
         lines.append(
-            f"{n:3d} | {data['projid'][i]:<4.4s} | {re.sub(r'.mat', '', data['fname'][i]):<30.30s} | "
+            f"{n:3d} | {data['projid'][i]:<4.4s} | {_without_ending(data['fname'][i]):<30.30s} | "
             f"{data['datestrs'][i]:<14.14s} | {data['pis'][i]:<14.14s} | {data['descr'][i]:.80s}"
         )
     if len(rows) > _MAX_TABLE_ROWS:
@@ -315,7 +319,7 @@ def load_meta(
         keyword arguments; ``"expand"`` is accepted and ignored.
     meta_dir
         Folder holding the metafiles (MATLAB: the lab ``_metaData`` folder); only
-        ``*.mat`` files directly in it are searched.
+        ``*.h5`` and ``*.mat`` files directly in it are searched.
     desc
         Additionally require this case-insensitive regular expression in the
         description.
@@ -439,21 +443,22 @@ def load_meta(
         rows = [i for i in rows if table["projid"][i].lower() == proj.lower()]
 
     hints = []
-    stripped = [re.sub(r"\.mat", "", w) for w in words]
+    stripped = [_without_ending(w) for w in words]
     exact = (
         ("projid", words, words[0], "proj = '{}'", "pass proj='{}'"),
         ("pis", words, words[0], "PI = '{}'", "pass pi='{}'"),
-        ("fname", stripped, stripped[0], "{}.mat", "pass '{}.mat' as the keyword"),
+        ("fname", stripped, stripped[0], "{}", "pass the file name '{}' as the keyword"),
     )
     for field, wanted, first, question, hint in exact:
-        values = table[field] if field != "fname" else [re.sub(r"\.mat", "", f) for f in table["fname"]]
+        values = table[field] if field != "fname" else [_without_ending(f) for f in table["fname"]]
         match_rows = [i for i in rows if values[i] in wanted]  # exact, case-sensitive
         if len(rows) > 1 and match_rows:
             if first not in values:
                 rows = match_rows
             else:
                 # MATLAB asks "Did you mean ...?"; without a prompt the answer is no
-                hints.append(f"Did you mean {question.format(first)}? {hint.format(first)}")
+                meant = table["fname"][values.index(first)] if field == "fname" else first
+                hints.append(f"Did you mean {question.format(meant)}? {hint.format(meant)}")
 
     if len(rows) == 1:
         i = rows[0]

@@ -218,7 +218,7 @@ def _acode_str(acodes) -> str:
 
 def proj_meta_filename(proj_id: str, acodes, *, filename: str | None = None, snob: bool = False,
                        meta_save_dir: str | os.PathLike | None = None) -> str:
-    """File name (without ``.mat``) ``generate_proj_meta`` saves under.
+    """File name (without its extension) ``generate_proj_meta`` saves under.
 
     ``<proj>_<acodes>[<filename>]_meta``, Acodes joined as MATLAB's ``num2str`` with each
     double blank replaced by '-'. With ``snob`` (a filtered ExpLog was given) the name
@@ -243,7 +243,7 @@ def proj_meta_filename(proj_id: str, acodes, *, filename: str | None = None, sno
 
     k = ""
     if meta_save_dir is not None:
-        while (Path(meta_save_dir) / (candidate(k) + ".mat")).is_file():
+        while any((Path(meta_save_dir) / (candidate(k) + x)).is_file() for x in (".h5", ".mat")):
             k = "1" if k == "" else str(int(k) + 1)
     return candidate(k)
 

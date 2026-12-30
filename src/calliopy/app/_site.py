@@ -39,7 +39,7 @@ __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "Projec
 ENV_RAW_DATA_DIR = "CALLIOPY_RAW_DATA_DIR"
 """Environment variable naming the raw data root (``<root>/<user>/<animal>/S1-T<stack>...``)."""
 ENV_ADATA_DIR = "CALLIOPY_ADATA_DIR"
-"""Environment variable naming the adata root (``<root>/<user>/<animal>/Adata-S1-T<exp>.mat``)."""
+"""Environment variable naming the adata root (``<root>/<user>/<animal>/Adata-S1-T<exp>.h5``)."""
 ENV_EXPLOG = "CALLIOPY_EXPLOG"
 """Environment variable naming the ExpLog source: a SQLite file or an ExpLog MAT-file."""
 
@@ -152,7 +152,7 @@ class Site:
         Raw data root, holding ``<user>/<animal>/S1-T<stackid>...`` (MATLAB
         ``get_data_path``).
     adata_dir : path
-        Adata root, holding ``<user>/<animal>/Adata-S1-T<expid>.mat`` (MATLAB
+        Adata root, holding ``<user>/<animal>/Adata-S1-T<expid>.h5`` (MATLAB
         ``set_lab_paths``).
     explog : path, optional
         ExpLog source: a SQLite file (:func:`calliopy.explog.exp_log_to_sqlite`) or an
@@ -430,7 +430,7 @@ class Site:
 
     # ------------------------------------------------------------------ adata
     def adata_path(self, exp_id: int) -> Path:
-        """``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.mat`` (the file need not exist)."""
+        """``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.h5`` (:func:`calliopy.io.adata_file_in`; the file need not exist)."""
         rows = self._rows(exp_id)
         el = self.exp_log_of(exp_id)
         user = str(np.asarray(el["pi"])[rows][0])
@@ -452,6 +452,6 @@ class Site:
             for user, animal in set(folders):
                 with contextlib.suppress(OSError):  # an animal without a folder
                     found += [m[1] for name in os.listdir(self.adata_dir / user / animal)
-                              if "adata" in name.lower() and (m := re.search(r"(\d+)\.mat$", name))]
+                              if "adata" in name.lower() and (m := re.search(r"(\d+)\.(?:mat|h5)$", name))]
         ids = [int(s) for s in found if str(s).isdigit()]
         return np.unique(np.asarray(ids, dtype=np.int64))

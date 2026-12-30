@@ -157,7 +157,7 @@ def load_exp(
         Raw data root holding ``<userID>/<mouse_id>/S1-T...`` files (MATLAB:
         ``get_data_path``).
     adata_dir : path
-        Adata root holding ``<userID>/<mouse_id>/Adata-S1-T....mat`` (MATLAB:
+        Adata root holding ``<userID>/<mouse_id>/Adata-S1-T....h5`` (MATLAB:
         ``set_lab_paths``).
     main_channel, secondary_channels
         Channels of the project (MATLAB: ``ProjectDefaults_<project>``).

@@ -140,7 +140,7 @@ def test_a_missing_column_is_an_error():
 def test_site_asks_once_per_site(client, tmp_path):
     site = Site(tmp_path, tmp_path, connection=client)
     assert site.stack_ids(30).tolist() == [30, 31]
-    assert site.project(10) == "PRA" and site.adata_path(32).name == "Adata-S1-T32.mat"
+    assert site.project(10) == "PRA" and site.adata_path(32).name == "Adata-S1-T32.h5"
     assert client.calls == [{"exp": 30}, {"site": 10}]
     assert np.unique(site.exp_log_of_project("PRA", contains=True).project).tolist() == ["PRA", "PRAX"]
     n = len(client.calls)

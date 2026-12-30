@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from ..io import MatStruct, WritableAdata, delete_mat_variables, save_mat, update_mat
+from ..io import MatStruct, WritableAdata, delete_mat_variables, update_mat
 from ..io._adata_write import (
     _calliopy_version,
     _cell_row,
@@ -48,6 +48,7 @@ from ..io._adata_write import (
     _struct_array,
     _struct_items,
 )
+from ..io._h5 import _save_file
 
 __all__ = [
     "read_registration",
@@ -379,7 +380,7 @@ def _save_registration_fix(
             out[name] = _cell_row([_empty_struct() for _ in range(n_layers)])
     out.update(variables)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_mat(path, out)
+    _save_file(path, out)
     logger.info("---- NO AData file was found. Generated new one. ----")
     return path
 
@@ -703,7 +704,7 @@ def save_spiny_regions(
     path = ad.path
     if rename_old_name and "mean_data" in path.name:
         m = _OLD_NAME.fullmatch(path.name)
-        target = path.with_name(f"Adata-S1-T{m.group(1)}.mat") if m else None
+        target = path.with_name(f"Adata-S1-T{m.group(1)}{path.suffix}") if m else None
         if target is None:
             logger.error("Error: cannot rename %s (not mean_data-S1-T<ExpID>.mat)", path.name)
         elif target.exists():

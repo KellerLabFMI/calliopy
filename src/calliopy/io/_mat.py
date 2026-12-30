@@ -1,6 +1,9 @@
-"""Reading MATLAB v7.3 MAT-files (HDF5).
+"""Reading MATLAB v7.3 MAT-files and calliopy's own HDF5 files.
 
-All lab .mat files (adata files, metafiles) are saved as v7.3, which is HDF5 with
+calliopy writes new adata files and metafiles as plain HDF5 (``.h5``, :mod:`calliopy.io._h5`); the
+functions here read them and the MAT-files alike and return the same values for both.
+
+The lab's .mat files (adata files, metafiles) are saved as v7.3, which is HDF5 with
 MATLAB conventions on top. This module turns those conventions back into Python:
 
 =====================  ==========================================================
@@ -193,8 +196,13 @@ class _Reader:
         dims = tuple(int(d) for d in np.ravel(obj[()])) if obj.size else (0, 0)
         if cls == "char":
             return ""
+        if cls == "struct" and dims == (1, 1):  # struct(): no fields, so MATLAB calls it empty
+            return MatStruct()
         if cls in ("cell", "struct"):
-            return np.empty(dims, dtype=object)
+            out = np.empty(dims, dtype=object)
+            for idx in np.ndindex(dims) if cls == "struct" else ():
+                out[idx] = MatStruct()
+            return out
         if cls == "logical":
             return np.empty(dims, dtype=bool)
         return np.empty(dims, dtype=_NUMERIC.get(cls or "double", np.float64))
@@ -283,6 +291,105 @@ class _Reader:
         return out.T
 
 
+# -- calliopy HDF5 files (.h5) ---------------------------------------------------------
+_H5_VERSION = 1
+_NEW = "calliopy_new"
+"""Group in which an update writes the new values before it replaces the old ones."""
+
+
+def _h5_format(f: h5py.File) -> int | None:
+    """Format version of a file that :func:`calliopy.io.save_h5` wrote; None for a MAT-file."""
+    version = f.attrs.get("calliopy_format")
+    if version is None:
+        return None
+    if int(version) > _H5_VERSION:
+        raise ValueError(f"{Path(f.filename).name} was written by a newer calliopy (file format {version}); update calliopy")
+    return int(version)
+
+
+def _h5_elements(obj: h5py.Group) -> list[h5py.Group]:
+    """The elements of ``proj_meta`` or ``rd``, in the order of a C-contiguous array."""
+    return [obj["_".join(map(str, idx))] for idx in np.ndindex(tuple(obj.attrs["shape"]))]
+
+
+class _H5Reader:
+    """Reads the objects of a calliopy HDF5 file (:mod:`calliopy.io._h5`) as :class:`_Reader` reads a MAT-file."""
+
+    def __init__(self, squeeze_scalars: bool) -> None:
+        self.squeeze_scalars = squeeze_scalars
+
+    def read(self, obj: h5py.HLObject) -> Any:
+        kind = obj.attrs.get("kind")
+        if "array" in obj.attrs:
+            items = self._records(obj) if kind == "records" else self._column(obj)
+            return self._shaped(items, obj.attrs["shape"])
+        if kind == "sparse":
+            from scipy import sparse
+
+            return sparse.csc_array((obj["data"][()], obj["indices"][()], obj["indptr"][()]), shape=tuple(obj.attrs["shape"]))
+        if isinstance(obj, h5py.Group):
+            return MatStruct((k, self.read(v)) for k, v in obj.items())
+        if kind == "utf-16":
+            return obj[()].astype("<u2").tobytes().decode("utf-16-le", "surrogatepass")
+        if h5py.check_string_dtype(obj.dtype) is not None:
+            return obj.asstr()[()]
+        data = obj[()]
+        return data if obj.shape or self.squeeze_scalars else np.asarray(data).reshape(1, 1)
+
+    @staticmethod
+    def _shaped(items: list[Any], shape: np.ndarray) -> np.ndarray:
+        out = np.empty(len(items), dtype=object)
+        for i, v in enumerate(items):
+            out[i] = v
+        return out.reshape(tuple(shape))
+
+    def _records(self, obj: h5py.Group, only: Iterable[str] | None = None) -> list[MatStruct]:
+        """The elements of ``proj_meta`` or ``rd``; with ``only``, only those fields of each."""
+        if only is None:
+            return [self.read(v) for v in _h5_elements(obj)]
+        only = set(only)
+        return [MatStruct((k, self.read(m)) for k, m in v.items() if k in only) for v in _h5_elements(obj)]
+
+    def _column(self, obj: h5py.HLObject) -> list[Any]:
+        kind = obj.attrs["kind"]
+        if kind == "list":
+            return [self.read(obj[str(i)]) for i in range(obj.attrs["length"])]
+        if kind == "table":
+            fields = {k: self._column(v) for k, v in obj.items()}
+            return [MatStruct(zip(fields, row)) for row in zip(*fields.values())]
+        if kind == "ragged":
+            values, at, shapes = obj["values"][()], obj["offsets"][()].tolist(), obj["shapes"][()].tolist()
+            return [self._item(values[a:b], shape) for a, b, shape in zip(at, at[1:], shapes)]
+        if h5py.check_string_dtype(obj.dtype) is not None:
+            return list(obj.asstr()[()])
+        data, shape = obj[()], tuple(obj.attrs["item_shape"].tolist())
+        if data.ndim == 1 and self.squeeze_scalars:
+            return list(data)
+        return [v.reshape(shape) for v in data] if data.ndim > 1 else [data[i:i + 1].reshape(shape) for i in range(len(data))]
+
+    def _item(self, values: np.ndarray, shape: list[int]) -> Any:
+        return values[0] if values.size == 1 and self.squeeze_scalars else values.reshape(shape)
+
+
+def _h5_info(obj: h5py.HLObject) -> tuple[str, tuple[int, ...]]:
+    """MATLAB class and size of a variable of a calliopy HDF5 file, without reading its data."""
+    if "array" in obj.attrs:
+        return obj.attrs["array"], tuple(obj.attrs["shape"].tolist())
+    kind = obj.attrs.get("kind")
+    if kind == "sparse":
+        return "logical" if obj["data"].dtype == bool else "double", tuple(obj.attrs["shape"].tolist())
+    if isinstance(obj, h5py.Group):
+        return "struct", (1, 1)
+    if kind == "utf-16":
+        return "char", (1, obj.size)
+    if h5py.check_string_dtype(obj.dtype) is not None:
+        n = len(obj.asstr()[()].encode("utf-16-le")) // 2
+        return "char", (1, n) if n else (0, 0)
+    part = np.zeros(0, obj.dtype).real.dtype
+    cls = "logical" if part == bool else next(k for k, t in _NUMERIC.items() if part == t)
+    return cls, obj.shape or (1, 1)
+
+
 def _matlab_size(obj: h5py.HLObject) -> tuple[int, ...]:
     """MATLAB size of an HDF5 object, without reading its data."""
     if isinstance(obj, h5py.Group):
@@ -314,11 +421,15 @@ def _check_v73(path: Path) -> None:
                 "v7.3 only: resave it in MATLAB with save(..., '-v7.3') or read it with "
                 "scipy.io.loadmat."
             )
-        raise ValueError(f"{path.name} is not a MATLAB v7.3 MAT-file")
+        raise ValueError(f"{path.name} is not an HDF5 file (a calliopy file or a MATLAB v7.3 MAT-file)")
+
+
+def _variable_names(f: h5py.File) -> list[str]:
+    return [k for k in f if not k.startswith("#") and k != _NEW]
 
 
 class MatFile:
-    """An open v7.3 MAT-file whose variables are read only when accessed.
+    """An open v7.3 MAT-file, or calliopy HDF5 file, whose variables are read only when accessed.
 
     Use it when a file holds several large variables and only some are needed::
 
@@ -331,14 +442,21 @@ class MatFile:
         self.path = Path(path)
         _check_v73(self.path)
         self._file = h5py.File(self.path, "r")
-        self._reader = _Reader(self._file, squeeze_scalars)
+        try:
+            self._h5 = _h5_format(self._file) is not None
+        except ValueError:
+            self._file.close()
+            raise
+        self._reader = _H5Reader(squeeze_scalars) if self._h5 else _Reader(self._file, squeeze_scalars)
 
     def keys(self) -> list[str]:
         """Variable names, in file order."""
-        return [k for k in self._file if not k.startswith("#")]
+        return _variable_names(self._file)
 
     def info(self) -> dict[str, tuple[str, tuple[int, ...]]]:
         """MATLAB class and size of every variable, without reading data."""
+        if self._h5:
+            return {name: _h5_info(self._file[name]) for name in self.keys()}
         out = {}
         for name in self.keys():
             obj = self._file[name]
@@ -353,7 +471,7 @@ class MatFile:
         return self._reader.read(self._file[name])
 
     def __contains__(self, name: object) -> bool:
-        return isinstance(name, str) and not name.startswith("#") and name in self._file
+        return isinstance(name, str) and name in self.keys()
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.keys())
@@ -382,12 +500,12 @@ def load_mat(
     *,
     squeeze_scalars: bool = True,
 ) -> MatStruct:
-    """Load variables from a MATLAB v7.3 MAT-file.
+    """Load variables from a MATLAB v7.3 MAT-file or a calliopy HDF5 file.
 
     Parameters
     ----------
     path
-        The .mat file. Only v7.3 (HDF5) files are supported.
+        A v7.3 MAT-file or a calliopy HDF5 file (``.h5``).
     variables
         One name or a list of names to load; ``None`` loads all variables.
     squeeze_scalars
@@ -422,8 +540,63 @@ def _as_struct_array(value: Any) -> np.ndarray:
     return value
 
 
-def _site_records(reader: _Reader, f: h5py.File, rd_fields: Iterable[str] | None) -> np.ndarray:
+def _h5_site_records(reader: _H5Reader, top: h5py.Group, rd_fields: Iterable[str] | None) -> np.ndarray:
+    def rd(obj: h5py.HLObject) -> np.ndarray:
+        if rd_fields is None or not isinstance(obj, h5py.Group) or obj.attrs.get("kind") == "list":
+            return _as_struct_array(reader.read(obj))
+        if "array" in obj.attrs:
+            return reader._shaped(reader._records(obj, rd_fields), obj.attrs["shape"])
+        return _as_struct_array(MatStruct((k, reader.read(obj[k])) for k in obj if k in set(rd_fields)))
+
+    def site(grp: h5py.Group) -> MatStruct:
+        return MatStruct((k, rd(v) if k == "rd" else reader.read(v)) for k, v in grp.items())
+
+    if not isinstance(top, h5py.Group):
+        raise ValueError("proj_meta is not a struct")  # noqa: TRY004
+    if "array" in top.attrs:
+        return reader._shaped([site(v) for v in _h5_elements(top)], top.attrs["shape"])
+    return _as_struct_array(site(top))
+
+
+def _h5_rd_objects(top: h5py.Group) -> list[h5py.HLObject | None]:
+    """:func:`_site_rd_objects` for a calliopy HDF5 file."""
+    if "array" not in top.attrs:
+        return [top.get("rd")]
+    sites = _H5Reader._shaped([v.get("rd") for v in _h5_elements(top)], top.attrs["shape"])
+    return list(sites.ravel(order="F"))
+
+
+def _h5_rd_size(rd: h5py.HLObject) -> tuple[int, ...]:
+    return _h5_info(rd)[1]
+
+
+def _h5_rd_fields(rd: h5py.HLObject) -> list[str]:
+    if rd.attrs.get("kind") == "records":
+        return list(_h5_elements(rd)[0])
+    return list(rd) if isinstance(rd, h5py.Group) and "array" not in rd.attrs else []
+
+
+def _h5_record(reader: _H5Reader, rd: h5py.HLObject | None, ilayer: int, iexp: int, rd_fields: list[str] | None) -> MatStruct:
+    """:func:`_read_record` for a calliopy HDF5 file."""
+    fields = [] if rd is None else _h5_rd_fields(rd)
+    if not fields:
+        raise IndexError("this site has no records (rd is empty)")
+    n_layers, n_exp = _h5_rd_size(rd)
+    if not (0 <= ilayer < n_layers and 0 <= iexp < n_exp):
+        raise IndexError(f"record ({ilayer}, {iexp}) is outside rd of size ({n_layers}, {n_exp})")
+    if rd_fields is not None:
+        missing = [k for k in rd_fields if k not in fields]
+        if missing:
+            raise KeyError(f"rd has no field(s) {missing}; fields: {fields}")
+        fields = [k for k in fields if k in set(rd_fields)]
+    record = rd[f"{ilayer}_{iexp}"] if "array" in rd.attrs else rd
+    return MatStruct((k, reader.read(record[k])) for k in fields)
+
+
+def _site_records(reader: _Reader | _H5Reader, f: h5py.File, rd_fields: Iterable[str] | None) -> np.ndarray:
     top = f["proj_meta"]
+    if isinstance(reader, _H5Reader):
+        return _h5_site_records(reader, top, rd_fields)
     if not isinstance(top, h5py.Group):
         raise ValueError("proj_meta is not a struct")  # noqa: TRY004
     fields = reader._field_names(top)
@@ -466,7 +639,7 @@ def load_metafile(
     Parameters
     ----------
     path
-        The metafile (v7.3 .mat holding a ``proj_meta`` variable).
+        The metafile (``.h5``, or v7.3 ``.mat``, with a ``proj_meta`` variable).
     rd_fields
         Read only these fields of every record (e.g. ``["act", "frame_times"]``),
         which saves time and memory on large metafiles. ``None`` reads all fields.
@@ -560,7 +733,7 @@ def load_metafile_records(
     Parameters
     ----------
     path
-        The metafile (v7.3 .mat holding a ``proj_meta`` variable).
+        The metafile (``.h5``, or v7.3 ``.mat``, with a ``proj_meta`` variable).
     records
         ``(isite, ilayer, iexp)`` per record, 0-based and indexing the same
         positions as :func:`load_metafile`: ``proj_meta[0, isite].rd[ilayer, iexp]``
@@ -586,12 +759,14 @@ def load_metafile_records(
     with MatFile(path, squeeze_scalars=squeeze_scalars) as mf:
         if "proj_meta" not in mf:
             raise KeyError(f"{mf.path.name} has no proj_meta variable; variables: {mf.keys()}")
-        rd_objs = _site_rd_objects(mf._file, mf._file["proj_meta"])
+        top = mf._file["proj_meta"]
+        rd_objs = _h5_rd_objects(top) if mf._h5 else _site_rd_objects(mf._file, top)
+        read = _h5_record if mf._h5 else _read_record
         out = []
         for isite, ilayer, iexp in records:
             if not 0 <= isite < len(rd_objs):
                 raise IndexError(f"site {isite} is outside proj_meta with {len(rd_objs)} sites")
-            out.append(_read_record(mf._reader, rd_objs[isite], int(ilayer), int(iexp), fields))
+            out.append(read(mf._reader, rd_objs[isite], int(ilayer), int(iexp), fields))
     return out
 
 
@@ -605,7 +780,9 @@ def metafile_info(path: str | PathLike) -> list[MatStruct]:
     with MatFile(path) as mf:
         f = mf._file
         top = f["proj_meta"]
-        if "rd" not in top:
+        if mf._h5:
+            rd_objs = _h5_rd_objects(top)
+        elif "rd" not in top:
             rd_objs = [None] * sites.size
         elif isinstance(top["rd"], h5py.Dataset) and h5py.check_ref_dtype(top["rd"].dtype) is not None and "MATLAB_class" not in top["rd"].attrs:
             refs = top["rd"][()].T
@@ -617,6 +794,8 @@ def metafile_info(path: str | PathLike) -> list[MatStruct]:
             info = MatStruct((k, v) for k, v in site.items() if k != "rd")
             if rd is None:
                 info.rd_size, info.rd_fields = (0, 0), []
+            elif mf._h5:
+                info.rd_size, info.rd_fields = _h5_rd_size(rd), _h5_rd_fields(rd)
             elif isinstance(rd, h5py.Group):
                 info.rd_size = _matlab_size(rd)
                 info.rd_fields = _Reader._field_names(rd)
@@ -661,7 +840,8 @@ class Adata:
         self.path = Path(path)
         _check_v73(self.path)
         with h5py.File(self.path, "r") as f:
-            names = [k for k in f if not k.startswith("#")]
+            _h5_format(f)
+            names = _variable_names(f)
         self.variables: tuple[str, ...] = tuple(names)
         match = re.search(r"S1-T(\d+)", self.path.stem)
         self.exp_id: int | None = int(match.group(1)) if match else None

@@ -59,7 +59,7 @@ def test_site_lookups(site, tmp_path):
     assert (info.userID, info.mouse_id, info.site_id) == ("usera", "AA_1", 10)
     assert [n[-16:] for n in info.fnames] == ["S1-T10_ch525.bin", "S1-T11_ch525.bin"]
     assert "wid_fnames" in site.exp_info(20) and "fnames" not in site.exp_info(20)
-    assert site.adata_path(10) == tmp_path / "adata" / "usera" / "AA_1" / "Adata-S1-T10.mat"
+    assert site.adata_path(10) == tmp_path / "adata" / "usera" / "AA_1" / "Adata-S1-T10.h5"
     with pytest.raises(LookupError):
         site.stack_ids(99)
     with pytest.raises(LookupError):

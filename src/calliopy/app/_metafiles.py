@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ..data import LOAD_EXP_DEFERRED_FTYPES, list_file_types
-from ..io import load_ach_chans, load_metafile, save_mat
+from ..io import load_ach_chans, load_metafile, save_h5
 from ..projmeta import (
     align_aux_channels,
     generate_proj_meta,
@@ -113,7 +113,7 @@ def list_metafiles(session: CalliopySession, user: str) -> MetafileList:
 
 # ---------------------------------------------------------------------- one metafile
 def _summary_path(site: Site, name: str) -> Path:
-    return metafile_dir(site) / "pm_info" / f"{name.removesuffix('.mat')}.txt"
+    return metafile_dir(site) / "pm_info" / f"{name.removesuffix('.mat').removesuffix('.h5')}.txt"
 
 
 def first_description(site: Site, name: str) -> str:
@@ -210,11 +210,11 @@ class NewMetafile:
                 [c for c in self.channels if not re.search("shutter|framegalvo", c, re.IGNORECASE)])
 
     def filename(self, addition: str = "") -> str:
-        """``<project>_<codes>[_<addition>]_meta.mat``."""
+        """``<project>_<codes>[_<addition>]_meta.h5``."""
         addition = addition.strip().strip("_")
         if not re.fullmatch(r"[\w-]*", addition):
             raise ValueError("the addition to the name can only have letters, digits, - and _")
-        return proj_meta_filename(self.project, self.acodes, filename=f"_{addition}" if addition else None) + ".mat"
+        return proj_meta_filename(self.project, self.acodes, filename=f"_{addition}" if addition else None) + ".h5"
 
     def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
@@ -229,5 +229,5 @@ class NewMetafile:
         """Save it and its summary."""
         folder = metafile_dir(self.site)
         folder.mkdir(exist_ok=True)
-        save_mat(folder / name, {"proj_meta": proj_meta})
+        save_h5(folder / name, {"proj_meta": proj_meta})
         save_summary(self.site, name, proj_meta)

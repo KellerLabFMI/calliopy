@@ -43,7 +43,7 @@ log = logging.getLogger("calliopy.roiquest")
 
 BACKUP_INFIX = ".roiquest_backup_"
 """Backup copies are named ``<adata file name>.roiquest_backup_<YYYYmmdd-HHMMSS>`` and sit
-next to the adata file. The name does not end in ``.mat``, so lab code that lists adata files
+next to the adata file. The name does not end in ``.mat`` or ``.h5``, so lab code that lists adata files
 does not pick them up; MATLAB reads them with ``load(file, '-mat')``."""
 
 
