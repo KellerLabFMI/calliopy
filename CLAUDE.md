@@ -98,10 +98,12 @@ the MATLAB wrappers around them are `not_ported` by user decision.
      `Figure`. Interactive input (`ginput`, `input`, dialogs) becomes an argument.
 4. **Collapse copy-paste.** When MATLAB repeats a block per channel or per mode, write it once.
    The outputs must stay the same.
-5. **Handle bugs openly.** A MATLAB bug that crashes or cannot be intended is fixed and listed
-   under *Differences from MATLAB* in the docstring and in the `notes` column. A suspected bug
-   that changes numbers for valid input is not fixed silently: keep MATLAB's result, and tell
-   the user.
+5. **Correct MATLAB errors, and log each one.** An error in the MATLAB code is corrected in
+   calliopy, also when that changes numbers (user decision of 2026-12-30). List it under
+   *Differences from MATLAB* in the docstring and in the `notes` column. If it gave wrong results
+   without stopping MATLAB, add it to `docs/matlab_errors.md` in the same pull request and tell the
+   user: a name, and one line on what goes wrong and when. If it is not clear whether something is
+   an error or intended, keep MATLAB's result, list it there as open, and ask the user.
 6. **Test, then record.** Add synthetic tests, a `tests/matlab/ref_<group>.m` section that saves
    the MATLAB output for the reference test, and the `matlab_map.csv` rows. Run
    `uv run pytest` and `uv run ruff check .`.
@@ -257,8 +259,8 @@ In order of priority. Rules 1 to 7 above apply to every item.
    with `CALLIOPY_TESTDATA` set, fix what fails, and fill `verified_against_r2003` only for
    functions whose reference test passes. Start with `calliopy.io`, then the folders the lab
    uses most.
-2. **Decide on suspected MATLAB bugs.** Rows whose `notes` say "suspected bug" keep MATLAB's
-   numbers on purpose. List them for the user; fix one only after the user decides.
+2. **Correct suspected MATLAB bugs.** Rows whose `notes` say "suspected bug" still keep MATLAB's
+   numbers. Correct and log them (rule 5 under "How to port a folder"); ask about the unclear ones.
 3. **Optional dependencies: done.** openpyxl (extra `xlsx`) and Pillow (extra `video`) are
    declared in `pyproject.toml`; the README says what needs them. Keep both in step with the
    code.

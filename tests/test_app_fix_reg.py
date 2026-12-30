@@ -94,7 +94,7 @@ def test_fix_outliers(registered):
     data, _ = raw(registered, 10, 11)
     result, = fix_registration(registered, [10], "2p - Fix outliers")
     assert result.steps
-    same(path, register_exp_fixoutliers(found.dx, found.dy, data=data), ("dx", "dy", "act_map"))
+    same(path, register_exp_fixoutliers(found.dx, found.dy, data=data))
     assert np.abs(_cells(load_mat(path)["dx"])[1]).max() < 10
     assert find_shift_outliers_exp(registered, 10).layers == []
     assert fix_registration(registered, 10, "2p - Fix outliers")[0].steps == ()

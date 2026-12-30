@@ -20,7 +20,7 @@ calliope function touched so far, with its Python name and status
    `data, scan_rate, *_ = load_lvd(path)` and `load_lvd(path).data` both work.
 6. **Large raw data is memory-mapped** (`numpy.memmap`) unless the caller asks for a copy.
 7. **Dates are `datetime.datetime`**, not MATLAB datenums.
-8. **MATLAB quirks are fixed, not copied**, when they are bugs (e.g. `readini` evaluating
+8. **MATLAB quirks are fixed, not copied** (log: `matlab_errors.md`), when they are bugs (e.g. `readini` evaluating
    `2024-01-05` as arithmetic, or silently dropping a line it cannot parse). Every such
    difference is listed in the function's docstring under *Differences from MATLAB* and in the
    `notes` column of `matlab_map.csv`.

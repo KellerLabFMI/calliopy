@@ -530,14 +530,13 @@ def register_bin_files(fnames: Any, *, ini_file: Any, sec_fnames: Any = None,
 # --- register_exp_downsample / avgplanes / fixoutliers ---------------------------------------
 
 
-def _bins(d: np.ndarray, fta: int, *, zero_gap: bool) -> np.ndarray:
+def _bins(d: np.ndarray, fta: int) -> np.ndarray:
+    """Means of blocks of ``fta`` frames; frames left over at the end get the mean of the last ``fta`` frames."""
     n = d.shape[2]
     nfull = n // fta
     out = [_mean3(d[:, :, fta * k : fta * (k + 1)]) for k in range(nfull)]
     if n % fta:
-        if zero_gap:
-            out.append(np.zeros(d.shape[:2]))
-        out.append(_mean3(d[:, :, n - fta :]))
+        out.append(_mean3(d[:, :, max(n - fta, 0) :]))
     return np.stack(out, axis=2)
 
 
@@ -558,20 +557,18 @@ def register_exp_downsample(data: Sequence[Any], *, fta: int = 3,
         MATLAB saves them; ``act_map_sec`` is computed but not saved by MATLAB and not
         returned), plus ``nbr_frames`` when given.
 
-    Notes
-    -----
-    Kept from MATLAB (suspected bug, changes numbers): when the frame count is not a
-    multiple of ``fta``, MATLAB preallocates ``floor(n/fta) + 1`` blocks and then appends
-    the mean of the last ``fta`` frames *after* them, so block ``floor(n/fta)`` (0-based)
-    stays all zero. Its registration gives shift (0, 0), which is what the last
-    ``n mod fta`` frames receive; the appended tail block is cut off.
+    Differences from MATLAB
+    -----------------------
+    When the frame count is not a multiple of ``fta``, the last ``n mod fta`` frames get the
+    shift of the mean of the last ``fta`` frames. MATLAB calculates this mean too, but puts it
+    after an empty block, so these frames get shift (0, 0) (bug, corrected).
     """
     tf = np.asarray(list(template_frames), dtype=np.int64)
     dxs, dys = [], []
     for d in data:
         arr = np.asarray(d)
         n = arr.shape[2]
-        ds = _bins(arr, fta, zero_gap=True)
+        ds = _bins(arr, fta)
         a, b = register_frames(ds, _mean3(arr[:, :, tf]))
         fx = fix_shift_outliers(expand_shifts(a, fta, n), expand_shifts(b, fta, n), 4)
         dxs.append(fx.dx)
@@ -618,14 +615,14 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
     -----
     Kept from MATLAB (suspected bugs, change numbers):
 
-    - with 4 layers the average is ``data{1} + data{2} + data{3} + data{4}/4`` (operator
-      precedence) in int16 arithmetic (saturating at each step), not the mean;
     - with ``fta > 1`` and ``moving_average`` (the default), the frame-wise shifts are
       repeated ``fta`` times and truncated, so frame ``t`` receives the shift of frame
       ``t // fta``;
     - the moving mean is stored as int16 (rounded, saturated) whatever the input class.
 
-    Differences from MATLAB: ``manual_check`` (loading only the first frames) is the
+    Differences from MATLAB: with 4 layers MATLAB takes ``data{1} + data{2} + data{3} + data{4}/4``
+    (operator precedence, saturating int16) for the average; here it is the mean, as for any
+    other number of layers (bug, corrected). ``manual_check`` (loading only the first frames) is the
     caller's choice of ``data``; nothing is saved.
     """
     nl = len(data)
@@ -634,15 +631,9 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
     if moving_average:
         layers = [matlab_cast(_movmean3(d, fta), np.int16) for d in layers]
     n = layers[0].shape[2]
-    if nl == 4:
-        acc = matlab_cast(layers[0].astype(np.float64) + layers[1], layers[0].dtype)
-        acc = matlab_cast(acc.astype(np.float64) + layers[2], layers[0].dtype)
-        q = matlab_cast(layers[3].astype(np.float64) / 4, layers[3].dtype)
-        data_ds = matlab_cast(acc.astype(np.float64) + q, layers[0].dtype)
-    else:
-        data_ds = sum(d.astype(np.float64) for d in layers) / nl
+    data_ds = sum(d.astype(np.float64) for d in layers) / nl
     if fta > 1:
-        ds = _bins(data_ds, fta, zero_gap=False) if not moving_average else data_ds
+        ds = _bins(data_ds, fta) if not moving_average else data_ds
         a, b = register_frames(ds, _mean3(ds[:, :, tf]))
         fx = fix_shift_outliers(expand_shifts(a, fta, n), expand_shifts(b, fta, n), 4)
         dx0, dy0 = fx.dx, fx.dy
@@ -689,19 +680,15 @@ def register_exp_fixoutliers(dx: Any, dy: Any, *, correct: Any = True, data: Seq
     Returns
     -------
     MatStruct
-        Empty when nothing was corrected (MATLAB saves nothing). Otherwise the fields MATLAB
-        stores: one layer: ``dx``, ``dy``, ``act_map``, ``template`` as arrays, plus
-        ``act_map_sec``, ``template_sec`` with a second channel; several layers: ``dx``,
-        ``dy``, ``act_map``, and only with a second channel ``act_map_sec``,
-        ``template_sec`` and ``template``.
+        Empty when nothing was corrected (MATLAB saves nothing). Otherwise ``dx``, ``dy``,
+        ``act_map``, ``template``, and with a second channel ``act_map_sec``, ``template_sec``:
+        arrays for one layer, lists for several.
 
     Notes
     -----
-    Kept from MATLAB (suspected bug): with several layers and no second channel, MATLAB's
-    save block fails at ``act_map_sec`` (caught) after storing ``dx``, ``dy`` and
-    ``act_map``, so the recomputed ``template`` is not stored. This is reproduced.
-
-    Differences from MATLAB: one-layer data whose ``dx`` is stored as an array (not a cell)
+    Differences from MATLAB: with several layers and no second channel, MATLAB's save block
+    fails at ``act_map_sec`` (caught) before it stores the new ``template``; here it is stored
+    (bug, corrected). One-layer data whose ``dx`` is stored as an array (not a cell)
     is accepted (MATLAB failed on ``dx{1}``).
     """
     xs, _ = _as_layers(dx)
@@ -724,11 +711,10 @@ def register_exp_fixoutliers(dx: Any, dy: Any, *, correct: Any = True, data: Seq
             out["act_map_sec"] = reg.act_map_sec[0]
             out["template_sec"] = reg.template_sec[0]
         return out
-    out = MatStruct(dx=xs, dy=ys, act_map=reg.act_map)
+    out = MatStruct(dx=xs, dy=ys, act_map=reg.act_map, template=reg.template)
     if sec_data is not None:
         out["act_map_sec"] = reg.act_map_sec
         out["template_sec"] = reg.template_sec
-        out["template"] = reg.template
     return out
 
 

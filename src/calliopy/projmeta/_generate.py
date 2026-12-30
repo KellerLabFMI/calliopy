@@ -70,7 +70,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFERRED_LFT = ("vid", "vid3")
-_CAMERA = ("idata", "imeta_data", "iframe_times", "idataR", "imeta_dataR", "iframe_timesR", "ldata", "lmeta_data")
+_CAMERA = ("idata", "imeta_data", "iframe_times", "idataR", "imeta_dataR", "iframe_timesR", "ldata", "lmeta_data",
+           "nbr_lframes")
 
 
 # --------------------------------------------------------------------------------------
@@ -843,9 +844,9 @@ def generate_proj_meta(
     - An experiment without an eye or tongue video, or with one that cannot be read, gets empty
       fields and a warning. MATLAB uses the video of the experiment before it again, or fails if
       there is none.
-    - Kept from MATLAB: ``lick`` (brightness in the tongue video) has the frames of all layers,
-      not those of its own layer. See :func:`calliopy.behavior.get_lick_times` for its times in
-      experiments with several stacks. Without image data the eye fields are empty, because there
+    - ``lick`` (brightness in the tongue video) has the frames of its own layer (MATLAB: of all
+      layers), and its times are right in every stack (:func:`calliopy.behavior.get_lick_times`).
+    - Kept from MATLAB: without image data the eye fields are empty, because there
       are no frame times.
     - Kept from MATLAB: other variables loaded for one experiment stay available for the next
       ones (MATLAB loads into its workspace), the number of layers of non-two-photon data
@@ -1008,8 +1009,11 @@ def generate_proj_meta(
             eyes = {side: _eye_values(ws, side, frame_times, e) for side in ("", "R") if lft["eye" + side]}
             licks = empty()
             if lft.ton and "ldata" in ws:
-                licks = map_lick_to_frame_times(lick_times_video(ws["ldata"]), frame_times,
-                                                get_lick_times(ws["lmeta_data"], ws["aux_data"]))
+                try:
+                    times = get_lick_times(ws["lmeta_data"], ws["aux_data"], ws["nbr_lframes"], scan_rate=ws["aux_scanrate"])
+                except ValueError as err:
+                    raise ValueError(f"ExpID {e}, .ton: {err}") from err
+                licks = map_lick_to_frame_times(lick_times_video(ws["ldata"]), frame_times, times)
             if (eyes or lft.ton) and not frame_times.size:
                 log.warning("ExpID %d has no image frames, so its eye and tongue video fields are empty", e)
             for zl in range(nbr_piezo_layers):
@@ -1082,7 +1086,7 @@ def generate_proj_meta(
                     for name in ("pupil_diam", "pupil_pos", "blink", "facial_mov", "whisker_pos"):
                         r[name + side] = empty() if values is None else values[name][:, zl::nbr_piezo_layers]
                 if lft.ton:
-                    r["lick"] = licks
+                    r["lick"] = licks[:, zl::nbr_piezo_layers]
                 r["session"] = session
                 if lft.vrd:
                     r["vrd"] = vrd

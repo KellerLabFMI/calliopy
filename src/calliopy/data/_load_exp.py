@@ -198,8 +198,8 @@ def load_exp(
       with a warning (MATLAB: a message; an unreadable '.eyeR', '.ton' or '.vid' file is an error).
       If the shutter openings do not match the stacks, the times are empty, as in MATLAB, with a
       warning. 'sec.eye' is read where there is no '.eye' (MATLAB finds it, then opens '.eye').
-    - Kept from MATLAB: the times of camera images are in ms, so they fit the aux samples only at a
-      scan rate of 1000 Hz. At other rates there is a warning.
+    - The times of camera images are aux samples at any scan rate. MATLAB adds milliseconds to
+      samples, which is right only at 1000 Hz (bug, corrected).
     - With ``mean_data`` in the adata file no camera file is read; MATLAB still tries '.eyeR' and
       '.ton' and fails, because it has no aux data then.
     - Requesting '.ini' also loads the aux data, which its frame-time step needs (MATLAB
@@ -381,13 +381,10 @@ def load_exp(
             continue
         data, meta, counts = read
         try:
-            times = get_iframe_times(meta, out.aux_data[0], counts).iframe_times
+            times = get_iframe_times(meta, out.aux_data[0], counts, scan_rate=out.aux_scanrate).iframe_times
         except ValueError as err:
             warnings.warn(f"{ending}: no image times ({err})", stacklevel=2)
             times = np.zeros((0, 0))
-        if out.aux_scanrate != 1000:
-            warnings.warn(f"{ending}: the image times are in ms, but the aux data have {out.aux_scanrate:g} samples "
-                          "per second; they do not fit together", stacklevel=2)
         for name, value in zip(_VIDEOS[ending], (data, meta, times, np.array([counts], dtype=np.float64)), strict=True):
             out[name] = value
 

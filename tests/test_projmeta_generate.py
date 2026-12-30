@@ -259,9 +259,12 @@ def test_load_exp_camera_times(cameras):
     write_lvd(folder / "S1-T800.lvd", aux, scan_rate=2000.0)
     (folder / "S1-T800.ach").write_text(
         '[main]\nauxrec.scanrate = "2000"\nauxrec.channel0 = "Shutter"\nauxrec.channel1 = "FrameGalvo"\n')
-    with pytest.warns(UserWarning, match="2000 samples per second"):
-        load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)
-    write_lvd(folder / "S1-T800.lvd", np.zeros((2, 500)))  # one opening for two stacks
+    aux = aux[:, :200]  # the second stack has the same rate
+    aux[0, 100:] = 0
+    write_lvd(folder / "S1-T801.lvd", aux, scan_rate=2000.0)
+    ws = load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)  # every 50 ms: every 100 samples
+    np.testing.assert_array_equal(ws.iframe_times, np.r_[32 + 100 * np.arange(20), 532 + 100 * np.arange(20)][None])
+    write_lvd(folder / "S1-T800.lvd", np.zeros((2, 500)))  # no opening for two stacks
     write_ach(folder / "S1-T800.ach", ["Shutter", "FrameGalvo"])
     with pytest.warns(UserWarning, match="shutter openings"):
         ws = load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)
@@ -291,12 +294,13 @@ def test_metafile_with_camera_files(cameras):
     image = [int(np.argmin(np.abs(np.r_[32 + 50 * np.arange(20), ws.aux_data.shape[1] // 2 + 32 + 50 * np.arange(20)] - t)))
              for t in ws.frame_times[::2]]
     np.testing.assert_array_equal(rd[0, 0].whisker_pos, [[10 + k % 20 for k in image], [20 + k % 20 for k in image]])
-    # lick: brightness of the lowest 31 rows, for the frames of all layers (as MATLAB)
-    assert rd[0, 0].lick.shape == (1, 12)
-    np.testing.assert_array_equal(rd[0, 0].lick, rd[1, 0].lick)
+    # lick: brightness of the lowest 31 rows at the frames of the layer, in both stacks
     bright, dark = (10 * 255 + 21 * 10) / 31, 10
-    first = [int(np.argmin(np.abs(31 + 50 * np.arange(20) - t))) for t in ws.frame_times[:6]]
-    np.testing.assert_allclose(rd[0, 0].lick[0, :6], [dark if k % 3 else bright for k in first])
+    opened = [30, ws.aux_data.shape[1] // 2 + 30]
+    ltimes = np.concatenate([o + 50 * np.arange(20) for o in opened])
+    for zl in (0, 1):
+        near = [int(np.argmin(np.abs(ltimes - t))) % 20 for t in ws.frame_times[zl::2]]
+        np.testing.assert_allclose(rd[zl, 0].lick, [[dark if k % 3 else bright for k in near]])
     assert rd[0, 1].lick.shape == (0, 0)
 
 
@@ -313,7 +317,12 @@ def test_lick_functions():
     aux = np.zeros((1, 100))
     aux[0, 10:50] = aux[0, 60:90] = 5
     lmeta = np.array([[0.0] * 3, [1000, 1010.6, 1020.2], [0] * 3, [0] * 3])
-    np.testing.assert_array_equal(get_lick_times(lmeta, aux), [10, 21, 30])  # MATLAB: sample 10 is the last closed one
+    # MATLAB: sample 10 is the last closed one
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55]), [10, 21, 30])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55], scan_rate=2000), [10, 31, 50])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux, [2, 1]), [10, 21, 60])
+    with pytest.raises(ValueError, match="2 shutter openings in the aux data for 1 stack"):
+        get_lick_times(lmeta, aux)
     with pytest.raises(ValueError, match="shutter"):
         get_lick_times(lmeta, np.zeros((1, 100)))
     with pytest.raises(ValueError, match="31 rows"):

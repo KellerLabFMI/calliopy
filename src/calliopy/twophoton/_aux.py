@@ -37,22 +37,25 @@ class IframeTimes(NamedTuple):
     """``(1, nOpenings)`` MATLAB values of the shutter openings (see Notes)."""
 
 
-def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = None) -> IframeTimes:
+def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = None, *,
+                     scan_rate: float = 1000) -> IframeTimes:
     """Times of the frames of an image stream in aux samples (``get_iframe_times.m``, GK).
 
     The shutter channel is scanned for openings (first sample > 2.5 V) and closings (first
     sample < 2.5 V after an opening). The frames of segment ``k`` get
-    ``imeta_data[1, frames] - imeta_data[1, first frame of k] + shutter_open[k]``.
+    ``(imeta_data[1, frames] - imeta_data[1, first frame of k]) * scan_rate / 1000 + shutter_open[k]``.
 
     Parameters
     ----------
     imeta_data
-        Frame metadata ``[nRows x nFrames]``; row 1 (0-based) holds the frame time stamps.
+        Frame metadata ``[nRows x nFrames]``; row 1 (0-based) holds the frame time stamps in ms.
     shutter_channel
         Aux shutter trace.
     nbr_iframes
         Frames per shutter opening. Default ``max(imeta_data.shape)`` (MATLAB
         ``length(imeta_data)``), i.e. one opening.
+    scan_rate
+        Samples per second of the shutter trace.
 
     Returns
     -------
@@ -70,7 +73,8 @@ def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = N
     plus one (``find(...) + start``), and that value is added to the frame times.
 
     Differences from MATLAB: a shutter that never closes again ends the scan (MATLAB failed
-    assigning an empty ``find``).
+    assigning an empty ``find``). MATLAB has no ``scan_rate`` and adds milliseconds to samples,
+    which is right only at the default of 1000 Hz.
     """
     im = np.asarray(imeta_data, dtype=np.float64)
     sh = np.asarray(shutter_channel, dtype=np.float64).ravel()
@@ -93,7 +97,7 @@ def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = N
     start = 0
     for k in range(nb.size):
         seg = slice(start, start + int(nb[k]))
-        out[seg] = im[1, seg] + opens[k] - im[1, start]
+        out[seg] = (im[1, seg] - im[1, start]) * (scan_rate / 1000) + opens[k]
         start += int(nb[k])
     return IframeTimes(out[None, :], np.asarray(opens, dtype=np.float64)[None, :])
 
