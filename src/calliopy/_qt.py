@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 import shiboken6
-from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, Signal, qInstallMessageHandler
+from PySide6.QtCore import QDate, QEventLoop, QPoint, QSettings, Qt, Signal, qInstallMessageHandler
 from PySide6.QtGui import QColor, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -62,6 +62,11 @@ def application() -> QApplication:
         app.setProperty("calliopy_style", True)
         qInstallMessageHandler(_qt_message)
     return app
+
+
+def settings(name: str) -> QSettings:
+    """What calliopy remembers for this person on this computer, in a file of its own."""
+    return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "calliopy", name)
 
 
 # ---------------------------------------------------------------------------------- widgets

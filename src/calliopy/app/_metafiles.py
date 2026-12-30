@@ -169,6 +169,11 @@ class NewMetafile:
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
 
+    @property
+    def exp_ids(self) -> list[int]:
+        """The experiments of the chosen codes, after :meth:`read`."""
+        return [int(e) for e in self._selection.exp_ids[:, 1]]
+
     def read(self, acodes: Sequence[float]) -> None:
         """Look at the raw files of the experiments with these codes."""
         self.acodes = [int(a) if float(a).is_integer() else a for a in acodes]
