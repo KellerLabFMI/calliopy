@@ -6,9 +6,9 @@ ExpIDs, StackIDs and Files lists, the data buttons and the info area. All state 
 :class:`~calliopy.app._session.CalliopySession`; this module turns widget events into session calls,
 asks MATLAB's questions with dialogs and redraws the lists. The look comes from :mod:`calliopy.labstyle`.
 
-Register data, Calculate activity, Check adata and Fix registration go into a list of jobs
+Register data, Calculate activity, Check adata and new registrations go into a list of jobs
 (:mod:`calliopy.app._jobs`), which run one after the other while the window is used. Other steps that
-take a moment (Load, Reload adata, List failed, the data part of Check reg) run in a worker thread: the window says "Working" while it runs, the action
+take a moment (Load, Reload adata, List failed) run in a worker thread: the window says "Working" while it runs, the action
 buttons are disabled, log lines appear in the info area, and an error is shown in the red strip
 until it is acknowledged, and in the info area.
 
@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -52,16 +52,13 @@ from .. import _qt as qt
 from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
-from ..io import Adata
 from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
-from ..projmeta._struct import as_cell_list
 from ..protect import ProtectedError, check_write, save_records
-from ..twophoton import plot_check_registration, plot_shift_outliers
 from . import _report as report
 from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
-from ._metafile_tab import Choice, MetafileTab, ask_choices
+from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._pages import Pages
 from ._project_tab import ProjectTab
@@ -70,15 +67,13 @@ from ._session import (
     ACODES,
     BATCH_CHOICES,
     CANCEL,
-    CHECK_REG_CHOICES,
     DATA_FUNCTIONS,
-    FIX_REG_METHODS,
     SAVE,
     TAB_FUNCTIONS,
     CalliopySession,
 )
 from ._site import SaveReport, Site
-from ._twophoton import find_shift_outliers_exp, has_roi_activity
+from ._twophoton import has_roi_activity
 from ._usage import Usage
 from ._userfiles import ACTION, LINE, UserFiles
 
@@ -97,7 +92,6 @@ _MSG_CALC = "For which experiments do you want to calculate activity?"
 _MSG_CHECK = "For which experiments do you want to check the adata?"
 _MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
 _MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
-_MSG_CHECK_REG = "This looks like wid data - do you want to check the entire site or just selected expIDs?"
 
 class _QueueHandler(logging.Handler):
     """Puts formatted log records into a queue (any thread); the window shows them."""
@@ -141,7 +135,7 @@ class CalliopyWindow(qt.Window):
         Figures and viewers opened by Check reg (kept so they are not garbage collected).
     """
 
-    ACTION_BUTTONS = ("load", "register", "check_reg", "fix_reg", "calc_act", "roi_data",
+    ACTION_BUTTONS = ("load", "register", "check_reg", "calc_act", "roi_data",
                       "check_adata", "reload_adata", "list_failed", *DATA_FUNCTIONS)
 
     def __init__(self, session: CalliopySession, *, dialogs=None, threaded: bool = True):
@@ -175,6 +169,7 @@ class CalliopyWindow(qt.Window):
         self.steps: deque[str] = deque(maxlen=15)
         self.report_window: ReportWindow | None = None
         self.figures: list = []
+        self.registration = None  # the window of Check registration
         self.ask: Callable[..., Any] = ask_choices
         self.roiquest = None
         self._handler = _QueueHandler(self._queue)
@@ -196,6 +191,9 @@ class CalliopyWindow(qt.Window):
         session.on_info = lambda message: self._note(LINE, message)
         self._build()
         self.resize(1500, 860)
+        self._here = qt.settings("window")  # shown there until it is known who the person is, so that the window does not jump
+        self._place = ""  # where it was put last
+        self._show_place(self._here.value("place"))
         if session.site.user_dir is not None and session.site.account is None:
             self._open_files(getpass.getuser())
             self._begin_log(1)
@@ -347,10 +345,6 @@ class CalliopyWindow(qt.Window):
         button(reg, "load", "Load", self.on_load, "primary")
         button(reg, "register", "Register data", self.on_register)
         button(reg, "check_reg", "Check registration", self.on_check_reg)
-        self.fix_method_box = qt.Choice(FIX_REG_METHODS)
-        self.fix_method_box.picked.connect(lambda _: self._remember(fix_method=self.fix_method_box.text()))
-        reg.body.addWidget(self.fix_method_box)
-        button(reg, "fix_reg", "Fix registration", self.on_fix_reg)
 
         act = Panel("Activity")
         button(act, "roi_data", "ROI data", self.on_roi_data)
@@ -487,7 +481,7 @@ class CalliopyWindow(qt.Window):
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
-        need_exp = {"load", "check_reg", "fix_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
+        need_exp = {"load", "check_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
         for name, b in self.buttons.items():
             ok = has_exp if name in need_exp else has_project
             if name == "reload_adata":
@@ -561,6 +555,8 @@ class CalliopyWindow(qt.Window):
         return text, (f"{job.state} {when}", "ok" if job.n_done == n else "idle")
 
     def _show_jobs(self) -> None:
+        if self.registration is not None and self.registration.exists():
+            self.registration.jobs_changed()
         chosen = [self._shown_jobs[i] for i in self.job_list.chosen() if i < len(self._shown_jobs)]
         self._shown_jobs = jobs = list(self.jobs.jobs)
         lines = [self._job_line(j) for j in jobs]
@@ -703,10 +699,9 @@ class CalliopyWindow(qt.Window):
             missing, stop_on_error = self._choices
             self.present_box.setChecked(bool(kept.get("present_only", missing == "skip")))
             self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
-            method = kept.get("fix_method")
-            self.fix_method_box.set_text(method if method in FIX_REG_METHODS else FIX_REG_METHODS[0])
             if isinstance(kept.get("page_names"), bool):
                 self.tabs.show_names(kept["page_names"])
+            self._show_place(kept.get(self._place_key()))
             self._show_sizes(kept.get("panels"))
         while self._before:
             self.files.add(self._before.popleft())
@@ -714,6 +709,24 @@ class CalliopyWindow(qt.Window):
     def _remember(self, **choices) -> None:
         if self.files is not None:
             self.files.remember(**choices)
+
+    def _place_key(self) -> str:
+        """The place of the window is kept for each computer: their screens differ."""
+        return f"window_{self.files.computer}"
+
+    def _show_place(self, kept: Any) -> None:
+        """The window where the person has left it. Qt moves it onto a screen that is there."""
+        if isinstance(kept, str) and kept != self._place:  # the same place: the window may have been moved since it opened
+            self._place = kept
+            self.restoreGeometry(QByteArray.fromBase64(kept.encode()))  # changes nothing if the text is damaged
+
+    def _keep_place(self) -> None:
+        """Position, size and whether it fills the screen, and the panels in it."""
+        self._place = place = bytes(self.saveGeometry().toBase64()).decode()
+        self._here.setValue("place", place)
+        if self.files is not None and self.files.user == self._last_user:
+            self._remember(**{self._place_key(): place})
+            self._keep_sizes()
 
     def _keep_sizes(self) -> None:
         self._moved.stop()
@@ -800,6 +813,8 @@ class CalliopyWindow(qt.Window):
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
+        if self.signed_in_as:
+            self._keep_place()
         self.sign_in(as_someone_else=bool(self.signed_in_as))
 
     # ------------------------------------------------------------------ report a problem
@@ -1332,41 +1347,16 @@ class CalliopyWindow(qt.Window):
         self.run_job("List failed", self.session.list_failed, lambda r: self.refresh())
 
     def on_check_reg(self) -> None:
-        """MATLAB ``CheckregButtonPushed``."""
-        s = self.session
-        sel = s.selected_exp_ids
-        wid = self._guard(lambda: s.is_widefield(int(sel[0])), "Check reg")
-        if wid is None:
-            return
-        if wid:
-            answer = self.dialogs.questdlg("Check wid registration", _MSG_CHECK_REG,
-                                           list(CHECK_REG_CHOICES), CHECK_REG_CHOICES[0])
-            if answer is None:
-                return
-            ids = self._guard(lambda: s.check_reg_exp_ids(answer), "Check reg")
-            if ids is None:
-                return
-            log.info("Now loading data to check registration - this could take a moment")
-            self.run_job("Check reg", lambda: s.check_registration_widefield(ids), self._show_wid_check, exp_ids=ids)
+        """MATLAB ``CheckregButtonPushed`` and ``FixregButtonPushed``: the window where a registration is checked and fixed."""
+        from ._registration_window import RegistrationWindow
+
+        ids = [int(e) for e in self.session.selected_exp_ids]
+        self.note_action("Check registration", ids, state="opened")
+        if self.registration is None or not self.registration.exists():
+            self.registration = RegistrationWindow(self, ids)
         else:
-            self.run_job("Check reg", lambda: s.check_registration_2p(sel), self._show_2p_check, exp_ids=sel)
-
-    def _show_2p_check(self, figures) -> None:
-        if not figures:
-            self.dialogs.msgbox("Check reg", "No adata file could be read.", "warn")
-        for exp_id, fig in figures:
-            self.show_figure(fig, f"Check reg - {exp_id}")
-
-    def _show_wid_check(self, frames) -> None:
-        from ..viewstack import view_stack
-
-        labels = [str(e) for e in frames.exp_ids]
-        for stack in frames.stacks:
-            self.figures.append(view_stack(stack, small_figure_window=1, check_reg_exp_ids=labels))
-        if frames.ch_map is not None:
-            from ..widefield import compare_wid_frames
-
-            self.show_figure(compare_wid_frames(*frames.ch_map), "Check reg - channel map")
+            self.registration.open(ids)
+        self.registration.raise_window()
 
     def show_figure(self, fig, title: str):
         """Show a matplotlib Figure in a new window."""
@@ -1374,96 +1364,12 @@ class CalliopyWindow(qt.Window):
         self.figures.append(window)
         return window
 
-    def on_fix_reg(self) -> None:
-        """MATLAB ``FixregButtonPushed``: register the selected ExpIDs again in the chosen way."""
-        method, ids = self.fix_method_box.text(), [int(e) for e in self.session.selected_exp_ids]
-        if self.in_jobs("Fix registration", ids):
-            return
-        if method == "Wid - Manual":
-            self._fix_reg_manual()
-            return
-        if self._guard(lambda: [check_write(self.session.site.adata_path(e)) for e in ids], "Fix reg") is None:
-            return
-        questions = {"2p - Downsample in time": self._ask_downsample, "2p - Fix outliers": self._ask_outliers,
-                     "2p - Replace layers": self._ask_layers, "Wid - Boundary20": self._ask_boundary}
-        options = self._guard(lambda: questions[method](ids), "Fix reg") if method in questions else {}
-        if options is None:
-            return
-        layers = options.pop("layers", None)
-
-        def fix(e):
-            return self.session.fix_registration([e], method, **options, **({} if layers is None else {"layers": layers}))
-
-        self.add_job("Fix registration", f"fix {method}", ids, fix, self._fix_reg_done)
-
-    def _ask_downsample(self, _ids) -> dict | None:
-        answer = self.dialogs.askstring("Downsample in time", "How many frames do you want to average (start with 3 or 5)?", "3")
-        if not answer:
-            return None
-        if not answer.strip().isdigit() or int(answer) < 1:
-            raise ValueError(f"the number of frames has to be 1 or more, not {answer!r}")
-        return {"fta": int(answer)}
-
-    def _ask_outliers(self, ids) -> dict | None:
-        """Show the shifts of each layer with outliers and ask whether to correct them."""
-        layers = {}
-        for e in ids:
-            found = find_shift_outliers_exp(self.session.site, e)
-            layers[e] = []
-            if not found.layers:
-                self.session.update_info(f"exp {e}: no shifts to correct")
-                continue
-            shown = self.show_figure(plot_shift_outliers(found.dx, found.dy, found.layers, title=f"Exp {e}"),
-                                     f"Fix outliers - exp {e}")
-            try:
-                for k in found.layers:
-                    answer = self.dialogs.questdlg(
-                        "Fix outliers", f"Exp {e}, layer {k + 1}: some shifts are far from the others. Replace them by "
-                                        "the mean of the shifts before and after?", ["Yes", "No", CANCEL], "Yes")
-                    if answer in (None, CANCEL):
-                        return None
-                    if answer == "Yes":
-                        layers[e].append(k)
-            finally:
-                shown.close()
-        self._show_info()
-        return {"layers": layers} if any(layers.values()) else None
-
-    def _ask_layers(self, ids) -> dict | None:
-        """Which layer has the good shifts, and which get them (kalliope does not ask, and fails)."""
-        n = len(find_shift_outliers_exp(self.session.site, ids[0]).dx)
-        if n < 2:
-            raise ValueError(f"exp {ids[0]} has one layer: there is no other to take the shifts from")
-        names = [f"Layer {k + 1}" for k in range(n)]
-        source = self.dialogs.listdlg("Replace layers", "Which layer has the good registration?", names)
-        if source is None:
-            return None
-        others = [name for k, name in enumerate(names) if k != source]
-        answer = self.ask(self, "Replace layers", f"Which layers get the shifts of layer {source + 1}?",
-                          [Choice("Layers", others)])
-        return None if answer is None else {"z_plane": source, "z_to_correct": [names.index(a) for a in answer[0][0]]}
-
-    def _ask_boundary(self, ids) -> dict | None:
-        answer = self.dialogs.questdlg(
-            "Boundary 20 %", f"Register the failed ones of {len(ids)} selected ExpIDs again without the outer 20 % of the "
-                             "image?\n\nTheir adata files are made new: ROIs and activity in them are lost.",
-            ["Register again", CANCEL], CANCEL)
-        return {} if answer == "Register again" else None
-
-    def _fix_reg_done(self, results) -> None:
-        """Show the new registration, and offer to calculate activity that belongs to the old one again."""
-        self._batch_done(results)
-        for r in results:
-            if not r.steps and r.error is None:
-                self.session.update_info(f"exp {r.exp_id}: not changed, there was nothing to fix")
-        changed = [r for r in results if r.steps and r.steps[0].startswith("2p")]
-        for r in changed:
-            self._guard(lambda r=r: self._show_registration(r), "Fix reg")
-        self._show_info()
-        old = [r.exp_id for r in changed if has_roi_activity(r.adata_path)]
+    def offer_activity(self, exp_ids: Sequence[int], dialogs=None) -> None:
+        """After another registration was saved: offer to calculate the activity that belongs to the old one again."""
+        old = [e for e in exp_ids if has_roi_activity(self.session.site.adata_path(e))]
         if not old:
             return
-        answer = self.dialogs.questdlg(
+        answer = (dialogs or self.dialogs).questdlg(
             "Calculate activity again", f"The activity of the ROIs in exp {', '.join(map(str, old))} was calculated with the "
                                         "old registration. Calculate it again now?", ["Calculate", "Keep the old one"], "Calculate")
         if answer != "Calculate":
@@ -1473,30 +1379,6 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(old)
         if ch is not None:
             self.add_job("Calculate activity", "activity", old, lambda e: self.session.recalc_act([e], calc_on_ch=ch))
-
-    def _show_registration(self, result) -> None:
-        adata = Adata(result.adata_path)
-        self.show_figure(plot_check_registration(*(as_cell_list(adata[n]) for n in ("dx", "dy", "template")),
-                                                 title=f"Exp {result.exp_id}"), f"Fix reg - exp {result.exp_id}")
-
-    def _fix_reg_manual(self) -> None:
-        """The window behind "Wid - Manual"."""
-        res = self._guard(self.session.fix_reg_manual_paths, "Fix reg")
-        if res is None:
-            return
-        exp_id, path, origin = res
-        if self._guard(lambda: check_write(path) or True, "Fix reg") is None:
-            return
-        log.info("Now re-registering failed expIDs manually")
-        self.note_action("Fix registration, Wid - Manual", [exp_id], state="opened")
-        from ..viewers import run_register_widefield_exp_manual
-
-        win = self._guard(lambda: run_register_widefield_exp_manual(
-            path, origin, block=False, parent=None,
-            dialogs=self.dialogs if self._fake_dialogs() else None), "Fix reg")
-        if win is not None:
-            self.figures.append(win)
-        self._show_info()
 
     def on_roi_data(self) -> None:
         """MATLAB ``ROIdataButtonPushed``: open RoiQuest, or load the ExpID into the open one."""
@@ -1589,9 +1471,13 @@ class CalliopyWindow(qt.Window):
         if self._saving():
             event.ignore()
             return
+        if self.registration is not None and self.registration.exists():
+            self.registration.ask_first = not self.stopped
+            if not self.registration.close():  # a new registration is not saved, and the person wants to keep it
+                event.ignore()
+                return
         self.note_action("Closed calliopy")
-        if self._moved.isActive():
-            self._keep_sizes()
+        self._keep_place()
         if self.files is not None:
             self.files.close()
         self._logger.removeHandler(self._handler)

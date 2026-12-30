@@ -41,6 +41,10 @@ class ArrayFrames:
         for a, b in pairwise(edges):
             yield [d[:, :, a:b] for d in self.layers]
 
+    def read(self, first: int, n: int) -> list[np.ndarray]:
+        """Frames ``first`` to ``first + n - 1`` of every layer."""
+        return [d[:, :, first : first + n] for d in self.layers]
+
 
 class BinFrames:
     """``.bin`` files of one channel, read once from beginning to end.
@@ -88,6 +92,24 @@ class BinFrames:
                 yield [buf[k :: self.n_layers].transpose(1, 2, 0) for k in self.order]
         finally:
             frames.close()
+
+    def read(self, first: int, n: int) -> list[np.ndarray]:
+        """Frames ``first`` to ``first + n - 1`` of every layer, from any place; no file stays open."""
+        cycle = self.n_layers * self.frame_shape[0] * self.frame_shape[1]
+        out, start = [], 0
+        for path, count in zip(self.paths, self.counts, strict=True):
+            length = count // self.n_layers
+            a, b = max(first, start), min(first + n, start + length)
+            if a < b:
+                with open(path, "rb", buffering=0) as fh:
+                    fh.seek(4 + 2 * (a - start) * cycle)
+                    data = np.fromfile(fh, dtype="<i2", count=(b - a) * cycle)
+                if data.size != (b - a) * cycle:
+                    raise EOFError(f"{path.name} ends before its last frame")
+                out.append(data.reshape(-1, *self.frame_shape))
+            start += length
+        data = np.concatenate(out) if len(out) > 1 else out[0]
+        return [data[k :: self.n_layers].transpose(1, 2, 0) for k in self.order]
 
 
 def open_bin_frames(paths: Any, n_layers: int, *, max_frames: int | None = None,

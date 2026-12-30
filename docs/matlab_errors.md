@@ -12,6 +12,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 
 | MATLAB file | What goes wrong in MATLAB, and when | Corrected |
 |---|---|---|
+| `12_Widefield/register_wid.m` | **Two-channel widefield, map between the channels:** it is calculated in the wrong direction, so the offset between ch525 and ch610 is doubled instead of removed. It is wrong in every first experiment of a two-channel site that was registered automatically. Adata files that exist keep it until it is calculated again in Check registration. | 2026-12-30 |
 | `21_Analysis/register_exp_avgplanes.m` | **Average z-planes:** with four layers the average is `d1 + d2 + d3 + d4/4`, so the fourth layer counts only a quarter, and bright pixels are cut off at the limit of int16. | 2026-12-30 |
 | `21_Analysis/register_exp_downsample.m` | **Downsample in time:** if the number of frames is not a multiple of the frames to average, the last frames get no shift. | 2026-12-30 |
 | `21_Analysis/register_exp_fixoutliers.m` | **Fix outliers:** with several layers and one channel, the new template is not saved; the adata file keeps the old one. | 2026-12-30 |

@@ -834,8 +834,8 @@ def register_wid(
     3. per channel: for the site's origin experiment (``site_first_frame is None``)
        ``tform<ending> = []`` and ``registration_parameters<ending>`` with status
        ``'ORIGIN'``; for two-colour data the channel map ``tform_ch_map`` /
-       ``registration_parameters_ch_map`` = :func:`compute_tform` of ``first_frame_ch525``
-       against ``fliplr(first_frame_ch610)``. Otherwise ``tform<ending>`` and
+       ``registration_parameters_ch_map`` = :func:`compute_tform` of ``fliplr(first_frame_ch610)``
+       against ``first_frame_ch525``. Otherwise ``tform<ending>`` and
        ``registration_parameters<ending>`` = :func:`compute_tform` of this experiment's
        first frame against the origin's.
 
@@ -888,7 +888,9 @@ def register_wid(
     (``list_file_types``), the ``overwrite_flag`` logic that reads an existing adata file,
     creating folders and saving the adata file, and the recursion over several ExpIDs.
 
-    Differences from MATLAB: the stack misalignment raises instead of returning silently;
+    Differences from MATLAB: ``tform_ch_map`` brings the mirrored ch610 image onto ch525. MATLAB calculates the
+    opposite direction, but everything that uses it applies it to ch610, which doubles the offset between the channels
+    (bug, corrected). The stack misalignment raises instead of returning silently;
     the trace-imaging branch is fixed as described; printing is logging; the ``verbose``
     figures are :func:`plot_registration_check`.
     """
@@ -947,8 +949,8 @@ def register_wid(
                 if "first_frame_ch525" not in adata:
                     raise ValueError("channel '_ch525' must come before '_ch610'")
                 res = compute_tform(
-                    adata["first_frame_ch525"],
                     np.fliplr(first),
+                    adata["first_frame_ch525"],
                     frac_boundary=frac_boundary,
                     normalize_template=normalize_template,
                     rng=rng,

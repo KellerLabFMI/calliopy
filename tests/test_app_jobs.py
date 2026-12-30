@@ -199,8 +199,7 @@ def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
     win.on_register()
     assert "in the list of jobs already" in win.dialogs.kinds("msgbox")[-1][2] and len(win.jobs.jobs) == 2
     win.on_roi_data()  # its adata is about to change
-    win.on_fix_reg()
-    assert [c[1] for c in win.dialogs.kinds("msgbox")[-2:]] == ["ROI data", "Fix registration"]
+    assert win.dialogs.kinds("msgbox")[-1][1] == "ROI data"
     win.session.stop_on_error = False  # counts for the next job only
     win.mouse_box.set_text("AA_10")  # look at something else meanwhile
     win.on_mouse()

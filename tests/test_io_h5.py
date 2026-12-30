@@ -166,6 +166,19 @@ def test_a_file_of_a_newer_calliopy_is_refused(tmp_path):
             read(tmp_path / "a.h5")
 
 
+def test_structs_without_fields_as_matlab_saves_them(tmp_path):
+    """MATLAB marks ``struct()`` as empty and stores its size, 1 x 1."""
+    with h5py.File(tmp_path / "a.mat", "w") as f:
+        for name, size in (("one", (1, 1)), ("three", (1, 3)), ("none", (0, 0))):
+            f[name] = np.array(size, np.uint64)
+            f[name].attrs["MATLAB_class"], f[name].attrs["MATLAB_empty"] = np.bytes_("struct"), np.uint8(1)
+    read = load_mat(tmp_path / "a.mat")
+    same(read, MatStruct(none=np.empty((0, 0), object), one=MatStruct(), three=objects((1, 3), [MatStruct()] * 3)))
+    read["bv"] = objects((1, 2), [MatStruct(), MatStruct()])
+    save_h5(tmp_path / "a.h5", read)
+    same(MatStruct(sorted(load_mat(tmp_path / "a.h5").items())), MatStruct(sorted(read.items())))
+
+
 # ------------------------------------------------------------------------------ changes
 def test_update_and_delete(tmp_path):
     path = tmp_path / "a.h5"

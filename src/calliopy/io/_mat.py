@@ -196,8 +196,13 @@ class _Reader:
         dims = tuple(int(d) for d in np.ravel(obj[()])) if obj.size else (0, 0)
         if cls == "char":
             return ""
+        if cls == "struct" and dims == (1, 1):  # struct(): no fields, so MATLAB calls it empty
+            return MatStruct()
         if cls in ("cell", "struct"):
-            return np.empty(dims, dtype=object)
+            out = np.empty(dims, dtype=object)
+            for idx in np.ndindex(dims) if cls == "struct" else ():
+                out[idx] = MatStruct()
+            return out
         if cls == "logical":
             return np.empty(dims, dtype=bool)
         return np.empty(dims, dtype=_NUMERIC.get(cls or "double", np.float64))
