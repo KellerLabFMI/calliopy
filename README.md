@@ -41,6 +41,9 @@ Windows shows no icon of its own for a `.bat` file. The first start therefore ma
 which has the symbol of calliopy and starts the same file. The symbol is a calliope hummingbird (`src/calliopy/symbol.py`): it
 opens its wing while the program is loaded and folds it at the end. A click ends the animation.
 
+A lab can keep the settings and a log of each person in one folder for all its computers: `Site(user_dir=...)` in `calliopy.app`. The
+Log panel then shows what the same person did before.
+
 A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
 beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
 

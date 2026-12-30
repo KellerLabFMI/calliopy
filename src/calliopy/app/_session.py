@@ -261,6 +261,7 @@ class CalliopySession:
         self.file_types: list[str] = []
         self.file_selection: list[int] = []
         self.info_lines: list[str] = []
+        self.on_info: Callable[[str], Any] | None = None  # is told each message of the info area
         self.loaded: Any = None
         self.loaded_exp_id: int | None = None
         self.last_results: list = []
@@ -311,6 +312,8 @@ class CalliopySession:
         """
         line = f"{self.clock().strftime('%H:%M %d.%m.%y')} - {message}"
         self.info_lines.insert(0, line)
+        if self.on_info is not None:
+            self.on_info(message)
         return line
 
     # ------------------------------------------------------------------ startup and user

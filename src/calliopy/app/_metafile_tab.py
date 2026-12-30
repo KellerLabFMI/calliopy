@@ -281,7 +281,7 @@ class MetafileTab(QWidget):
             answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Analysis codes", list(items))])
             if answer:
                 codes = [items[i] for i in answer[0][0]]
-                self.win.run_job("Look at the raw files", lambda: (new.read(codes), new)[1], ask_files)
+                self.win.run_job("Look at the raw files", lambda: (new.read(codes), new)[1], ask_files, note=False)
 
         def ask_channel(name, known):
             i = self.win.dialogs.listdlg(title, f'Channel "{name}" is not in all experiments. Which one is it?', [_NEW_CHANNEL, *known])
@@ -344,7 +344,7 @@ class MetafileTab(QWidget):
 
             self.win.run_job(f"Save {name}", lambda: new.save(name, proj_meta), saved, failed)
 
-        self.win.run_job(f"Read the experiments of {project}", lambda: NewMetafile(self.site, project), ask_codes)
+        self.win.run_job(f"Read the experiments of {project}", lambda: NewMetafile(self.site, project), ask_codes, note=False)
 
 
 class _Stopped(Exception):
