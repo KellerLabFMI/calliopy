@@ -10,6 +10,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..explog import as_exp_log, exp_log_rows, get_exp_log, read_info_from_exp_log
+from ..io import adata_file_in
 
 __all__ = ["FindAdataResult", "GetAdataFilenameResult", "find_adata_file", "get_adata_filename"]
 
@@ -34,7 +35,7 @@ class GetAdataFilenameResult(NamedTuple):
 def find_adata_file(exp_id: int, adata_dir: str | os.PathLike, exp_log=None) -> FindAdataResult:
     """Name of the adata file of an experiment (calliope ``01_DataManagement/find_adata_file.m``).
 
-    Looks for ``<adata_dir>/<userID>/<mouse_id>/Adata-S1-T<exp_id>.mat``; otherwise the first
+    Looks for ``<adata_dir>/<userID>/<mouse_id>/Adata-S1-T<exp_id>.h5`` or ``.mat``; otherwise the first
     file below that folder (recursively, sorted) whose path contains the ExpID.
 
     calliope marks this function obsolete in favour of :func:`get_adata_filename`; it is
@@ -56,9 +57,9 @@ def find_adata_file(exp_id: int, adata_dir: str | os.PathLike, exp_log=None) -> 
     if "userID" not in info:
         return FindAdataResult("", "", "")
     folder = Path(adata_dir) / info.userID / info.mouse_id
-    name = f"Adata-S1-T{int(exp_id)}.mat"
-    if (folder / name).exists():
-        return FindAdataResult(name, info.mouse_id, info.userID)
+    path = adata_file_in(folder, exp_id)
+    if path.exists():
+        return FindAdataResult(path.name, info.mouse_id, info.userID)
     if folder.is_dir():
         for p in sorted(folder.rglob("*")):
             if p.is_file() and str(int(exp_id)) in str(p):
@@ -70,7 +71,7 @@ def get_adata_filename(exp_id: int, adata_dir: str | os.PathLike, exp_log=None) 
     """Name of the adata file of an experiment (calliope ``01_DataManagement/get_adata_filename.m``).
 
     The file is the one in ``<adata_dir>/<userID>/<mouse_id>/`` whose name between the first
-    'T' and the 4-character extension is the ExpID.
+    'T' and the extension is the ExpID.
 
     Returns
     -------
@@ -99,6 +100,6 @@ def get_adata_filename(exp_id: int, adata_dir: str | os.PathLike, exp_log=None) 
     if folder.is_dir():
         for p in sorted(folder.iterdir()):
             n = p.name
-            if "T" in n and n[n.index("T") + 1 : len(n) - 4] == str(int(exp_id)):
+            if "T" in n and Path(n).stem[n.index("T") + 1:] == str(int(exp_id)):
                 return GetAdataFilenameResult(n, mouse_id, user_id, proj_id)
     return GetAdataFilenameResult("", "", "", proj_id)

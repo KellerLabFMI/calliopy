@@ -2,14 +2,14 @@
 
 Port of the write side of calliope ``05_LoadData/Adata.m`` (Leonardo Lupori, class
 version 1.4.2) and of ``01_DataManagement/save_adata.m``, built on
-:func:`calliopy.io.save_mat` (new files) and :func:`calliopy.io.update_mat` (changes to
+:func:`calliopy.io.save_h5` (new files) and :func:`calliopy.io.update_mat` (changes to
 existing files).
 
 - :class:`WritableAdata`: the read-only :class:`calliopy.io.Adata` view plus MATLAB's
   ``Adata.create``, ``add_variable``, assignment of variables and ``save_changes``.
 - :func:`save_adata`: the old positional writer of registration results.
 - :func:`adata_file_path`, :func:`adata_file_path_from_fnames`: MATLAB's file-name rules
-  (``<adata_dir>/<userID>/<mouse_id>/Adata-S1-T<ExpID>.mat``).
+  (``<adata_dir>/<userID>/<mouse_id>/Adata-S1-T<ExpID>.h5``).
 
 The modification log
 --------------------
@@ -43,8 +43,9 @@ from typing import Any
 
 import numpy as np
 
+from ._h5 import _save_file
 from ._mat import Adata, MatFile, MatStruct, load_mat
-from ._save import _check_name, save_mat
+from ._save import _check_name
 from ._update import update_mat
 
 __all__ = [
@@ -279,11 +280,11 @@ def _log_column(values: Sequence[str]) -> np.ndarray:
 def adata_file_path(
     adata_dir: str | PathLike, user_id: str, mouse_id: str, exp_id: int
 ) -> Path:
-    """Path of the adata file of an experiment, as calliope builds it when creating one.
+    """Path of the adata file of an experiment, also when there is none yet.
 
-    ``<adata_dir>/<user_id>/<mouse_id>/Adata-S1-T<exp_id>.mat``: the name used by
+    ``<adata_dir>/<user_id>/<mouse_id>/Adata-S1-T<exp_id>.h5`` (:func:`adata_file_in`); with ``.mat``, the name used by
     ``register_bin.m``, ``register_wid.m``, ``preprocess_owl.m`` and ``Adata.create``
-    (via ``expid2adataPath``). Nothing is looked up or created.
+    (via ``expid2adataPath``).
 
     Parameters
     ----------
@@ -294,7 +295,21 @@ def adata_file_path(
     exp_id
         ExpID.
     """
-    return Path(adata_dir) / str(user_id) / str(mouse_id) / f"Adata-S1-T{int(exp_id)}.mat"
+    return adata_file_in(Path(adata_dir) / str(user_id) / str(mouse_id), exp_id)
+
+
+def adata_file_in(folder: str | PathLike, exp_id: int) -> Path:
+    """Path of the adata file of an experiment in the folder of its animal.
+
+    ``Adata-S1-T<exp_id>.h5``, or ``Adata-S1-T<exp_id>.mat`` if only that exists: files made
+    before calliopy wrote HDF5 are used, and changed, as they are.
+    """
+    return _h5_or_mat(Path(folder), f"Adata-S1-T{int(exp_id)}")
+
+
+def _h5_or_mat(folder: Path, stem: str) -> Path:
+    new, old = folder / f"{stem}.h5", folder / f"{stem}.mat"
+    return old if old.is_file() and not new.is_file() else new
 
 
 def _stem_from_fnames(fnames: Any, *, wid_rule: bool) -> str:
@@ -318,10 +333,10 @@ def adata_file_path_from_fnames(
 ) -> Path:
     """Path of a new adata file named after the first raw-data file (older calliope rule).
 
-    ``<adata_dir>/<user_id>/<mouse_id>/Adata-<stem>.mat``, where ``<stem>`` is the name of
+    ``<adata_dir>/<user_id>/<mouse_id>/Adata-<stem>.h5``, where ``<stem>`` is the name of
     ``fnames[0]`` (folders removed, ``\\`` or ``/``) up to its first ``'_'``, as in
     ``register_exp_downsample.m`` and ``register_exp_avgplanes.m``
-    (``S1-T123_ch525.bin`` -> ``Adata-S1-T123.mat``). With ``wid_rule`` (``save_adata.m``),
+    (``S1-T123_ch525.bin`` -> ``Adata-S1-T123.h5``). With ``wid_rule`` (``save_adata.m``),
     a name containing ``'wid'`` is cut at its first ``'.'`` instead.
 
     Raises
@@ -331,7 +346,7 @@ def adata_file_path_from_fnames(
         file ``Adata-.mat``.
     """
     stem = _stem_from_fnames(fnames, wid_rule=wid_rule)
-    return Path(adata_dir) / str(user_id) / str(mouse_id) / f"Adata-{stem}.mat"
+    return _h5_or_mat(Path(adata_dir) / str(user_id) / str(mouse_id), f"Adata-{stem}")
 
 
 # ---------------------------------------------------------------------------------------
@@ -415,7 +430,7 @@ class WritableAdata(Adata):
         Parameters
         ----------
         path
-            The new file; must end in ``.mat`` (any case).
+            The new file; must end in ``.h5``, or in ``.mat`` for a MAT-file (any case).
         create_dir
             Create the missing parent folder (and its parents) in :meth:`save_changes`,
             so that no empty folder is left when nothing is saved.
@@ -431,7 +446,7 @@ class WritableAdata(Adata):
         Raises
         ------
         ValueError
-            The name does not end in ``.mat``, or ``path`` is outside ``adata_root``.
+            The name does not end in ``.h5`` or ``.mat``, or ``path`` is outside ``adata_root``.
         FileExistsError
             ``path`` exists and ``overwrite`` is false (MATLAB ``Adata:FileExists``).
         FileNotFoundError
@@ -446,8 +461,8 @@ class WritableAdata(Adata):
         starts with the root's name passed); case is ignored on Windows, as in MATLAB.
         """
         p = Path(path)
-        if p.suffix.lower() != ".mat":
-            raise ValueError(f"File must have .mat extension, got: {p.suffix or 'empty extension'}")
+        if p.suffix.lower() not in (".h5", ".mat"):
+            raise ValueError(f"File must have .h5 or .mat extension, got: {p.suffix or 'empty extension'}")
         if p.is_dir():
             raise IsADirectoryError(f"{p} is a folder")
         exists = p.exists()
@@ -587,7 +602,7 @@ class WritableAdata(Adata):
         """Write the added and modified variables to the file (``Adata.save_changes``).
 
         A new file (from :meth:`create`) is written as a whole with
-        :func:`calliopy.io.save_mat`; in an existing file only the changed variables are
+        :func:`calliopy.io.save_h5` (:func:`calliopy.io.save_mat` for ``.mat``); in an existing file only the changed variables are
         replaced or added (:func:`calliopy.io.update_mat`). Each save appends one row to
         :data:`MODIFICATION_LOG_VARIABLE` with the fields ``datetime``
         (``'dd-MMM-yyyy HH:mm:ss'``), ``unix_time``, ``machine_name`` (environment variable
@@ -658,7 +673,7 @@ class WritableAdata(Adata):
             data = {n: self._cache[n] for n in self.variables if n != MODIFICATION_LOG_VARIABLE}
             data[MODIFICATION_LOG_VARIABLE] = log
             logger.info("Creating new Adata file on disk: %s", self.path)
-            save_mat(self.path, data)
+            _save_file(self.path, data)
         else:
             data = {n: self._cache[n] for n in names if n != MODIFICATION_LOG_VARIABLE}
             stored = self.info()
@@ -746,7 +761,7 @@ def save_adata(
     """Write registration results to a new adata file (``01_DataManagement/save_adata.m``).
 
     The folder ``<adata_dir>/<user_id>/<mouse_id>`` is created when missing and the file
-    ``Adata-<stem>.mat`` is written there, ``<stem>`` taken from ``fnames[0]`` as in
+    ``Adata-<stem>.h5`` is written there, ``<stem>`` taken from ``fnames[0]`` as in
     :func:`adata_file_path_from_fnames` with ``wid_rule=True``. The variables, in MATLAB's
     order: ``ROIs``, ``bv``, ``np``, ``template``, ``dx``, ``dy``, ``aux_files``,
     ``fnames``, ``mouse_id``, ``nbr_frames``, ``act_map``, ``template_sec``,
@@ -804,6 +819,6 @@ def save_adata(
             update_mat(path, variables)
             logger.info("Saved Adata (appended to %s)", path.name)
             return path
-    save_mat(path, variables)
+    _save_file(path, variables)
     logger.info("Saved Adata %s", path.name)
     return path

@@ -200,8 +200,8 @@ def test_new_metafile(open_tab, raw_site):
     assert ".vid" in text and ".vid" not in types.items and types.items == [".ach", ".bin", ".eye", ".lvd"]
     assert types.chosen == [".ach", ".eye", ".lvd"]
     assert channels.items == ["Running", "Shutter", "Lick"] and channels.chosen == ["Running", "Lick"]
-    assert "PRA_3_meta.mat" in entry
-    name = "PRA_3_first_meta.mat"
+    assert "PRA_3_meta.h5" in entry
+    name = "PRA_3_first_meta.h5"
     folder = raw_site.adata_dir / "_metaData"
     made = load_metafile(folder / name)
     assert [str(s.projID) for s in made.ravel()] and "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0]
@@ -231,13 +231,13 @@ def test_a_metafile_that_cannot_be_saved_is_not_lost(open_tab, raw_site, monkeyp
 
     monkeypatch.setattr(NewMetafile, "save", save)
     tab.on_new()
-    assert len(tries) == 2 and tries[0] is tries[1] and (raw_site.adata_dir / "_metaData" / "PRA_3_meta.mat").is_file()
+    assert len(tries) == 2 and tries[0] is tries[1] and (raw_site.adata_dir / "_metaData" / "PRA_3_meta.h5").is_file()
 
 
 def test_name_of_a_new_metafile(raw_site):
     new = NewMetafile(raw_site, "PRA")
     new.read([3])
-    assert (new.filename(), new.filename(" _drug ")) == ("PRA_3_meta.mat", "PRA_3_drug_meta.mat")
+    assert (new.filename(), new.filename(" _drug ")) == ("PRA_3_meta.h5", "PRA_3_drug_meta.h5")
     with pytest.raises(ValueError, match="letters"):
         new.filename("a/b")
 

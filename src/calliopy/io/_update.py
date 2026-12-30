@@ -43,6 +43,7 @@ import h5py
 import numpy as np
 
 from ._guard import changing
+from ._h5 import _delete_h5_variables, _is_h5, _update_h5
 from ._mat import _attr_str, _check_v73
 from ._save import _check_name, _Writer
 
@@ -175,7 +176,7 @@ def update_mat(
     *,
     oned_as: str = "row",
 ) -> None:
-    """Replace or add variables in an existing MATLAB v7.3 MAT-file, in place.
+    """Replace or add variables in an existing MATLAB v7.3 MAT-file or calliopy HDF5 file, in place.
 
     Python counterpart of MATLAB's built-in ``save(filename, ..., '-append')`` for v7.3
     files, as used by ``adata.save_changes`` in calliope (e.g. RoiQuest saving
@@ -184,7 +185,8 @@ def update_mat(
     Parameters
     ----------
     path
-        Existing v7.3 MAT-file, written by MATLAB or :func:`save_mat`. No ``.mat`` is
+        Existing v7.3 MAT-file, written by MATLAB or :func:`save_mat`, or file written by
+        :func:`save_h5`; it stays the kind of file it is. No ``.mat`` is
         appended to the name.
     variables
         Variable name -> value. A name already in the file is replaced, a new name is
@@ -223,7 +225,7 @@ def update_mat(
     Keep a copy of files that matter before updating them.
 
     The file never shrinks: space of the replaced values stays allocated (see the
-    module docstring). The 512-byte MATLAB header, including its creation date, is
+    module docstring). A calliopy HDF5 file uses it for the next update. The 512-byte MATLAB header, including its creation date, is
     left unchanged.
 
     Differences from MATLAB
@@ -241,6 +243,9 @@ def update_mat(
     names = [_check_name(k, "variable") for k in variables]
     path = Path(path)
     _check_v73(path)
+    if _is_h5(path):
+        _update_h5(path, variables, oned_as)
+        return
     _check_mat73_header(path)
     if not names:
         return
@@ -295,7 +300,7 @@ def update_mat(
     )
 
 def delete_mat_variables(path: str | PathLike, names: Iterable[str]) -> list[str]:
-    """Remove variables from an existing MATLAB v7.3 MAT-file in place.
+    """Remove variables from an existing MATLAB v7.3 MAT-file or calliopy HDF5 file in place.
 
     The counterpart of MATLAB's ``rmvar`` / ``rmfield`` + re-save on an adata file. The
     ``#refs#`` objects (cell elements, struct-array fields) reachable only from the
@@ -327,6 +332,8 @@ def delete_mat_variables(path: str | PathLike, names: Iterable[str]) -> list[str
     """
     path = Path(path)
     _check_v73(path)
+    if _is_h5(path):
+        return _delete_h5_variables(path, names)
     _check_mat73_header(path)
     with changing(), h5py.File(path, "r+") as f:
         present = [n for n in names if n in f and not n.startswith("#")]

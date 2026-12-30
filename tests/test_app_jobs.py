@@ -21,7 +21,7 @@ from calliopy.app._dispatch import ExpResult
 from calliopy.app._jobs import Job, JobList, duration_text
 from calliopy.app._site import check_unchanged, file_state
 from calliopy.explog import exp_log_to_sqlite
-from calliopy.io import load_mat, save_mat
+from calliopy.io import load_mat, save_h5, save_mat
 from calliopy.io._guard import changing
 from calliopy.twophoton._streaming import ArrayFrames
 
@@ -244,19 +244,23 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QTimer
+import calliopy.io._h5 as h5
 import calliopy.io._update as update
 from calliopy.app import run
 from calliopy.app._site import Site
 
 folder, when = Path(sys.argv[1]), sys.argv[2]
-ready, first_write = threading.Event(), update._UpdateWriter.write
+file, ready = folder / f"a.{sys.argv[3]}", threading.Event()
 
-def slow(self, *a, **k):
-    first_write(self, *a, **k)
-    ready.set()
-    time.sleep(0.5)
+def slow(write):
+    def written(*a, **k):
+        write(*a, **k)
+        ready.set()
+        time.sleep(0.5)
+    return written
 
-update._UpdateWriter.write = slow
+for writer in (update._UpdateWriter, h5._H5Writer):
+    writer.write = slow(writer.write)
 
 def step(exp_id):
     if when == "computing":
@@ -264,8 +268,8 @@ def step(exp_id):
             ready.set()
             for _ in range(100000):
                 list(pool.map(lambda i: np.sort(np.arange(100000.0)).std(), range(16)))
-    update.update_mat(folder / "a.mat", {"a": 7.0, "c": 7.0})
-    update.update_mat(folder / "a.mat", {"b": 7.0})
+    update.update_mat(file, {"a": 7.0, "c": 7.0})
+    update.update_mat(file, {"b": 7.0})
     return []
 
 class Dialogs:
@@ -287,21 +291,21 @@ print("closed", time.time(), flush=True)
 """
 
 
-@pytest.mark.parametrize("when", ["computing", "saving"])
-def test_stopping_the_jobs_leaves_whole_files(tmp_path, when):
+@pytest.mark.parametrize(("when", "save", "ending"), [("computing", save_mat, "mat"), ("saving", save_mat, "mat"), ("saving", save_h5, "h5")])
+def test_stopping_the_jobs_leaves_whole_files(tmp_path, when, save, ending):
     exp_log_to_sqlite(_exp_log(), tmp_path / "explog.sqlite")
-    save_mat(tmp_path / "a.mat", {"a": 1.0, "b": 1.0})
+    save(tmp_path / f"a.{ending}", {"a": 1.0, "b": 1.0})
     for name in ("program", "raw", "adata"):
         (tmp_path / name).mkdir()
     program = tmp_path / "program" / "close_now.py"
     program.write_text(PROGRAM, encoding="utf-8")
-    done = subprocess.run([sys.executable, program, tmp_path, when], capture_output=True, text=True, timeout=60, check=False)
+    done = subprocess.run([sys.executable, program, tmp_path, when, ending], capture_output=True, text=True, timeout=60, check=False)
     ended = time.time()
     assert done.returncode == 0, done.stderr
     asked, closed = (float(line.split()[1]) for line in done.stdout.splitlines())
     assert closed - asked < 10 and ended - closed < 10  # Python really ends
     # what was begun is finished, and nothing else is begun
-    assert load_mat(tmp_path / "a.mat") == ({"a": 7.0, "b": 1.0, "c": 7.0} if when == "saving" else {"a": 1.0, "b": 1.0})
+    assert load_mat(tmp_path / f"a.{ending}") == ({"a": 7.0, "b": 1.0, "c": 7.0} if when == "saving" else {"a": 1.0, "b": 1.0})
 
 
 def test_jobs_are_stopped_at_once(open_window, steps):  # noqa: F811

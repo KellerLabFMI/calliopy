@@ -9,7 +9,8 @@ from os import PathLike
 from pathlib import Path
 from typing import Any
 
-from ..io import MatStruct, save_mat, update_mat
+from ..io import MatStruct, update_mat
+from ..io._h5 import _save_file
 
 __all__ = ["save_analyze_oii_fourier_results"]
 
@@ -48,6 +49,6 @@ def save_analyze_oii_fourier_results(adata_path: str | PathLike, result: Any) ->
     if path.exists():
         update_mat(path, {"result": MatStruct(res)})
     else:
-        save_mat(path, {"result": MatStruct(res)})
+        _save_file(path, {"result": MatStruct(res)})
     logger.info(" * Saved maps!")
     return path

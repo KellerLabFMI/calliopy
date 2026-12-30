@@ -124,7 +124,7 @@ def test_qexp_outputs(el, tmp_path):
     assert qexp("pi", "hans", "animalid", exp_log=el).exp_log_matched.tolist() == ["AA_240101_001",
                                                                                    "AA_240101_002"]
     paths = qexp("expid", 103, "adata", exp_log=el, adata_dir=tmp_path).exp_log_matched
-    assert paths == [str(Path(tmp_path, "hans", "AA_240101_002", "Adata-S1-T103.mat"))]
+    assert paths == [str(Path(tmp_path, "hans", "AA_240101_002", "Adata-S1-T103.h5"))]
     fn = qexp(102, "fnames", exp_log=el, raw_data_dir=tmp_path).exp_log_matched
     assert fn == [str(Path(tmp_path, "hans", "AA_240101_001", "S1-T102_ch525.bin"))]
     cells = qexp("pi", "greta", "cell", exp_log=el).exp_log_matched
@@ -222,7 +222,7 @@ def make_sqlite():
 
 def test_expid_lookups(el, tmp_path):
     res = expid2adata_path(103, tmp_path, exp_log=el)
-    assert res.full_path == tmp_path / "hans" / "AA_240101_002" / "Adata-S1-T103.mat"
+    assert res.full_path == tmp_path / "hans" / "AA_240101_002" / "Adata-S1-T103.h5"
     assert (res.user_id, res.mouse_id) == ("hans", "AA_240101_002")
     with pytest.raises(LookupError):
         expid2adata_path(999, tmp_path, exp_log=el)

@@ -265,14 +265,14 @@ def test_num2str_int_and_datestr():
 
 
 def test_adata_file_path_rules(tmp_path):
-    assert adata_file_path(tmp_path, "U", "M1", 123) == tmp_path / "U" / "M1" / "Adata-S1-T123.mat"
+    assert adata_file_path(tmp_path, "U", "M1", 123) == tmp_path / "U" / "M1" / "Adata-S1-T123.h5"
     fn = ["X\\Y\\S1-T55_ch525.bin", "other"]
     p = adata_file_path_from_fnames(tmp_path, "U", "M", fn)
-    assert p.name == "Adata-S1-T55.mat"
+    assert p.name == "Adata-S1-T55.h5"
     assert adata_file_path_from_fnames(tmp_path, "U", "M", ["a/b/S1-T9.wid"], wid_rule=True).name \
-        == "Adata-S1-T9.mat"
+        == "Adata-S1-T9.h5"
     # without the wid rule a .wid name is still cut at '_'
-    assert adata_file_path_from_fnames(tmp_path, "U", "M", ["S1-T9_x.wid"]).name == "Adata-S1-T9.mat"
+    assert adata_file_path_from_fnames(tmp_path, "U", "M", ["S1-T9_x.wid"]).name == "Adata-S1-T9.h5"
     with pytest.raises(ValueError):
         adata_file_path_from_fnames(tmp_path, "U", "M", ["S1-T9.bin"])
     with pytest.raises(ValueError):
@@ -297,7 +297,7 @@ def _save_adata_args(tmp_path, **over):
 
 def test_save_adata_writes_matlab_variables(tmp_path):
     path = save_adata(**_save_adata_args(tmp_path))
-    assert path == tmp_path / "U1" / "M1" / "Adata-S1-T77.mat"
+    assert path == tmp_path / "U1" / "M1" / "Adata-S1-T77.h5"
     i = info(path)
     assert set(i) == {"ROIs", "bv", "np", "template", "dx", "dy", "aux_files", "fnames",
                       "mouse_id", "nbr_frames", "act_map", "template_sec", "act_map_sec"}
@@ -324,4 +324,4 @@ def test_save_adata_if_exists(tmp_path):
 
 def test_save_adata_wid_name(tmp_path):
     path = save_adata(**_save_adata_args(tmp_path, fnames=["d\\S1-T88.wid"]))
-    assert path.name == "Adata-S1-T88.mat"
+    assert path.name == "Adata-S1-T88.h5"
