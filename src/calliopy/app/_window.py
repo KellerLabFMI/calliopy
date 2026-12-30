@@ -64,7 +64,6 @@ from ._session import (
     CHECK_REG_CHOICES,
     DATA_FUNCTIONS,
     FIX_REG_METHODS,
-    INSPECT_CHOICES,
     SAVE,
     TAB_FUNCTIONS,
     CalliopySession,
@@ -81,10 +80,10 @@ STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": 
           "blue": ("has adata", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
 
-_MSG_REGISTER = "Do you want to register all data? This takes roughly 10 min per exp"
-_MSG_CALC = "Do you want to calculate activity for all data?"
-_MSG_CHECK = "What do you want to check wid adata for?"
-_MSG_INSPECT = "What do you want to visualize?"
+_MSG_REGISTER = "Which experiments do you want to register? This takes roughly 10 min per experiment."
+_MSG_CALC = "For which experiments do you want to calculate activity?"
+_MSG_CHECK = "For which experiments do you want to check the adata?"
+_MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
 _MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
 _MSG_CHECK_REG = "This looks like wid data - do you want to check the entire site or just selected expIDs?"
 
@@ -751,22 +750,18 @@ class CalliopyWindow(qt.Window):
         self.session.stop_on_error = not self.continue_box.isChecked()
 
     # ------------------------------------------------------------------ buttons
-    def _ask_batch(self, title: str, message: str, default: str) -> Any:
-        answer = self.dialogs.questdlg(title, message, list(BATCH_CHOICES), default)
-        if answer is None:
+    def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None) -> list[int] | None:
+        """Ask what a step runs on; each button says how many experiments that are. None: nothing."""
+        s = self.session
+        found = self._guard(lambda: {c: [int(e) for e in (ids_of or s.batch_exp_ids)(c)] for c in BATCH_CHOICES}, title)
+        if found is None:
             return None
-        manual = None
-        if answer == BATCH_CHOICES[2]:
-            manual = self.dialogs.askstring(title, "Which ExpIDs? (e.g. [10001:10004]): ")
-            if not manual:
-                return None
-        ids = self._guard(lambda: self.session.batch_exp_ids(answer, manual), title)
-        if ids is None:
+        buttons = {f"{c} ({len(ids)})": ids for c, ids in found.items() if ids}
+        if not buttons:
+            self.dialogs.msgbox(title, "There is no experiment for this.", "warn")
             return None
-        if ids.size == 0:
-            self.dialogs.msgbox(title, "No ExpID of this project matches.", "warn")
-            return None
-        return ids
+        text = f"{message}\n\nAnimal: {s.mouse}\nProject: {s.project}\nIn brackets: number of experiments"
+        return buttons.get(self.dialogs.questdlg(title, text, [*buttons, CANCEL], next(iter(buttons))))
 
     def _ask_channel(self, ids) -> int | None:
         needs = self._guard(lambda: self.session.needs_channel_choice(ids[:1]), "Channel")
@@ -809,7 +804,7 @@ class CalliopyWindow(qt.Window):
 
     def on_register(self) -> None:
         """MATLAB ``RegisterdataButtonPushed``."""
-        ids = self._ask_batch("Batch registration", _MSG_REGISTER, BATCH_CHOICES[2])
+        ids = self._ask_batch("Register data", _MSG_REGISTER)
         if ids is None:
             return
         ch = self._ask_channel(ids)
@@ -819,7 +814,7 @@ class CalliopyWindow(qt.Window):
 
     def on_calc_act(self) -> None:
         """MATLAB ``CalcactButtonPushed``."""
-        ids = self._ask_batch("Batch registration", _MSG_CALC, BATCH_CHOICES[2])
+        ids = self._ask_batch("Calculate activity", _MSG_CALC)
         if ids is None:
             return
         ch = self._ask_channel(ids)
@@ -829,7 +824,7 @@ class CalliopyWindow(qt.Window):
 
     def on_check_adata(self) -> None:
         """MATLAB ``checkadataButtonPushed``."""
-        ids = self._ask_batch("Check wid adata", _MSG_CHECK, BATCH_CHOICES[0])
+        ids = self._ask_batch("Check adata", _MSG_CHECK)
         if ids is None:
             return
         self.run_job("check adata", lambda: self.session.check_adata(ids), self._batch_done)
@@ -934,16 +929,9 @@ class CalliopyWindow(qt.Window):
     def on_inspect_failed(self) -> None:
         """MATLAB ``inspectfailedButtonPushed``: one experiment after the other."""
         title = "Inspect failed"
-        answer = self.dialogs.questdlg(title, _MSG_INSPECT, list(INSPECT_CHOICES), INSPECT_CHOICES[0])
-        if answer is None:
-            return
-        ids = self._guard(lambda: self.session.failed_exp_ids(answer), title)
-        if ids is None:
-            return
-        if not ids:
-            self.dialogs.msgbox(title, "There is no experiment to inspect.", "warn")
-            return
-        self._inspect(ids)
+        ids = self._ask_batch(title, _MSG_INSPECT, self.session.failed_exp_ids)
+        if ids is not None:
+            self._inspect(ids)
 
     def _inspect(self, exp_ids: list[int]) -> None:
         """Ask about the first of ``exp_ids``, save "passed" on yes, and go on with the others."""
