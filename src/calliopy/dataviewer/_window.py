@@ -42,7 +42,7 @@ from ._engine import (
     mean_image,
 )
 from ._export import save_areas, save_video
-from ._panels import Area, ImagePanel, TracePanel, color_tables, link_contrast
+from ._panels import Area, ImagePanel, TracePanel, color_tables
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _TICK_MS = 33
@@ -147,7 +147,7 @@ class ViewerWindow(QMainWindow):
         self.average_action = view.addAction("Average of all frames", self.show_average)
         self.ends_action = view.addAction("First and last frames...", self.show_ends)
         view.addSeparator()
-        self.clear_action = view.addAction("Remove all areas", self.remove_areas)
+        self.clear_action = view.addAction("Clear areas", self.remove_areas)
         export = self.menuBar().addMenu("Export")
         add_image_exports(export, self, self.problems, lambda: self.images, self._export_name)
         self.csv_action = export.addAction("Activity of the areas (CSV)...", self.export_areas)
@@ -181,9 +181,9 @@ class ViewerWindow(QMainWindow):
         self.colormap.addItems(list(color_tables()))
         self.contrast = QPushButton("Contrast")
         self.contrast.setCheckable(True)
-        self.contrast.setToolTip("Show the histograms, on which black and white can be moved")
+        self.contrast.setToolTip("Show the histograms, on which black and white of each image can be moved")
         self.adjust = QPushButton("Adjust to image")
-        self.adjust.setToolTip("Black and white from the images that are on the screen now")
+        self.adjust.setToolTip("Black and white from the images that are on the screen now, the same for all layers")
         self.adjust.hide()
         row = QHBoxLayout()
         row.setSpacing(SIZE["gap"])
@@ -195,6 +195,11 @@ class ViewerWindow(QMainWindow):
         row.addWidget(self.average)
         row.addWidget(self._label("Colors"))
         row.addWidget(self.colormap)
+        self.clear_button = QPushButton("Clear areas")
+        self.clear_button.setToolTip("Remove all areas and their traces")
+        self.clear_button.setEnabled(False)
+        self.clear_button.clicked.connect(self.remove_areas)
+        row.addWidget(self.clear_button)
         row.addWidget(self.contrast)
         row.addWidget(self.adjust)
         self.image_area = QSplitter()
@@ -274,8 +279,6 @@ class ViewerWindow(QMainWindow):
                 panel.set_levels(*levels[channel(series)])
             self.images.append(panel)
             self.image_area.addWidget(panel)
-        for panels in self._channels():
-            link_contrast(panels)
         self._show_contrast(self.contrast.isChecked())
         self._set_square(self.square.isChecked())
         self.image_area.setVisible(bool(self.images))
@@ -284,6 +287,7 @@ class ViewerWindow(QMainWindow):
         self.traces = TracePanel(rec, self.position.by_time)
         self.traces.moved.connect(self._cursor_moved)
         self.traces.area_changed.connect(self._compute_area)
+        self.traces.area_removed.connect(lambda _: self.clear_button.setEnabled(bool(self.traces.areas)))
         self.main_split.addWidget(self.traces)
         self.main_split.setSizes([500, 300])
         self.slider.blockSignals(True)
@@ -355,6 +359,7 @@ class ViewerWindow(QMainWindow):
         if not place.intersects(QRectF(0, 0, width, height)):
             return None
         area = self.traces.add_area(panel, place)
+        self.clear_button.setEnabled(True)
         self._compute_area(area)
         return area
 
@@ -481,7 +486,7 @@ class ViewerWindow(QMainWindow):
 
     # ------------------------------------------------------------------ showing
     def _channels(self) -> list[list[ImagePanel]]:
-        """The panels that share a contrast: all layers of a channel."""
+        """The panels that get the same contrast at first: all layers of a channel."""
         groups: dict[str, list[ImagePanel]] = {}
         for panel in self.images:
             groups.setdefault(channel(panel.series), []).append(panel)

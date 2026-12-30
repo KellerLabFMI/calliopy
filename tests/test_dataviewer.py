@@ -420,11 +420,35 @@ def test_layers_have_one_contrast_that_stays(tmp_path, show):
     window.contrast.setChecked(True)
     assert all(p.histogram.scene() is not None for p in window.images) and not window.adjust.isHidden()
     window.images[2].histogram.setLevels(100, 5000)
-    assert [p.levels for p in window.images] == [(100, 5000)] * 4
+    assert [p.levels for p in window.images] == [levels, levels, (100, 5000), levels]  # only this one
+    window.go_to_time(4.5)
+    wait(lambda: window.images[2].shown[0] == window.images[2].series.frame_at(4.5))
+    assert window.images[2].levels == (100, 5000)
     window.adjust.click()
     assert len({p.levels for p in window.images}) == 1 and window.images[0].levels != (100, 5000)
     window.contrast.setChecked(False)
     assert all(p.histogram.scene() is None for p in window.images)
+
+
+def test_the_images_keep_their_places(tmp_path, show):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    _bin(tmp_path / "S1-T7_ch525.bin", 80)
+    (tmp_path / "S1-T7_ch525.ini").write_text('[main]\npiezo.nbrlayers = "4"\n')
+    window, wait = show([path, tmp_path / "S1-T7_ch525.bin"])
+    window.show()
+    wait(lambda: len(window.images) == 4 and all(p.values is not None for p in window.images))
+
+    def places():
+        window.grab()
+        return window.width(), [(p.x(), p.width(), p.view.sceneBoundingRect().getRect()) for p in window.images]
+
+    before = places()
+    window.images[0].area_button.click()
+    assert window.images[0].view.drawing and places() == before
+    window.images[0].area_button.click()
+    window.go_to_time(0.5)
+    wait(lambda: "No image" in window.images[0].state._label.text())
+    assert places() == before
 
 
 def test_two_photon_images_are_squares(recording, show):
@@ -467,10 +491,14 @@ def test_an_area_is_drawn_with_the_mouse(recording, show, monkeypatch):
     assert window.traces.areas == [] and panel.view.drawing
     drag(1, 1, 4, 3)
     area, = window.traces.areas
-    assert area.pixels() == ((1, 3), (1, 4)) and not panel.view.drawing and panel.area_button.text() == "Add area"
+    assert area.pixels() == ((1, 3), (1, 4)) and not panel.view.drawing
     panel.area_button.click()
     drag(4.9, 3.8, 2.1, 2.1)  # over the first one, from the lower right corner
     assert [a.pixels() for a in window.traces.areas] == [((1, 3), (1, 4)), ((2, 4), (2, 5))]
+    window.traces.remove_area(area)
+    assert window.clear_button.isEnabled()
+    window.clear_button.click()
+    assert window.traces.areas == [] and not window.clear_button.isEnabled()
     panel.area_button.click()
     window._stop_drawing()
     assert not panel.view.drawing

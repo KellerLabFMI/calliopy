@@ -60,7 +60,7 @@ def mean_image(series: FrameSeries, frame: int, n: int = 1, *, registered: bool 
 
 
 def channel(series: FrameSeries) -> str:
-    """The name without the layer: all layers of a channel are shown with the same contrast."""
+    """The name without the layer: all layers of a channel begin with the same contrast."""
     return series.name.split(" layer ")[0]
 
 

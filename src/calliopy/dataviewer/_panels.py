@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableWidget,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..data import FrameSeries, Recording
-from ..labstyle import COLOR, Panel, StatusDot, icon, plot_pen, set_kind
+from ..labstyle import COLOR, SIZE, Panel, StatusDot, icon, plot_pen, set_kind
 from ._analysis import Progress
 from ._engine import Trace, good_levels
 from ._export import Strip
@@ -155,21 +156,25 @@ class ImagePanel(ImageView):
         self.frame_box.setSuffix(f" of {series.n_frames}")
         self.area_button = QPushButton("Add area")
         self.area_button.setCheckable(True)
-        self.area_button.setToolTip("Drag on the image, from one corner to the other. The mean of the area in every frame "
+        self.area_button.setToolTip("Then drag on the image, from one corner to the other. The mean of the area in every frame "
                                     "becomes a trace. This reads the whole file once.")
         self.area_button.toggled.connect(self._draw_area)
         self.view.drawn.connect(lambda _: self.area_button.setChecked(False))
+        # The state is in the strip of the title and takes no part in the width: other words must not move the images
         self.state = StatusDot()
+        self.state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        strip = QHBoxLayout(self.layout().itemAt(0).widget())
+        strip.setContentsMargins(0, 0, SIZE["padding"], 0)
+        strip.addSpacing(self.fontMetrics().horizontalAdvance(self.title) + 3 * SIZE["padding"])
+        strip.addWidget(self.state, 1)
         row = QHBoxLayout()
         row.addWidget(self.frame_box)
         row.addWidget(self.area_button)
         row.addStretch()
-        row.addWidget(self.state)
         self.body.addLayout(row)
 
     def _draw_area(self, on: bool) -> None:
         self.view.drawing = on
-        self.area_button.setText("Drag on the image" if on else "Add area")
         self.view.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
         for item in self.view.addedItems:
             if isinstance(item, pyqtgraph.ROI):
@@ -281,6 +286,7 @@ class TracePanel(Panel):
         split.setStretchFactor(0, 1)
         split.setSizes([900, 260])
         self.body.addWidget(split)
+        self.layout().setStretch(1, 1)  # not the strip of the title
         self.plot.setVisible(bool(rec.aux.size))
         self.table.setVisible(bool(rec.aux.size))
         self._show_areas()
