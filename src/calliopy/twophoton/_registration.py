@@ -31,9 +31,10 @@ from matplotlib.figure import Figure
 from .._matlab import matlab_cast, mround
 from ..data import correct_line_shift
 from ..io import MatStruct, load_bin, read_ini
-from ..widefield._frames import register_frames, shift_data
+from ..widefield._frames import _per_frame, register_frames, shift_data
 from ._activity import calc_act_map
 from ._builtins import ntzo
+from ._streaming import ArrayFrames, BinFrames, open_bin_frames, register_layers
 
 __all__ = [
     "MAX_SHIFT_FIX",
@@ -326,21 +327,27 @@ class ApplyRegistrationResult(NamedTuple):
     """The registered stacks (MATLAB keeps them in ``data``)."""
 
 
-def _template_sec(sec: np.ndarray, nbr_frames, n_layers: int) -> np.ndarray:
+def _file_frames(nbr_frames, n_layers: int) -> list[tuple[int, int]]:
+    """0-based range of frames of each recorded file in the stack of one layer."""
     nf = np.asarray(nbr_frames, dtype=np.float64).ravel()
     out = []
     sta = 1.0
     sto = 0.0
     for p in range(nf.size):
         sto += nf[p] / n_layers
-        out.append(_mean3(sec[:, :, int(sta) - 1 : int(sto)]))
+        out.append((int(sta) - 1, int(sto)))
         sta += nf[p] / n_layers
-    return np.stack(out, axis=2)
+    return out
+
+
+def _small_ints(stacks) -> bool:
+    """8 or 16 bit integers, whose sums :mod:`._streaming` keeps exactly."""
+    return all(np.asarray(d).dtype.kind in "iu" and np.asarray(d).dtype.itemsize <= 2 for d in stacks)
 
 
 def apply_registration(data: Sequence[Any], dx: Sequence[Any], dy: Sequence[Any], *,
                        sec_data: Sequence[Any] | None = None, nbr_frames: Any = None,
-                       n_layers: int | None = None) -> ApplyRegistrationResult:
+                       n_layers: int | None = None, keep_data: bool = True) -> ApplyRegistrationResult:
     """Shift, correct the line shift, and compute ``act_map`` and ``template`` per layer.
 
     The final block of every MATLAB registration function: for each layer
@@ -348,23 +355,35 @@ def apply_registration(data: Sequence[Any], dx: Sequence[Any], dy: Sequence[Any]
     ``act_map = calc_act_map(data)``, ``template = mean(data, 3)``; the same for the second
     channel, whose template is computed per recorded file (``template_sec(:, :, file)``, with
     ``nbr_frames(file) / nLayers`` frames each). ``n_layers``: layers of the recording, when
-    ``data`` holds only some of them.
+    ``data`` holds only some of them. ``keep_data=False`` leaves the registered stacks out of the
+    result (``data`` is empty) and works through the frames without a copy of the stacks.
     """
     nl = len(dx)
     if sec_data is not None and nbr_frames is None:
         raise ValueError("sec_data needs nbr_frames")
+    ranges = _file_frames(nbr_frames, n_layers or nl) if sec_data is not None else []
+    if not keep_data and _small_ints([*data[:nl], *(() if sec_data is None else sec_data[:nl])]):
+        n = np.asarray(data[0]).shape[2]
+        shifts = [np.column_stack([_per_frame(x, n, "dx"), _per_frame(y, n, "dy")])
+                  for x, y in zip(dx, dy, strict=True)]
+        reg = register_layers(ArrayFrames(data[:nl]), shifts=shifts, segments=ranges,
+                              sec=ArrayFrames(sec_data[:nl]) if sec_data is not None else None)
+        return ApplyRegistrationResult([i.act_map for i in reg.images], [i.template for i in reg.images],
+                                       [i.act_map for i in reg.sec_images],
+                                       [np.stack(i.segments, axis=2) for i in reg.sec_images], [])
     am, tp, ams, tps, regd = [], [], [], [], []
     for r in range(nl):
         d = shift_data(np.asarray(data[r]), dx[r], dy[r])
         d = correct_line_shift(d, _mean3(d)).data
         am.append(calc_act_map(d))
         tp.append(_mean3(d))
-        regd.append(d)
+        if keep_data:
+            regd.append(d)
         if sec_data is not None:
             s = shift_data(np.asarray(sec_data[r]), dx[r], dy[r])
             s = correct_line_shift(s, _mean3(s)).data
             ams.append(calc_act_map(s))
-            tps.append(_template_sec(s, nbr_frames, n_layers or nl))
+            tps.append(np.stack([_mean3(s[:, :, a:b]) for a, b in ranges], axis=2))
     return ApplyRegistrationResult(am, tp, ams, tps, regd)
 
 
@@ -413,6 +432,10 @@ def register_bin(data: Sequence[Any], nbr_frames: Any, *, sec_data: Sequence[Any
     metadata) are added by the caller; the "Adata file already exists" check, the adata file
     creation, :func:`plot_check_registration` and :func:`save_check_registration_figure` are
     the caller's.
+
+    Stacks of 8 or 16 bit integers are registered a few frames at a time, without a registered
+    copy in memory (:mod:`calliopy.twophoton._streaming`): shifts and templates are the same as
+    from the whole stack, ``act_map`` agrees to float64 rounding.
     """
     if sec_data is None:
         reg_on_ch = 1
@@ -421,6 +444,9 @@ def register_bin(data: Sequence[Any], nbr_frames: Any, *, sec_data: Sequence[Any
         if sec_data is not None:
             out["mean_data_sec"] = register_multilayer(sec_data[0], fpga_frames_layer).mean_data
         return out
+    if _small_ints([*data, *(() if sec_data is None else sec_data)]):
+        return register_bin_frames(ArrayFrames(data), nbr_frames, sec=None if sec_data is None else ArrayFrames(sec_data),
+                                   reg_on_ch=reg_on_ch, template_frames=template_frames)
     tf = np.asarray(list(template_frames), dtype=np.int64)
     dx, dy = [], []
     for y in range(len(data)):
@@ -428,12 +454,34 @@ def register_bin(data: Sequence[Any], nbr_frames: Any, *, sec_data: Sequence[Any
         a, b = register_frames(src, _mean3(src[:, :, tf]))
         dx.append(a)
         dy.append(b)
-    reg = apply_registration(data, dx, dy, sec_data=sec_data, nbr_frames=nbr_frames)
-    nl = len(data)
+    reg = apply_registration(data, dx, dy, sec_data=sec_data, nbr_frames=nbr_frames, keep_data=False)
+    return _register_bin_result(dx, dy, nbr_frames, reg.template, reg.act_map, reg.template_sec, reg.act_map_sec)
+
+
+def _register_bin_result(dx, dy, nbr_frames, template, act_map, template_sec, act_map_sec) -> MatStruct:
+    nl = len(dx)
     return MatStruct(ROIs=_empty_layer_structs(nl), bv=_empty_layer_structs(nl),
-                     np=_empty_layer_structs(nl), template=reg.template, dx=dx, dy=dy,
-                     nbr_frames=np.asarray(nbr_frames), act_map=reg.act_map,
-                     template_sec=reg.template_sec, act_map_sec=reg.act_map_sec)
+                     np=_empty_layer_structs(nl), template=template, dx=dx, dy=dy,
+                     nbr_frames=np.asarray(nbr_frames), act_map=act_map,
+                     template_sec=template_sec, act_map_sec=act_map_sec)
+
+
+def register_bin_frames(source: ArrayFrames | BinFrames, nbr_frames: Any, *, sec: ArrayFrames | BinFrames | None = None,
+                        reg_on_ch: int = 1, template_frames: Sequence[int] = range(10, 30)) -> MatStruct:
+    """:func:`register_bin` (not for z-stacks) for frames that are read while they are registered.
+
+    A few frames of each layer are in memory at a time. The shifts and templates are those of
+    :func:`register_bin` on the loaded stacks; ``act_map`` agrees to float64 rounding.
+    """
+    tf = np.asarray(list(template_frames), dtype=np.int64)
+    if source.n_frames <= int(tf.max()):
+        raise IndexError(f"template frame {int(tf.max())} (0-based) is not among the {source.n_frames} frames per layer")
+    reg = register_layers(source, sec=sec, reg_on_ch=1 if sec is None else reg_on_ch, template_frames=tf,
+                          segments=_file_frames(nbr_frames, source.n_layers) if sec is not None else ())
+    return _register_bin_result(reg.dx, reg.dy, nbr_frames, [i.template for i in reg.images],
+                                [i.act_map for i in reg.images],
+                                [np.stack(i.segments, axis=2) for i in reg.sec_images],
+                                [i.act_map for i in reg.sec_images])
 
 
 def _ini_get(ini: MatStruct, section: str, key: str):
@@ -520,11 +568,16 @@ def register_bin_files(fnames: Any, *, ini_file: Any, sec_fnames: Any = None,
     one piezo layer instead of the recorded number).
     """
     n_layers, zstep, flayer = _ini_layer_settings(ini_file)
-    b = load_bin(fnames, n_layers)
-    sec = load_bin(sec_fnames, n_layers).data if sec_fnames else None
-    return register_bin(b.data, b.nbr_frames, sec_data=sec, reg_on_ch=reg_on_ch,
-                        template_frames=template_frames, fpga_frames_zstep=zstep,
-                        fpga_frames_layer=flayer)
+    if zstep > 0:
+        b = load_bin(fnames, n_layers)
+        sec = load_bin(sec_fnames, n_layers).data if sec_fnames else None
+        return register_bin(b.data, b.nbr_frames, sec_data=sec, reg_on_ch=reg_on_ch,
+                            template_frames=template_frames, fpga_frames_zstep=zstep,
+                            fpga_frames_layer=flayer)
+    source = open_bin_frames(fnames, n_layers)
+    sec_source = open_bin_frames(sec_fnames, n_layers) if sec_fnames else None
+    return register_bin_frames(source, np.array([source.counts], dtype=np.int64), sec=sec_source,
+                               reg_on_ch=reg_on_ch, template_frames=template_frames)
 
 
 # --- register_exp_downsample / avgplanes / fixoutliers ---------------------------------------
@@ -573,7 +626,7 @@ def register_exp_downsample(data: Sequence[Any], *, fta: int = 3,
         fx = fix_shift_outliers(expand_shifts(a, fta, n), expand_shifts(b, fta, n), 4)
         dxs.append(fx.dx)
         dys.append(fx.dy)
-    reg = apply_registration(data, dxs, dys, sec_data=sec_data, nbr_frames=nbr_frames)
+    reg = apply_registration(data, dxs, dys, sec_data=sec_data, nbr_frames=nbr_frames, keep_data=False)
     out = MatStruct(dx=dxs, dy=dys, act_map=reg.act_map, template=reg.template,
                     template_sec=reg.template_sec)
     if nbr_frames is not None:
@@ -641,7 +694,7 @@ def register_exp_avgplanes(data: Sequence[Any], *, template_frames: Sequence[int
         dx0, dy0 = register_frames(data_ds, _mean3(np.asarray(data_ds)[:, :, tf]))
     dxs = [dx0.copy() for _ in range(nl)]
     dys = [dy0.copy() for _ in range(nl)]
-    reg = apply_registration(layers, dxs, dys, sec_data=sec_data, nbr_frames=nbr_frames)
+    reg = apply_registration(layers, dxs, dys, sec_data=sec_data, nbr_frames=nbr_frames, keep_data=False)
     out = MatStruct(dx=dxs, dy=dys, act_map=reg.act_map, template=reg.template,
                     template_sec=reg.template_sec)
     if nbr_frames is not None:
@@ -704,7 +757,7 @@ def register_exp_fixoutliers(dx: Any, dy: Any, *, correct: Any = True, data: Seq
         return MatStruct()
     if data is None:
         raise ValueError("outliers were corrected: pass data to recompute act_map and template")
-    reg = apply_registration(data, xs, ys, sec_data=sec_data, nbr_frames=nbr_frames)
+    reg = apply_registration(data, xs, ys, sec_data=sec_data, nbr_frames=nbr_frames, keep_data=False)
     if nl == 1:
         out = MatStruct(dx=xs[0], dy=ys[0], act_map=reg.act_map[0], template=reg.template[0])
         if sec_data is not None:
@@ -775,7 +828,8 @@ def correct_dxdy(dx: Any, dy: Any, *, man_corr: tuple | None = None, z_plane: in
     sub = [data[r] for r in targets]
     ssub = [sec_data[r] for r in targets] if sec_data is not None else None
     reg = apply_registration(sub, [xs[r] for r in targets], [ys[r] for r in targets],
-                             sec_data=ssub, nbr_frames=nbr_frames, n_layers=len(xs))
+                             sec_data=ssub, nbr_frames=nbr_frames, n_layers=len(xs),
+                             keep_data=False)
     nl = len(xs)
     am, tp = [None] * nl, [None] * nl
     ams, tps = [None] * nl, [None] * nl

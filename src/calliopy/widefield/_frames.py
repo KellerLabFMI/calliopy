@@ -18,13 +18,15 @@ None of these functions has been compared with MATLAB output.
 from __future__ import annotations
 
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 import numpy as np
 
 from calliopy._matlab import matlab_cast, mround, prctile
 
-__all__ = ["FftregResult", "RegisterFramesResult", "fftreg", "register_frames", "shift_data"]
+__all__ = ["FftregResult", "FrameRegistration", "RegisterFramesResult", "fftreg", "register_frames", "shift_data"]
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,9 @@ _NBIM_TEMP = 10  # template refresh: mean over the last 10 aligned frames
 _NBIM_REFRESH = 50  # ... every 50 frames
 _HIGH_PASS = 3  # FFT bins removed around zero frequency
 _LOW_PASS = 60  # FFT bins kept on each side of zero frequency
+_MAX_THREADS = 4  # frames registered at the same time; more hardly helps
+_TOL_SINGLE = 4e-6  # two peaks closer than this (relative to the norms) are not told apart in float32
+_TOL_DOUBLE = 1e-12  # ... in float64
 
 
 class FftregResult(NamedTuple):
@@ -141,10 +146,21 @@ def shift_data(data, shift_x, shift_y) -> np.ndarray:
         arr = arr[:, :, np.newaxis]
     if arr.ndim != 3:
         raise ValueError(f"data must be [height x width x nFrames], got shape {arr.shape}")
-    h, w, n = arr.shape
+    n = arr.shape[2]
     sx = _per_frame(shift_x, n, "shift_x")
     sy = _per_frame(shift_y, n, "shift_y")
-    padval = matlab_cast(np.median(arr[0, 0, :].astype(np.float64)), arr.dtype)
+    out = _shift_frames(arr, sx, sy, _pad_value(arr))
+    return out[:, :, 0] if squeeze else out
+
+
+def _pad_value(arr):
+    """Value for positions outside the frame: the median over frames of the top-left pixel."""
+    return matlab_cast(np.median(arr[0, 0, :].astype(np.float64)), arr.dtype)
+
+
+def _shift_frames(arr, sx, sy, padval) -> np.ndarray:
+    """The loop of :func:`shift_data`: integer shifts, one per frame, and a given pad value."""
+    h, w, n = arr.shape
     out = np.empty_like(arr)
     for i in range(n):
         out[:, :, i] = padval
@@ -153,7 +169,7 @@ def shift_data(data, shift_x, shift_y) -> np.ndarray:
         c0, c1 = max(0, -dc), min(w, w - dc)
         if r0 < r1 and c0 < c1:
             out[r0:r1, c0:c1, i] = arr[r0 + dr : r1 + dr, c0 + dc : c1 + dc, i]
-    return out[:, :, 0] if squeeze else out
+    return out
 
 
 def _per_frame(shift, n, name):
@@ -185,6 +201,148 @@ def _clip_and_filter(template):
             idx[axis] = slice(lo, hi)
             f[tuple(idx)] = 0
     return template, f
+
+
+def n_threads() -> int:
+    """Threads for work on single frames: half the processors, at most 4 (computers are shared)."""
+    return max(1, min(_MAX_THREADS, (os.cpu_count() or 1) // 2))
+
+
+class _FrameShift:
+    """:func:`fftreg` of frames against one filtered template: the same shifts in less time.
+
+    The filtered template is zero outside a small band of frequencies, so only that band of the
+    frame's transform is calculated and transformed back, with real-input transforms, first in
+    float32. The position of the peak is accepted only if no other pixel comes within the rounding
+    error of it; otherwise the frame is done again in float64, and if that does not separate the
+    peaks either (equal peaks, an empty frame, NaN), with :func:`fftreg` itself.
+    """
+
+    def __init__(self, fft2_template):
+        self.full = fft2_template
+        self.shape = m, n = fft2_template.shape
+        half = fft2_template[:, : n // 2 + 1]
+        used = np.flatnonzero(half.any(axis=0))
+        self.cols = slice(int(used[0]), int(used[-1]) + 1) if used.size else None
+        if self.cols is not None:
+            band = np.conj(half[:, self.cols])
+            self.band = {np.float32: band.astype(np.complex64), np.float64: band}
+        # norm of the filtered template as an image (Parseval)
+        self.norm = float(np.linalg.norm(fft2_template)) / np.sqrt(m * n)
+
+    def _buffers(self, dtype):
+        m, n = self.shape
+        cplx = np.complex64 if dtype is np.float32 else np.complex128
+        return (np.empty((m, n), dtype), np.empty((m, n // 2 + 1), cplx),
+                np.empty_like(self.band[dtype]), np.zeros((m, n // 2 + 1), cplx))
+
+    def _peak(self, frame, dtype, tol, buffers):
+        """Index of the largest correlation (row by row), None if it is not clearly the largest."""
+        real, half, band, padded = buffers
+        # a constant only changes the zero frequency, which the template does not have
+        np.subtract(frame, dtype(frame.mean(dtype=np.float64)), out=real, dtype=dtype)
+        limit = tol * float(np.sqrt(np.vdot(real, real))) * self.norm
+        np.fft.rfft(real, axis=1, out=half)
+        np.fft.fft(half[:, self.cols], axis=0, out=band)
+        np.multiply(band, self.band[dtype], out=band)
+        np.fft.ifft(band, axis=0, out=band)
+        padded[:, self.cols] = band
+        cc = np.fft.irfft(padded, n=self.shape[1], axis=1, out=real)
+        k = int(np.argmax(cc))
+        return k if np.count_nonzero(cc >= cc.flat[k] - limit) == 1 else None
+
+    def many(self, stack, frames, out) -> None:
+        """Shifts of ``stack[:, :, i]`` for the 0-based ``i`` in ``frames``, written to ``out[i]``."""
+        # float32 holds 8 and 16 bit integers exactly; anything else is done in float64
+        exact = stack.dtype.kind in "iu" and stack.dtype.itemsize <= 2
+        single = self._buffers(np.float32) if exact and self.cols is not None else None
+        double = None
+        m, n = self.shape
+        for i in frames:
+            frame = np.asarray(stack[:, :, i])
+            k = self._peak(frame, np.float32, _TOL_SINGLE, single) if single else None
+            if k is None and self.cols is not None:
+                double = double or self._buffers(np.float64)
+                k = self._peak(frame, np.float64, _TOL_DOUBLE, double)
+            if k is None:
+                out[i] = fftreg(np.fft.fft2(frame.astype(np.float64)), self.full)
+            else:
+                r, c = divmod(k, n)
+                out[i] = (r - m if r >= m // 2 else r, c - n if c >= n // 2 else c)
+
+
+class FrameRegistration:
+    """:func:`register_frames` for a stack that arrives in parts, in the order of its frames.
+
+    ``template`` and ``perc_boundary`` as for :func:`register_frames`; :meth:`add` takes the next
+    ``[height x width x k]`` frames and returns their shifts, ``[k x 2]`` (rows, columns). The
+    shifts do not depend on how the stack is divided.
+    """
+
+    def __init__(self, template, perc_boundary: float = 0.1, pool: ThreadPoolExecutor | None = None):
+        template = np.asarray(template)
+        h, w = self.frame_shape = template.shape
+        # class in which MATLAB stores the template arithmetic (logical -> double)
+        self._class = template.dtype if template.dtype.kind in "iu" else np.dtype(np.float64)
+        if template.dtype == np.float32:
+            self._class = np.dtype(np.float32)
+        tmean = np.mean(template, dtype=np.float64)
+        template = _as_class(template.astype(np.float64) - tmean, self._class)
+        boundary = int(mround(perc_boundary * max(h, w)))
+        if boundary >= h:
+            boundary = int(mround(perc_boundary * min(h, w)))
+        self.boundary = boundary
+        self._crop = (slice(boundary, h - boundary), slice(boundary, w - boundary))
+        hc, wc = h - 2 * boundary, w - 2 * boundary
+        if hc < 3 or wc < 3:
+            raise ValueError(
+                f"only {max(hc, 0)} x {max(wc, 0)} pixels remain after cutting a border of "
+                f"{boundary}; at least 3 x 3 are needed"
+            )
+        self._original, fft2_template = _clip_and_filter(template[self._crop])
+        self._find = _FrameShift(fft2_template)
+        self._pool = pool
+        self._done = 0
+        self._last = None  # the last 10 frames and their shifts
+
+    def _renew(self, frames, shifts) -> None:
+        """Step 5 of :func:`register_frames`, from the 10 frames before the current one."""
+        aligned = shift_data(np.asarray(frames, dtype=np.float64), shifts[:, 0], shifts[:, 1])
+        summed = _as_class(np.mean(aligned, axis=2) + self._original.astype(np.float64), self._class)
+        self._find = _FrameShift(_clip_and_filter(_as_class(summed.astype(np.float64) / 2, self._class))[1])
+
+    def add(self, stack) -> np.ndarray:
+        crop = stack[self._crop]
+        n = crop.shape[2]
+        shifts = np.zeros((n, 2))
+        first = 0
+        while first < n:
+            number = self._done + first + 1  # 1-based frame number, as in MATLAB
+            if number % _NBIM_REFRESH == 0:
+                if first >= _NBIM_TEMP:
+                    prev = slice(first - _NBIM_TEMP, first)
+                    self._renew(crop[:, :, prev], shifts[prev])
+                else:
+                    self._renew(np.concatenate([self._last[0], crop[:, :, :first]], axis=2)[:, :, -_NBIM_TEMP:],
+                                np.concatenate([self._last[1], shifts[:first]])[-_NBIM_TEMP:])
+            # until the template is renewed again the frames do not depend on each other
+            stop = min(n, first + _NBIM_REFRESH - number % _NBIM_REFRESH)
+            workers = min(n_threads(), stop - first)
+            if self._pool is None or workers < 2:
+                self._find.many(crop, range(first, stop), shifts)
+            else:
+                parts = [range(first + k, stop, workers) for k in range(workers)]
+                list(self._pool.map(lambda part: self._find.many(crop, part, shifts), parts))
+            first = stop
+        self._done += n
+        if n >= _NBIM_TEMP:
+            self._last = (np.array(crop[:, :, -_NBIM_TEMP:]), shifts[-_NBIM_TEMP:].copy())
+        elif self._last is None:
+            self._last = (np.array(crop), shifts.copy())
+        else:
+            self._last = (np.concatenate([self._last[0], crop], axis=2)[:, :, -_NBIM_TEMP:],
+                          np.concatenate([self._last[1], shifts])[-_NBIM_TEMP:])
+        return shifts
 
 
 def register_frames(data, template=None, perc_boundary: float = 0.1) -> RegisterFramesResult:
@@ -246,6 +404,9 @@ def register_frames(data, template=None, perc_boundary: float = 0.1) -> Register
     (MATLAB grew the FFT array when zeroing rows 1-3 and returned meaningless shifts, or
     failed); a template of the wrong size raises before the loop (MATLAB failed in
     :func:`fftreg`).
+
+    Frames are registered in parallel (threads for half the processors, at most 4) and only the frequencies that the filter
+    of step 3 leaves are transformed; the shifts are those of :func:`fftreg` on the full transforms.
     """
     arr = np.asarray(data)
     if arr.ndim != 3:
@@ -259,42 +420,8 @@ def register_frames(data, template=None, perc_boundary: float = 0.1) -> Register
     template = np.asarray(template)
     if template.shape != (h, w):
         raise ValueError(f"template must be {(h, w)}, got {template.shape}")
-    # class in which MATLAB stores the template arithmetic (logical -> double)
-    tclass = template.dtype if template.dtype.kind in "iu" else np.dtype(np.float64)
-    if template.dtype == np.float32:
-        tclass = np.dtype(np.float32)
-
-    tmean = np.mean(template, dtype=np.float64)
-    template = _as_class(template.astype(np.float64) - tmean, tclass)
-    boundary = int(mround(perc_boundary * max(h, w)))
-    if boundary >= h:
-        boundary = int(mround(perc_boundary * min(h, w)))
-    rows = slice(boundary, h - boundary)
-    cols = slice(boundary, w - boundary)
-    hc, wc = h - 2 * boundary, w - 2 * boundary
-    if hc < 3 or wc < 3:
-        raise ValueError(
-            f"only {max(hc, 0)} x {max(wc, 0)} pixels remain after cutting a border of "
-            f"{boundary}; at least 3 x 3 are needed"
-        )
-    template = template[rows, cols]
-    template, fft2_template = _clip_and_filter(template)
-    template_orig = template
-
-    shifts = np.zeros((n, 2))
-    for ind in range(1, n + 1):  # 1-based frame number, as in MATLAB
-        if ind % _NBIM_REFRESH == 0:
-            prev = slice(ind - _NBIM_TEMP - 1, ind - 1)  # 1-based frames ind-10 .. ind-1
-            temp_ali = shift_data(
-                np.asarray(arr[rows, cols, prev], dtype=np.float64),
-                shifts[prev, 0],
-                shifts[prev, 1],
-            )
-            mean_ali = np.mean(temp_ali, axis=2)
-            summed = _as_class(mean_ali + template_orig.astype(np.float64), tclass)
-            template = _as_class(summed.astype(np.float64) / 2, tclass)
-            template, fft2_template = _clip_and_filter(template)
-        frame = np.asarray(arr[rows, cols, ind - 1], dtype=np.float64)
-        shifts[ind - 1] = fftreg(np.fft.fft2(frame), fft2_template)
-    logger.debug("register_frames: %d frames, border %d px", n, boundary)
+    with ThreadPoolExecutor(n_threads()) as pool:
+        reg = FrameRegistration(template, perc_boundary, pool)
+        shifts = reg.add(arr)
+    logger.debug("register_frames: %d frames, border %d px", n, reg.boundary)
     return RegisterFramesResult(shifts[:, 0:1].copy(), shifts[:, 1:2].copy())
