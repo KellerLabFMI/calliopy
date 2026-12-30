@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -58,6 +57,7 @@ from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
 from ._metafile_tab import Choice, MetafileTab, ask_choices
 from ._mice_tab import MiceTab
+from ._pages import Pages
 from ._project_tab import ProjectTab
 from ._report_window import ReportWindow
 from ._session import (
@@ -79,6 +79,7 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
+TAB_ICONS = {"Data": "stack", "Mice": "paw-print", "Project": "folders", "Metafile": "table"}
 STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": ("to be deleted", "idle"),
           "blue": ("has adata", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
@@ -213,15 +214,15 @@ class CalliopyWindow(qt.Window):
         self.notices = QVBoxLayout()  # lines that stay until they are dealt with (see notify)
         self.notices.setSpacing(gap)
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_data(), "Data")
+        self.tabs = Pages()
+        self.tabs.add(self._build_data(), "Data", TAB_ICONS["Data"])
         self.mice_tab = MiceTab(self)
         self.project_tab = ProjectTab(self)
         self.metafile_tab = MetafileTab(self)
         self.tab_frames: dict[str, QWidget] = {}
         for name in TAB_FUNCTIONS:
             self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
-            self.tabs.addTab(self.tab_frames[name], name)
+            self.tabs.add(self.tab_frames[name], name, TAB_ICONS[name])
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
 
         log_panel = Panel("Log")
@@ -245,7 +246,11 @@ class CalliopyWindow(qt.Window):
         content.setSpacing(gap)
         content.addWidget(self.problems)
         content.addLayout(self.notices)
-        content.addWidget(split, 1)
+        middle = QHBoxLayout()
+        middle.setSpacing(gap)
+        middle.addWidget(self.tabs.bar)
+        middle.addWidget(split, 1)
+        content.addLayout(middle, 1)
         content.addWidget(self.status)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -356,7 +361,7 @@ class CalliopyWindow(qt.Window):
 
         page = QWidget()
         layout = QHBoxLayout(page)
-        layout.setContentsMargins(0, gap, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(gap)
         left = QVBoxLayout()
         left.setSpacing(gap)
@@ -428,10 +433,8 @@ class CalliopyWindow(qt.Window):
 
     def _update_tabs(self) -> None:
         for name, frame in self.tab_frames.items():
-            i, why = self.tabs.indexOf(frame), self._tab_problem(name)
-            self.tabs.setTabEnabled(i, not why)
-            self.tabs.setTabToolTip(i, why)
-        if self._tab_problem(self.tabs.tabText(self.tabs.currentIndex())):
+            self.tabs.set_problem(self.tabs.indexOf(frame), self._tab_problem(name))
+        if self._tab_problem(self.tabs.name(self.tabs.currentIndex())):
             self.tabs.setCurrentIndex(0)
 
     def _update_buttons(self) -> None:

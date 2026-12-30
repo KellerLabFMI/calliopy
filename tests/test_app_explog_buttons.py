@@ -142,7 +142,7 @@ def test_project_of_another_user_and_without_functions(open_window, site):
     assert tab.list.texts() == ["PRAX"]
     site.saves = None
     win._update_buttons()
-    assert not win.tabs.isTabEnabled(win.tabs.indexOf(win.tab_frames["Project"]))
+    assert win.tabs.problem(win.tabs.indexOf(win.tab_frames["Project"]))
 
 
 # ---------------------------------------------------------------- codes and status

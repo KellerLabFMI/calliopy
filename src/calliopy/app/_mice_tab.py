@@ -113,7 +113,7 @@ class MiceTab(QWidget):
         self._build_new_mouse(self._form("New mouse"))
         self._build_death(self._form("Date of death"))
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, gap, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(gap)
         layout.addWidget(left, 2)
         layout.addWidget(self.forms, 3)

@@ -13,6 +13,7 @@ import threading
 import time
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QPushButton
 from qt_helpers import FakeDialogs, errors, info_text, process, texts
 from test_app_session import site  # noqa: F401  (fixture)
@@ -458,8 +459,8 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.tabText(i) for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
-    assert [win.tabs.isTabEnabled(i) for i in range(4)] == [True, True, False, False]
+    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
     class Saves:
@@ -468,11 +469,28 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 
     site.saves = Saves()
     win = open_window()
-    assert [win.tabs.isTabEnabled(i) for i in range(4)] == [True, True, True, False]
+    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, True, False]
     win.tabs.setCurrentIndex(2)
     win.explog_problem = "gone"
     win._update_buttons()
     assert win.tabs.currentIndex() == 0 and win._tab_problem("Project") == win._tab_problem("Mice") == "gone"
+
+
+def test_bar_with_the_pages(open_window):
+    win = open_window()
+    bar = win.tabs.list
+    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
+    bar.setCurrentRow(1)
+    assert win.tabs.currentWidget() is win.mice_tab
+    win.tabs.setCurrentIndex(0)
+    assert bar.currentRow() == 0
+    wide = bar.width()
+    win.tabs.names_button.click()
+    assert bar.item(1).text() == "" and bar.item(1).toolTip() == "Mice" and bar.width() < wide
+    assert not open_window().tabs.names_shown  # remembered
+    win.tabs.names_button.click()
+    assert bar.item(1).text() == "Mice" and bar.width() == wide and open_window().tabs.names_shown
 
 
 def test_notify_from_another_thread(open_window):
