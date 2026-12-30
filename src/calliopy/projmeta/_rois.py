@@ -18,6 +18,7 @@ __all__ = [
     "GetSmoothedRoisResult",
     "get_smoothed_rois",
     "preprocess_widefield_activity",
+    "rois_on_all_days",
     "widefield_rois_for_proj_meta",
 ]
 
@@ -34,6 +35,39 @@ class GetSmoothedRoisResult(NamedTuple):
 
 def _shape_of(rois) -> tuple:
     return rois.shape if isinstance(rois, np.ndarray) else (1, len(elements(rois)))
+
+
+def is_present(roi) -> bool:
+    """Whether the cell of a ROI is there in its recording (field ``present``; ROIs without it are)."""
+    value = np.ravel(np.asarray(roi.get("present", 1.0), dtype=np.float64))
+    return not value.size or bool(value[0] != 0)
+
+
+def rois_on_all_days(rd, layer: int = 0) -> np.ndarray:
+    """Which ROIs of a site are there at every time point. New in Python.
+
+    Parameters
+    ----------
+    rd : struct array
+        ``proj_meta(site).rd``, [nLayers x nTimepoints].
+    layer : int, default 0
+        Layer, 0-based.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean, one value per ROI, for the rows of ``act``. Files from before ROIs had the
+        field ``present`` give True for all.
+
+    Raises
+    ------
+    ValueError
+        The time points have different numbers of ROIs.
+    """
+    days = [elements(r.get("ROIinfo")) for r in np.atleast_2d(rd)[layer] if isinstance(r, dict) and not is_empty(r.get("ROIinfo"))]
+    if len({len(d) for d in days}) > 1:
+        raise ValueError(f"the time points have different numbers of ROIs: {[len(d) for d in days]}")
+    return np.all([[is_present(roi) for roi in d] for d in days], axis=0) if days else np.zeros(0, bool)
 
 
 def get_smoothed_rois(rois, par=None) -> GetSmoothedRoisResult:
@@ -54,7 +88,11 @@ def get_smoothed_rois(rois, par=None) -> GetSmoothedRoisResult:
     GetSmoothedRoisResult
         ``act`` [nROIs x nFrames]; ``roi_info``: the ROIs without the activity fields and
         with ``F0`` added (same shape as ``rois``); ``act_fissa`` [nROIs x nFrames] or an
-        empty (0, 0) array.
+        empty (0, 0) array. A ROI whose cell is not there in this recording (``present`` = 0) is NaN.
+
+    Notes
+    -----
+    Difference from MATLAB: ``present``, which MATLAB does not have.
     """
     psmooth = analysis("psmooth")
     items = elements(rois)
@@ -64,12 +102,19 @@ def get_smoothed_rois(rois, par=None) -> GetSmoothedRoisResult:
     f0 = np.full(n, np.nan)
     has_fissa = n and "activity_fissa_corrected" in items[0]
     act_fissa = np.zeros((n, n_frames)) if has_fissa else empty()
+    here = [is_present(r) for r in items]
     for g, r in enumerate(items):
+        if not here[g]:
+            act[g] = np.nan
+            continue
         cur = np.ravel(np.asarray(psmooth(np.asarray(r["activity"], dtype=np.float64))))
         f0[g] = np.median(cur)
         act[g, :] = cur / f0[g]
     if has_fissa:
         for g, r in enumerate(items):
+            if not here[g]:
+                act_fissa[g] = np.nan
+                continue
             cur = np.ravel(np.asarray(psmooth(np.asarray(r["activity_fissa_corrected"], dtype=np.float64))))
             act_fissa[g, :] = cur / np.median(cur)
     info = []

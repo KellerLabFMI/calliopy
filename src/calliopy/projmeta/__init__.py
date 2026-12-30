@@ -54,6 +54,7 @@ from ._rois import (
     GetSmoothedRoisResult,
     get_smoothed_rois,
     preprocess_widefield_activity,
+    rois_on_all_days,
     widefield_rois_for_proj_meta,
 )
 
@@ -92,6 +93,7 @@ __all__ = [
     "project_acodes",
     "pulsed_to_continuous",
     "read_frame_rate",
+    "rois_on_all_days",
     "traversal_activity",
     "trig2snps",
     "widefield_rois_for_proj_meta",
