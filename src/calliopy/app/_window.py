@@ -149,6 +149,7 @@ class CalliopyWindow(qt.Window):
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
         self.signed_in_as = ""
+        self._shown_for = ""  # person whose own user was selected after signing in
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self._notices: dict[str, QFrame] = {}
         self.last_problem: report.Problem | None = None
@@ -628,6 +629,7 @@ class CalliopyWindow(qt.Window):
             self.status.setText("")
             self.notify("explog", "")
             self.refresh()
+            self._select_own_user()
 
         def failed(err):
             self.explog_problem = f"ExpLog cannot be used: {err}"
@@ -639,6 +641,19 @@ class CalliopyWindow(qt.Window):
 
         self.signed_in_as = ""
         self.run_job("Signing in", work, done, failed)
+
+    def _select_own_user(self) -> None:
+        """Select the user of the person who has signed in. Signing in again as the same person changes nothing."""
+        own, person = self.session.site.account.user, self.signed_in_as
+        if own is None or person == self._shown_for:
+            return
+        self._shown_for = person
+        name = own(person)
+        if name not in self.session.users[1:]:
+            log.info("no user %s in the list, please select one", name)
+            return
+        self.user_box.set_text(name)
+        self.on_user()
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
