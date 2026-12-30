@@ -32,7 +32,7 @@ def lick_times_video(ldata) -> np.ndarray:
     return np.array([ld[-31:, :, k].mean(dtype=np.float64) for k in range(ld.shape[2])])
 
 
-def get_lick_times(lmeta, auxd) -> np.ndarray:
+def get_lick_times(lmeta, auxd, nbr_lframes=None, *, scan_rate: float = 1000) -> np.ndarray:
     """Times of the images of the tongue video, in aux samples.
 
     Port of calliope ``99_Archive/Behavior/get_lick_times.m``.
@@ -43,29 +43,36 @@ def get_lick_times(lmeta, auxd) -> np.ndarray:
         Meta values of the images (``lmeta_data``); row 1 (0-based) is their time in ms.
     auxd : array_like, shape (n_channels, n_samples)
         Aux data; row 0 is the shutter.
+    nbr_lframes : array_like, optional
+        Images of each stack, one shutter opening each. Default: one stack.
+    scan_rate : float
+        Samples per second of the aux data.
 
     Returns
     -------
     numpy.ndarray
-        float64 ``(n_frames,)``: ``time - time of the first image + shutter opening``, rounded,
-        in the unit of MATLAB's 1-based sample numbers.
+        float64 ``(n_frames,)``: time since the first image of the stack plus the shutter
+        opening of the stack, rounded, in the unit of MATLAB's 1-based sample numbers.
 
     Raises
     ------
     ValueError
-        The shutter never opens (MATLAB: index error).
+        The number of shutter openings differs from the number of stacks.
 
-    Notes
-    -----
-    Suspected MATLAB bug that is kept: only the first shutter opening is used, so in an
-    experiment with several stacks the images of the later stacks are late or early by the time
-    that passed between the stacks. :func:`calliopy.twophoton.get_iframe_times` uses all openings.
+    Differences from MATLAB
+    -----------------------
+    MATLAB has a loop over the stacks, but gives it only the total number of images, so it uses
+    the first shutter opening for all of them, and the times are wrong from the second stack on
+    (bug, corrected). It also adds milliseconds to samples, which is right only at 1000 Hz.
     """
     lm = np.asarray(lmeta, dtype=np.float64)
     opened = np.flatnonzero(np.diff(np.asarray(auxd, dtype=np.float64)[0]) > 2.5) + 1
-    if not opened.size:
-        raise ValueError("the shutter never opens in the aux data")
-    return np.asarray(mround(lm[1] + opened[0] - lm[1, 0]), dtype=np.float64)
+    counts = [lm.shape[1]] if nbr_lframes is None else np.ravel(nbr_lframes).astype(int).tolist()
+    if opened.size != len(counts):
+        raise ValueError(f"{opened.size} shutter openings in the aux data for {len(counts)} stack(s) of images")
+    stacks = np.split(lm[1], np.cumsum(counts)[:-1])
+    times = [(t - t[0]) * (scan_rate / 1000) + o for t, o in zip(stacks, opened, strict=True)]
+    return np.asarray(mround(np.concatenate(times)), dtype=np.float64)
 
 
 def map_lick_to_frame_times(lick, frame_times, ltimes) -> np.ndarray:

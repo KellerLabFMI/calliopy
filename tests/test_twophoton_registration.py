@@ -77,9 +77,9 @@ def test_fix_shift_outliers_runs_and_edges():
 def test_expand_shifts_and_bins():
     np.testing.assert_array_equal(expand_shifts([1, 2, 3], 2, 5)[:, 0], [1, 1, 2, 2, 3])
     d = np.arange(7.0)[None, None, :] * np.ones((2, 2, 1))
-    b = _bins(d, 3, zero_gap=True)
-    np.testing.assert_allclose(b[0, 0], [1, 4, 0, 5])  # MATLAB: zero block, then the tail
-    np.testing.assert_allclose(_bins(d, 3, zero_gap=False)[0, 0], [1, 4, 5])
+    np.testing.assert_allclose(_bins(d, 3)[0, 0], [1, 4, 5])  # the last block is the mean of the last 3
+    np.testing.assert_allclose(_bins(d[:, :, :6], 3)[0, 0], [1, 4])
+    np.testing.assert_allclose(_bins(d[:, :, :2], 3)[0, 0], [0.5])
 
 
 def test_movmean_matches_matlab_windows():
@@ -120,13 +120,13 @@ def test_register_multilayer_and_zstack(base):
         register_multilayer(data[:, :, :90], 30)
 
 
-def test_register_exp_downsample_zero_block_bug(base):
+def test_register_exp_downsample_shifts_the_last_frames(base):
     shifts = [(3, 0)] * 10 + [(0, 0)] * 20 + [(3, 0)] * 32
     d = stack(base, shifts)
     out = register_exp_downsample([d], fta=3)
     dx = out["dx"][0][:, 0]
     np.testing.assert_array_equal(dx[30:60], 3)
-    np.testing.assert_array_equal(dx[60:], 0)  # kept MATLAB bug: tail frames get shift 0
+    np.testing.assert_array_equal(dx[60:], 3)  # MATLAB: 0
     assert set(out) == {"dx", "dy", "act_map", "template", "template_sec"}
 
 
@@ -139,6 +139,11 @@ def test_register_exp_avgplanes_shared_shifts(base):
     assert len(out["template"]) == 2 and "nbr_frames" in out
     out4 = register_exp_avgplanes([stack(base, shifts) for _ in range(4)], moving_average=True)
     np.testing.assert_array_equal(out4["dy"][3][:, 0], [s[1] for s in shifts])
+    # layer 4 is the only one with an image: it counts as much as the others (MATLAB: a quarter), and nothing saturates
+    noise = [np.random.default_rng(k).integers(0, 3, layers[0].shape).astype(np.int16) for k in range(3)]
+    bright = [(10000 + 20 * n).astype(np.int16) for n in noise]
+    last = register_exp_avgplanes([*bright, layers[0]], moving_average=False)
+    np.testing.assert_array_equal(last["dx"][0][:, 0], [s[0] for s in shifts])
 
 
 def test_register_exp_fixoutliers(base):
@@ -150,7 +155,7 @@ def test_register_exp_fixoutliers(base):
     with pytest.raises(ValueError):
         register_exp_fixoutliers([bad, dx], [dx, dx])
     multi = register_exp_fixoutliers([bad, dx], [dx, dx], data=[d, d])
-    assert set(multi) == {"dx", "dy", "act_map"}  # kept MATLAB bug: template not stored
+    assert set(multi) == {"dx", "dy", "act_map", "template"} and len(multi["template"]) == 2  # MATLAB: no template
     assert multi["dx"][0][20, 0] == 0
     single = register_exp_fixoutliers(bad, dx, data=[d])
     assert set(single) == {"dx", "dy", "act_map", "template"}
