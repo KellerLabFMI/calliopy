@@ -53,6 +53,7 @@ from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
 from ..io import Adata
+from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..projmeta._struct import as_cell_list
 from ..protect import ProtectedError, check_write, save_records
@@ -157,6 +158,8 @@ class CalliopyWindow(qt.Window):
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
         self._shown_jobs: list[Job] = []
         self.closing = False  # calliopy closes when no job is left
+        self.stopped = False  # calliopy closes as soon as no file is being saved
+        self._worker: threading.Thread | None = None  # of the last step
         self.viewers: list[subprocess.Popen] = []  # data viewers that were opened
         self.animation = False  # the wings fold at the end
         self.signed_in_as = ""
@@ -614,7 +617,8 @@ class CalliopyWindow(qt.Window):
             self._show_jobs()
             self._update_buttons()
             self._show_info()
-        if self.closing and not self.jobs.works and self._queue.empty() and not self._ended and not self.busy:
+        all_done = self.closing and not self.jobs.works and self._queue.empty() and not self._ended and not self.busy
+        if all_done or (self.stopped and not self._saving()):
             self.close()
 
     def set_ready(self, ready: bool) -> None:
@@ -924,7 +928,8 @@ class CalliopyWindow(qt.Window):
                 self._queue.put(("done", (on_done, result)))
 
         if self.threaded:
-            threading.Thread(target=work, name=f"calliopy-{label}", daemon=True).start()
+            self._worker = threading.Thread(target=work, name=f"calliopy-{label}", daemon=True)
+            self._worker.start()
         else:
             work()
             self.drain()
@@ -1534,14 +1539,40 @@ class CalliopyWindow(qt.Window):
         if self.animation:
             symbol.play(closing=True)
 
+    def _step(self) -> str:
+        """Name of the step that is running."""
+        return self.steps[-1].partition("  ")[2] if self.steps else "a step"
+
+    def _saving(self) -> bool:
+        """A job or the step that is running is changing a file now."""
+        return self.jobs.saving() or (self._worker is not None and is_writing(self._worker))
+
+    def _stop_now(self) -> None:
+        """Close calliopy as soon as no file is being saved; nothing new is saved from now on."""
+        if self._worker is not None:
+            stop_writing(self._worker)
+        self.stopped = True  # the poll loop closes the window
+        if self._saving():
+            self.notify("closing", "A file is being saved. calliopy closes as soon as that is done.")
+
     def closeEvent(self, event) -> None:
-        """Close the figure windows and data viewers too. Jobs are not cut off: calliopy closes after them, or after the present experiment.
-        Another step that is running goes on until Python ends."""
-        if self.jobs.active():
+        """Close the figure windows and data viewers too. While jobs run, the person chooses: after them, after the present
+        experiment, or now.
+        A file that is being saved is always finished, also by another step that is running."""
+        if self.jobs.active() and not self.stopped:
             event.ignore()
-            when_done, soon = "Close when all are done", "Close after this experiment"
-            answer = self.dialogs.questdlg(TITLE, f"{self.jobs_text.text()}\n\nJobs are running. When should calliopy close?",
-                                           [when_done, soon, CANCEL], CANCEL)
+            when_done, soon, now = "Close when all are done", "Close after this experiment", "Stop jobs and close now"
+            also = f"This is running too and is stopped as well: {self._step()}.\n\n" if self.busy else ""
+            answer = self.dialogs.questdlg(
+                TITLE, f"{self.jobs_text.text()}\n\nJobs are running. When should calliopy close?\n\n"
+                       f"If you stop them now, the experiment that is running has to be run again.\n\n{also}".rstrip(),
+                [when_done, soon, now, CANCEL], CANCEL)
+            if answer == now:
+                for job in self.jobs.active():
+                    self.note_action(job.title, job.left, state="stopped, calliopy was closed")
+                self.jobs.stop()
+                self._stop_now()
+                return
             if answer == soon:
                 for job in reversed(self.jobs.active()):
                     self.jobs.remove(job)
@@ -1549,9 +1580,13 @@ class CalliopyWindow(qt.Window):
                 self.closing = True
                 self.notify("closing", "calliopy closes when the jobs are done.", "Stay open", self.on_stay_open)
             return
-        if self.busy and self.threaded and self.dialogs.questdlg(
-                TITLE, f"This is still running: {self.steps[-1].partition('  ')[2] if self.steps else 'a step'}. Close calliopy and stop it?",
-                ["Close calliopy", CANCEL], CANCEL) != "Close calliopy":
+        if self.busy and self.threaded and not self.stopped:
+            event.ignore()
+            if self.dialogs.questdlg(TITLE, f"This is still running: {self._step()}. Close calliopy and stop it?",
+                                     ["Close calliopy", CANCEL], CANCEL) == "Close calliopy":
+                self._stop_now()
+            return
+        if self._saving():
             event.ignore()
             return
         self.note_action("Closed calliopy")

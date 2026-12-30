@@ -42,6 +42,7 @@ from typing import Any
 import h5py
 import numpy as np
 
+from ._guard import changing
 from ._mat import _attr_str, _check_v73
 from ._save import _check_name, _Writer
 
@@ -244,7 +245,7 @@ def update_mat(
     if not names:
         return
 
-    with h5py.File(path, "r+") as f:
+    with changing(), h5py.File(path, "r+") as f:
         replaced = [n for n in names if n in f]
         for name in replaced:
             if _is_object(f[name]):
@@ -327,7 +328,7 @@ def delete_mat_variables(path: str | PathLike, names: Iterable[str]) -> list[str
     path = Path(path)
     _check_v73(path)
     _check_mat73_header(path)
-    with h5py.File(path, "r+") as f:
+    with changing(), h5py.File(path, "r+") as f:
         present = [n for n in names if n in f and not n.startswith("#")]
         if not present:
             return []
