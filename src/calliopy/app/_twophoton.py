@@ -70,8 +70,8 @@ __all__ = [
     "register_bin_exp",
     "register_downsample_exp",
     "register_fixoutliers_exp",
-    "replace_jumps_exp",
     "tpi_adata_check_exp",
+    "with_shifts",
 ]
 
 log = logging.getLogger(__name__)
@@ -537,7 +537,7 @@ def register_fixoutliers_exp(site: Site, exp_id: int, *, layers: Sequence[int] |
     return path
 
 
-def _with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[int]) -> MatStruct:
+def with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[int]) -> MatStruct:
     """What :func:`calliopy.twophoton.correct_dxdy` returns for new shifts of ``layers`` (0-based), from the raw files,
     which are read a few frames at a time. The other layers are None in the images."""
     source, sec, nbr = open_raw(site, exp_id, dx)
@@ -578,30 +578,6 @@ def open_raw(site: Site, exp_id: int, dx: list) -> tuple[BinFrames, BinFrames | 
     return source, sec, nbr
 
 
-def replace_jumps_exp(site: Site, exp_id: int, *, limit: float | None = None, source: int | None = None,
-                      layers: Sequence[int] | None = None) -> Path:
-    """Give the frames in which the registration jumped other shifts, and save (Check registration, "Replace jumps").
-
-    ``limit`` (pixels, default :func:`calliopy.app._regcheck.jump_limit`), ``source`` and ``layers`` as in
-    :func:`calliopy.app._regcheck.replace_jumps`. New in Python; it takes the place of MATLAB's
-    ``register_exp_fixoutliers.m``, whose limit of 5 SD does not find jumps in many frames, because they make
-    the SD large. Nothing is written when there is nothing to replace.
-    """
-    from ._regcheck import find_jumps, jump_limit, replace_jumps
-
-    path = site.adata_path(exp_id)
-    dx, dy = _stored_shifts(path)
-    limit = jump_limit(dx, dy) if limit is None else float(limit)
-    new_dx, new_dy, changed = replace_jumps(dx, dy, find_jumps(dx, dy, limit), source=source, layers=layers)
-    if not changed:
-        log.info("exp %d: no jumps to replace", exp_id)
-        return path
-    log.info("Now replacing jumps in exp %d, layer(s) %s", exp_id, ", ".join(str(k + 1) for k in changed))
-    how = "neighbours" if source is None else f"layer {source + 1}"
-    note = f"replace_jumps - limit: {limit:g}, from: {how}, layers: {' '.join(str(k + 1) for k in changed)}"
-    return save_correct_dxdy_results(path, _with_shifts(site, exp_id, new_dx, new_dy, changed), note=note)
-
-
 def correct_dxdy_exp(site: Site, exp_id: int, *, z_plane: int, z_to_correct: Sequence[int]) -> Path:
     """Give layers the shifts of another layer and save (calliopy's "2p - Replace layers").
 
@@ -623,7 +599,7 @@ def correct_dxdy_exp(site: Site, exp_id: int, *, z_plane: int, z_to_correct: Seq
              ", ".join(str(k + 1) for k in targets), z_plane + 1)
     for k in targets:
         dx[k], dy[k] = dx[z_plane], dy[z_plane]
-    result = _with_shifts(site, exp_id, dx, dy, targets)
+    result = with_shifts(site, exp_id, dx, dy, targets)
     return save_correct_dxdy_results(path, result, z_plane=int(z_plane), z_to_correct=targets)
 
 

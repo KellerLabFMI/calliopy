@@ -90,6 +90,7 @@ from ._registration import (
     register_multilayer,
     save_check_registration_figure,
 )
+from ._robust import Averaging, RobustPlan, RobustShifts, plan_robust_registration, robust_shifts
 from ._scoresheet import (
     ObservationScore,
     body_weight_score,
@@ -141,6 +142,7 @@ __all__ = [
     "TPI_ACT_THRESHOLD",
     "TPI_ROI_THRESHOLD",
     "ApplyRegistrationResult",
+    "Averaging",
     "CalcActResult",
     "CheckScoreSheetsResult",
     "FixShiftOutliersResult",
@@ -152,6 +154,8 @@ __all__ = [
     "ObservationScore",
     "OnlineResponse",
     "RegisterMultilayerResult",
+    "RobustPlan",
+    "RobustShifts",
     "ScoreSheetAlert",
     "ScoreSheetUpdate",
     "ScoreSheetWeights",
@@ -185,6 +189,7 @@ __all__ = [
     "observation_score",
     "observation_too_late",
     "online_response",
+    "plan_robust_registration",
     "plot_check_registration",
     "plot_compare_stacks",
     "plot_online_response",
@@ -203,6 +208,7 @@ __all__ = [
     "register_multilayer",
     "registration_failed",
     "restore_registration",
+    "robust_shifts",
     "roi_activity",
     "roi_perimeter_image",
     "roi_positions",

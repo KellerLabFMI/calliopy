@@ -38,7 +38,7 @@ _PIECES, _PIECE = 40, 12  # pieces of the recording for the template, and their 
 _STRETCHES, _STRETCH = 8, 50  # pieces for the measurement of how much to average
 _PEAKS = 8  # candidates per frame
 _STEP_SCALE = 3.0  # pixels: movement from one frame to the next that is not unusual
-_CHUNK = 200
+_CHUNK = 100
 
 
 class Averaging(NamedTuple):
@@ -207,11 +207,10 @@ def _read_pieces(source: Any, fit: _Fit, pool: ThreadPoolExecutor, stop: Callabl
             raise Stopped
         # the frames of a piece are moved onto each other first: they are averages of all layers, and close in time
         data = source.read(int(a), n)
-        single = list(pool.map(lambda job: fit.image(data[job[0]][:, :, job[1]]), [(k, i) for k in range(len(data)) for i in range(n)]))
+        single = list(pool.map(fit.image, [d[:, :, i] for d in data for i in range(n)]))
         single = [single[k * n : (k + 1) * n] for k in range(len(data))]
         mean = [np.mean(s, axis=0) for s in single]
-        surfaces = np.array(list(pool.map(
-            lambda i: sum(fit.surface(s[i], fit.template(m)) for s, m in zip(single, mean, strict=True)), range(n))))
+        surfaces = np.array([sum(fit.surface(s[i], fit.template(m)) for s, m in zip(single, mean, strict=True)) for i in range(n)])
         moves = _track(_over_frames(surfaces, 3), fit.radius)
         moves = moves - mround(np.median(moves, axis=0))
         moves[np.abs(moves).max(axis=1) > 5] = 0  # not in so short a time: leave it as it is
@@ -235,7 +234,7 @@ def _merge(pieces: list[list[np.ndarray]], fit: _Fit, pool: ThreadPoolExecutor, 
     for step in range(6):
         scale = max(n - 1, 1) / n if step else 1.0
 
-        def one(i, total=total, scale=scale):
+        def one(i, total=total, scale=scale, moved=moved):
             s = sum(fit.surface(pieces[i][k], fit.template((total[k] - moved[i][k] / n) / scale)) for k in layers)
             spread = 1.4826 * np.median(np.abs(s - np.median(s))) + 1e-12
             return _at(s, fit.radius), float((s.max() - np.median(s)) / spread)
@@ -372,5 +371,9 @@ def robust_shifts(source: Any, plan: RobustPlan, *, averaging: Averaging | None 
     shifts = [shifts[0 if averaging.layers else k].copy() for k in range(source.n_layers)]
     if like is not None:
         for s, x, y in zip(shifts, *like, strict=True):
-            s += mround(np.median(np.column_stack([np.ravel(x), np.ravel(y)])[begin:end] - s, axis=0))
+            old = np.column_stack([np.ravel(x), np.ravel(y)])[begin:end] - s
+            place = mround(np.median(old, axis=0))
+            if (np.abs(old - place).max(axis=1) <= SAME).mean() < 0.2:  # the earlier one says nothing: begin at 0, as it does
+                place = -mround(np.median(s[:30], axis=0))
+            s += place
     return RobustShifts([s[:, :1].copy() for s in shifts], [s[:, 1:].copy() for s in shifts])

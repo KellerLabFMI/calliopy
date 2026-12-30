@@ -1,7 +1,7 @@
 """What the window Check registration shows and calculates (no Qt).
 
-Two-photon: the shifts of an experiment (:class:`TwoPhotonCheck`), the frames in which they jump, what a fix would
-make of them, and the registered images at any place of the recording (:class:`RawImages`). Widefield: the pairs of
+Two-photon: the shifts of an experiment (:class:`TwoPhotonCheck`), the frames in which they jump, a better
+registration (:func:`suggest`, :func:`register_robust`), and the registered images at any place of the recording (:class:`RawImages`). Widefield: the pairs of
 images that a transform connects (:class:`WidPair`) and new transforms for them (:class:`Candidate`).
 Frames and layers are 0-based. New in Python; it takes the place of the figures of calliope
 ``21_Analysis/check_registration.m`` and ``04_Calliope/check_registration_widefield.m``.
@@ -9,8 +9,8 @@ Frames and layers are 0-based. New in Python; it takes the place of the figures 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -20,26 +20,35 @@ from .._matlab import mround
 from ..data._recording import line_shift_between
 from ..io import Adata, MatStruct
 from ..projmeta._struct import as_cell_list
+from ..twophoton import (
+    Averaging,
+    RobustPlan,
+    plan_robust_registration,
+    robust_shifts,
+    save_correct_dxdy_results,
+)
 from ..twophoton._streaming import BinFrames
 from ..viewers import save_manual_registration
-from ..widefield import compute_tform, compute_tform_manual, warp_image
+from ..widefield import compute_tform, compute_tform_manual, registration_similarity, warp_image
 from ..widefield._frames import shift_data
 from ..widefield._registration import _local_normalise
 from ._session import text_of
 from ._site import Site
-from ._twophoton import has_roi_activity, open_raw
+from ._twophoton import has_roi_activity, open_raw, with_shifts
 from ._widefield import read_adata_tform
 
 __all__ = [
     "Candidate",
     "Entry",
+    "NewRegistration",
     "NotRegistered",
     "RawImages",
+    "Suggestion",
     "TwoPhotonCheck",
     "WidPair",
     "WidefieldCheck",
     "aligned",
-    "copy_layer",
+    "averaging_text",
     "false_color",
     "find_jumps",
     "from_points",
@@ -47,16 +56,23 @@ __all__ = [
     "limits",
     "load_check",
     "register_again",
-    "replace_jumps",
+    "register_robust",
     "runs",
     "save_candidate",
+    "save_registration",
     "site_entries",
+    "suggest",
     "summary",
 ]
 
-LEAST_LIMIT = 10.0
-"""Smallest limit for a jump that :func:`jump_limit` proposes, in pixels."""
+LEAST_LIMIT, LARGEST_LIMIT = 10.0, 20.0
+"""Smallest and largest limit for a jump that :func:`jump_limit` proposes, in pixels."""
 _SDS = 6.0
+OFF = 3
+"""Pixels by which a saved shift may differ from the new one before it counts as wrong."""
+TOO_DIM = 0.5
+"""No fix is suggested if the halves of fewer images agree."""
+STRETCH = 50
 
 
 # ---------------------------------------------------------------------------------- experiments
@@ -218,12 +234,13 @@ def _distances(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray]) -> np.ndarray
 
 
 def jump_limit(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray]) -> float:
-    """A limit for :func:`find_jumps`, in pixels: 6 SD as estimated from the median distance, at least 10.
+    """A limit for :func:`find_jumps`, in pixels: 6 SD as estimated from the median distance, but from 10 to 20.
 
-    Many frames with large jumps hardly change it, unlike the SD itself.
+    Many frames with large jumps hardly change it, unlike the SD itself. If most frames are at random places, as in dim images,
+    the largest limit still finds them.
     """
     spread = max(float(np.median(np.abs(np.ravel(d) - np.median(d)))) for d in (*dx, *dy))
-    return max(LEAST_LIMIT, float(np.ceil(_SDS * 1.4826 * spread)))
+    return float(np.clip(np.ceil(_SDS * 1.4826 * spread), LEAST_LIMIT, LARGEST_LIMIT))
 
 
 def find_jumps(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray], limit: float) -> np.ndarray:
@@ -237,44 +254,92 @@ def runs(marks: np.ndarray) -> np.ndarray:
     return edges.reshape(-1, 2)
 
 
-def replace_jumps(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray], marks: np.ndarray, *, source: int | None = None,
-                  layers: Iterable[int] | None = None) -> tuple[list, list, list[int]]:
-    """Other shifts for the marked frames of ``layers`` (default all). Returns ``dx``, ``dy`` and the changed layers.
+# ---------------------------------------------------------------------------------- a better registration
+class Suggestion(NamedTuple):
+    """What :func:`suggest` found out about a two-photon registration."""
 
-    Without ``source`` each run of marked frames gets the rounded mean of the shifts before and after it. With it, they
-    get the shifts of that layer, moved by the usual difference between the two layers; where that layer jumps too, the mean.
-    """
-    new = [np.array(d, dtype=np.float64).reshape(-1, 1) for d in dx], [np.array(d, dtype=np.float64).reshape(-1, 1) for d in dy]
-    if source is not None and not 0 <= source < len(dx):
-        raise ValueError(f"there is no layer {source + 1}")
-    changed = []
-    for k in range(len(dx)) if layers is None else sorted(set(layers)):
-        if not 0 <= k < len(dx) or not marks[k].any():
-            continue
-        if marks[k].all():
-            raise ValueError(f"layer {k + 1}: every frame is a jump, choose a higher limit")
-        rest = marks[k].copy()
-        if source is not None and source != k:
-            both, take = ~marks[k] & ~marks[source], marks[k] & ~marks[source]
-            for d in new:
-                usual = mround(np.median(d[k][both, 0] - d[source][both, 0])) if both.any() else 0
-                d[k][take, 0] = d[source][take, 0] + usual
-            rest &= marks[source]
-        for a, b in runs(rest):
-            for d in new:
-                ends = [d[k][i, 0] for i in (a - 1, b) if 0 <= i < d[k].size]
-                d[k][a:b] = mround(np.mean(ends))
-        changed.append(k)
-    return *new, changed
+    kind: str
+    """``'good'``: nothing to fix; ``'fix'``: a better registration is likely; ``'dim'``: the images say too little."""
+    text: str
+    """Why, what would be done, and its price, for the user."""
+    plan: RobustPlan
 
 
-def copy_layer(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray], source: int, layers: Iterable[int]) -> tuple[list, list, list[int]]:
-    """All shifts of layer ``source`` for ``layers``; returns as :func:`replace_jumps`."""
-    new, changed = ([np.array(d) for d in dx], [np.array(d) for d in dy]), sorted(set(layers) - {source})
-    for k in changed:
-        for d in new:
-            d[k] = d[source].copy()
-    return *new, changed
+class NewRegistration(NamedTuple):
+    """A registration that is not saved yet."""
+
+    dx: list[np.ndarray]
+    dy: list[np.ndarray]
+    images: MatStruct
+    """What :func:`calliopy.twophoton.save_correct_dxdy_results` takes: shifts, templates, activity maps."""
+    averaging: Averaging
+    match: np.ndarray
+    """Mean correlation of the registered images with their template, ``[old, new] x [layers]``."""
+
+
+def averaging_text(averaging: Averaging) -> str:
+    """The name of an averaging in a list."""
+    parts = [*(["all layers"] if averaging.layers else []), *([f"{averaging.frames} frames"] if averaging.frames > 1 else [])]
+    return "Average of " + " and ".join(parts) if parts else "Every image by itself"
+
+
+def suggest(site: Site, check: TwoPhotonCheck, *, stop: Callable[[], bool] = lambda: False) -> Suggestion:
+    """Compare the saved shifts with those of :func:`calliopy.twophoton.robust_shifts` in pieces of the recording."""
+    source = open_raw(site, check.exp_id, check.dx)[0]
+    plan = plan_robust_registration(source, stop=stop)
+    agreement = plan.agreement[plan.averaging]
+    if agreement < TOO_DIM:
+        return Suggestion("dim", "The images are too dim to register: the two halves of an image do not agree on where it belongs, "
+                                 "also if all layers and many frames are averaged. Use only what you can see in the images.", plan)
+    length = min(STRETCH, source.n_frames)
+    new, old = [], []
+    for a in plan.places:
+        part = robust_shifts(source, plan, frames=(int(a), int(a) + length), stop=stop)
+        new.append(np.stack([np.hstack([x, y]) for x, y in zip(part.dx, part.dy, strict=True)]))
+        old.append(np.stack([np.hstack([x[a : a + length], y[a : a + length]]) for x, y in zip(check.dx, check.dy, strict=True)]))
+    apart = np.concatenate(old, axis=1) - np.concatenate(new, axis=1)  # [layers x frames x 2]
+    apart = np.abs(apart - np.median(apart, axis=1, keepdims=True)).max(axis=2)
+    off = (apart > OFF).mean(axis=1)
+    jumps = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy)).sum(axis=1)
+    bad = [k for k in range(check.n_layers) if off[k] > 0.01 or jumps[k]]
+    if not bad:
+        return Suggestion("good", f"The saved registration is good: in {apart[0].size} frames from the whole recording, a second, "
+                                  "independent one finds the same shifts.", plan)
+    why = [f"Layer {k + 1}: " + ", ".join([*(["1 frame jumps" if jumps[k] == 1 else f"{jumps[k]} frames jump"] if jumps[k] else []),
+                                          *([f"about {max(off[k], 0.01):.0%} of the frames are off by more than {OFF} px"] if off[k] > 0.01 else [])])
+           for k in bad]
+    how = "Suggested: register again with a template from the whole recording and without jumps."
+    a, price = plan.averaging, []
+    if a.layers:
+        price.append("all layers get the same shifts")
+    if a.frames > 1:
+        price.append(f"movement faster than about {a.frames} frames is not corrected")
+    if price:
+        how += f" The images are dim, so the {averaging_text(a).lower()} is used. The price: " + ", and ".join(price) + "."
+    if not plan.reliable:
+        how += f" Even so, only {agreement:.0%} of the test images give a clear answer: look closely at the result."
+    return Suggestion("fix", "\n".join([*why, how]), plan)
+
+
+def register_robust(site: Site, check: TwoPhotonCheck, plan: RobustPlan, averaging: Averaging | None = None, *,
+                    progress: Callable[[float], None] = lambda _: None, stop: Callable[[], bool] = lambda: False) -> NewRegistration:
+    """Calculate a new registration of the whole recording. Nothing is written."""
+    source = open_raw(site, check.exp_id, check.dx)[0]
+    averaging = plan.averaging if averaging is None else averaging
+    dx, dy = robust_shifts(source, plan, averaging=averaging, like=(check.dx, check.dy), progress=lambda f: progress(0.6 * f), stop=stop)
+    images = with_shifts(site, check.exp_id, dx, dy, range(check.n_layers))
+    progress(0.95)
+    match = []
+    for x, y, t in ((check.dx, check.dy, check.template), (dx, dy, images["template"])):
+        raw = RawImages(site, replace(check, dx=x, dy=y, template=t))
+        match.append(np.nanmean([v for _, v in raw.match(places=40, stop=stop)], axis=0))
+    return NewRegistration(dx, dy, images, averaging, np.array(match))
+
+
+def save_registration(path: Path, new: NewRegistration) -> None:
+    """Write a new two-photon registration into the adata file. ROIs stay as they are."""
+    a = new.averaging
+    save_correct_dxdy_results(path, new.images, note=f"robust_registration - all layers together: {int(a.layers)}, frames: {a.frames}")
 
 
 # ---------------------------------------------------------------------------------- images of the recording
@@ -302,23 +367,10 @@ class RawImages:
         self.lines: list[int] | None = None
 
     def _read(self, frame: int, n: int) -> tuple[int, list[np.ndarray]]:
-        """Up to ``n`` frames of all layers around ``frame``, all from the same file, and the first one's number."""
-        src, start = self.source, 0
-        for path, count in zip(src.paths, src.counts, strict=True):
-            length = count // src.n_layers
-            if frame < start + length:
-                break
-            start += length
-        first = min(max(frame - n // 2, start), max(start + length - n, start))
-        n = min(n, start + length - first)
-        size = src.n_layers * src.frame_shape[0] * src.frame_shape[1]
-        with open(path, "rb") as fh:
-            fh.seek(4 + 2 * (first - start) * size)
-            data = np.frombuffer(fh.read(2 * n * size), dtype="<i2")
-        if data.size != n * size:
-            raise EOFError(f"{path.name} ends before frame {first + n - start}")
-        data = data.reshape(n * src.n_layers, *src.frame_shape)
-        return first, [data[k :: src.n_layers].transpose(1, 2, 0) for k in src.order]
+        """Up to ``n`` frames of all layers around ``frame``, and the first one's number."""
+        first = max(0, min(frame - n // 2, self.source.n_frames - n))
+        n = min(n, self.source.n_frames)
+        return first, self.source.read(first, n)
 
     def _means(self, frame: int, n: int, dx: Sequence[np.ndarray], dy: Sequence[np.ndarray]) -> list[np.ndarray]:
         first, stacks = self._read(frame, n)
@@ -370,14 +422,20 @@ class Candidate(NamedTuple):
     frac_boundary: float
 
 
-def register_again(pair: WidPair, *, frac_boundary: float = 0.1, large_shift: bool = True) -> Candidate:
-    """Register the two images automatically, without the outer ``frac_boundary`` of the image on each side.
+def register_again(pair: WidPair) -> Candidate:
+    """Register the two images automatically in several ways, and return the one after which they are most alike.
 
-    ``large_shift``: begin at the shift that fits best (phase correlation) instead of at none, as MATLAB does. That
-    finds shifts of more than about 5 pixels. The images are in the adata files: no raw data are read.
+    The outer 10, 20 or 30 % of the image are left out at each side, which helps if the border is dark or the head bar is in the
+    image, and it begins at no shift, as MATLAB does, or at the shift that fits best (phase correlation), which finds shifts of more
+    than about 5 pixels. The images are in the adata files: no raw data are read.
     """
-    found = compute_tform(pair.moving, pair.fixed, frac_boundary=frac_boundary, initialize_translation=large_shift)
-    return Candidate(found.tform, float(found.registration_parameters.similarity), "automatic", frac_boundary)
+    found = []
+    for frac in (0.1, 0.2, 0.3):
+        for large_shift in (True, False):
+            tform = compute_tform(pair.moving, pair.fixed, frac_boundary=frac, initialize_translation=large_shift).tform
+            found.append((registration_similarity(pair.moving, pair.fixed, tform, 0.2), -frac, large_shift, tform))
+    _, frac, _, tform = max(found, key=lambda f: f[:3])
+    return Candidate(tform, float(registration_similarity(pair.moving, pair.fixed, tform, 0.1)), "automatic", -frac)
 
 
 def from_points(pair: WidPair, fixed: Sequence[tuple[float, float]], moving: Sequence[tuple[float, float]],
@@ -414,7 +472,8 @@ def limits(image: np.ndarray) -> tuple[float, float]:
 def false_color(first: np.ndarray, second: np.ndarray) -> np.ndarray:
     """``first`` in magenta and ``second`` in green, uint8 RGB: what is in both is grey or white."""
     def scaled(image):
-        low, high = limits(image)
+        h, w = image.shape
+        low, high = limits(image[h // 8 : h - h // 8, w // 8 : w - w // 8])  # not the empty border after a shift
         return np.clip(255 * (np.nan_to_num(image) - low) / (high - low), 0, 255).astype(np.uint8)
 
     a, b = scaled(first), scaled(second)

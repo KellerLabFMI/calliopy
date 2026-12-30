@@ -1,0 +1,267 @@
+"""The window of Check registration: what it shows, suggests, calculates and saves."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from qt_helpers import FakeDialogs, errors, info_text, process
+from test_app_fix_reg import _cell, log_of
+from test_app_twophoton import _cells, _raw, _rois, _write_bin, _write_lvd, site  # noqa: F401  (fixture)
+from test_app_window import choose
+from test_robust_registration import N, recording
+from test_widefield_registration import blobs, similarity_matrix
+from unprotected import raw_data_open
+
+from calliopy.app import _regcheck as rc
+from calliopy.app import calc_act, register_exp, run
+from calliopy.io import MatStruct, load_mat, save_mat, update_mat
+from calliopy.protect import ProtectedError
+from calliopy.twophoton import Averaging
+
+
+@pytest.fixture
+def registered(site):  # noqa: F811
+    """ExpID 10, two layers in two files, registered, with ROIs and their activity; layer 2 jumps in frames 51 and 52."""
+    data, _ = recording(2)
+    frames = np.stack(data, axis=3).transpose(2, 3, 0, 1).reshape(2 * N, *data[0].shape[:2])
+    with raw_data_open():
+        for name, part in zip(_raw(site, 10, 11), np.split(frames, 2), strict=True):
+            _write_bin(Path(name), part)
+            _write_lvd(Path(name.replace("_ch525.bin", ".lvd")), N)
+    register_exp(site, 10)
+    path = site.adata_path(10)
+    dx = [np.array(v) for v in _cells(load_mat(path)["dx"])]
+    dx[1][50:52] = 30
+    update_mat(path, {"dx": _cell(dx), "ROIs": _rois()})
+    calc_act(site, 10)
+    return site
+
+
+@pytest.fixture
+def window(registered):
+    wins = []
+
+    def make(q=None, exp=10, threaded=False):
+        win = run(registered, block=False, dialogs=FakeDialogs(q), threaded=threaded)
+        wins.append(win)
+        choose(win, exp=exp)
+        win.on_check_reg()
+        return win, win.registration
+
+    yield make
+    for w in wins:
+        w.dialogs.q["Check registration"] = "Close without saving"
+        w.close()
+
+
+def shifts(site, exp_id=10):  # noqa: F811
+    ad = load_mat(site.adata_path(exp_id))
+    return [np.array(v) for v in _cells(ad["dx"])]
+
+
+# ---------------------------------------------------------------------------------- calculations
+def test_jumps_are_found_also_if_there_are_many():
+    rng = np.random.default_rng(0)
+    dx = [np.round(rng.normal(0, 1, (1000, 1))) for _ in range(2)]
+    dy = [d[::-1].copy() for d in dx]
+    dx[1][300:450] += 80  # 15 %: 5 SD would be about 140 pixels
+    limit = rc.jump_limit(dx, dy)
+    marks = rc.find_jumps(dx, dy, limit)
+    assert limit == rc.LEAST_LIMIT and marks.sum(axis=1).tolist() == [0, 150]
+    assert rc.runs(marks[1]).tolist() == [[300, 450]] and rc.runs(marks[0]).shape == (0, 2)
+
+
+def test_suggestion_and_new_registration(registered):
+    before = registered.adata_path(10).read_bytes()
+    check = rc.load_check(registered, 10)
+    assert check.n_layers == 2 and check.starts == [0, N // 2] and check.has_activity
+    assert rc.summary(check) == ("2 jumps", "warning")
+    found = rc.suggest(registered, check)
+    assert found.kind == "fix" and "Layer 2: 2 frames jump" in found.text and "Layer 1" not in found.text
+    new = rc.register_robust(registered, check, found.plan)
+    rest = np.delete(np.arange(N), [50, 51])
+    assert np.abs(new.dx[1] - check.dx[1])[rest].max() <= 2 and np.abs(np.diff(new.dx[1], axis=0)).max() <= 3 and new.match.shape == (2, 2)
+    assert registered.adata_path(10).read_bytes() == before  # nothing is saved yet
+    rc.save_registration(registered.adata_path(10), new)
+    np.testing.assert_array_equal(shifts(registered)[1], new.dx[1])
+    assert "robust_registration - all layers together: " in log_of(registered.adata_path(10))[-1]
+    assert rc.suggest(registered, rc.load_check(registered, 10)).kind == "good"
+
+
+def test_experiments_without_a_registration(registered):
+    assert "Register data" in rc.load_check(registered, 20).reason
+    assert [e.exp_id for e in rc.site_entries(registered, [20])] == [10, 20]  # the whole site
+    update_mat(registered.adata_path(10), {"mean_data": np.zeros((3, 3))})
+    assert rc.load_check(registered, 10).word == "z stack"
+
+
+# ---------------------------------------------------------------------------------- two-photon
+def test_propose_calculate_compare_save_undo(window, registered):
+    win, r = window({"Calculate activity again": "Keep the old one"})
+    page, old = r.two_photon, shifts(registered)
+    assert r.pages.currentWidget() is page and r.list.words() == ["2 jumps", "not registered"]
+    assert page.suggestion.kind == "fix" and page.calculate_button.isVisible() and not page.save_button.isVisible()
+    page.calculate_button.click()
+    process()
+    assert page.new is not None and page.save_button.isVisible() and not page.calculate_button.isVisible()
+    assert all(p.isVisible() for p in page._all_pictures()) and r.list.words()[0] == "new, not saved"
+    np.testing.assert_array_equal(shifts(registered)[1], old[1])  # only shown
+    page.save_button.click()
+    process()
+    assert shifts(registered)[1].max() < 20 and r.list.words()[0] == "no jumps"
+    assert "still that of the old registration: exp 10" in info_text(win)
+    assert not page.pictures[1][0].isVisible() and page.undo_button.isVisible()
+    page.undo_button.click()
+    process()
+    np.testing.assert_array_equal(shifts(registered)[1], old[1])
+    assert "undo of the last fix" in log_of(registered.adata_path(10))[-1]
+    assert not page.undo_button.isVisible() and not errors(win) and not errors(r)
+
+
+def test_activity_is_calculated_again(window, registered):
+    old = np.array(_cells(_cells(load_mat(registered.adata_path(10))["ROIs"])[1])[0]["activity"])
+    win, r = window({"Calculate activity again": "Calculate"})
+    r.two_photon.calculate_button.click()
+    r.two_photon.save_button.click()
+    process()
+    new = np.array(_cells(_cells(load_mat(registered.adata_path(10))["ROIs"])[1])[0]["activity"])
+    assert not np.array_equal(new[50:52], old[50:52]) and not errors(win)
+
+
+def test_other_averaging_discard_and_close(window, registered):
+    win, r = window()
+    page = r.two_photon
+    page.averaging.set_text("Average of all layers and 3 frames")
+    page.calculate_button.click()
+    process()
+    assert page.new.averaging == Averaging(True, 3)
+    np.testing.assert_array_equal(page.new.dx[0] - page.new.dx[0][0], page.new.dx[1] - page.new.dx[1][0])
+    assert not r.close() and r.exists()  # the new registration is not saved: it asks
+    page.discard_button.click()
+    assert page.new is None and page.calculate_button.isVisible() and r.close()
+    win.on_check_reg()
+    assert win.registration is not r and win.registration.exists()
+
+
+def test_places_in_the_recording(window):
+    _, r = window()
+    page = r.two_photon
+    page.next_jump(1)
+    assert page.frame == 50 and page.show_box.text() == "Frames at the cursor"
+    at_jump = page.pictures[0][1].values.copy()
+    page.go_to(10)
+    assert page.frame_box.value() == 11 and not np.array_equal(at_jump, page.pictures[0][1].values)
+    for mode in page.show_box.items():
+        page.show_box.set_text(mode)
+        page.show_images()
+        assert page.pictures[0][0].values.ndim == (3 if mode == "Frames over the template" else 2)
+    page.limit.setValue(100)
+    assert not page.next_button.isEnabled()
+
+
+def test_without_raw_files_it_shows_what_is_there(window, registered):
+    with raw_data_open():
+        for file in registered.raw_data_dir.rglob("*T11*.bin"):
+            file.unlink()
+    _, r = window()
+    assert "needs the raw files" in r.two_photon.text.text() and not r.two_photon.calculate_button.isVisible()
+    assert not errors(r)
+
+
+def test_a_protected_file_is_not_changed(window, registered, monkeypatch):
+    from calliopy.app import _registration_window as module
+
+    _, r = window()
+    r.two_photon.calculate_button.click()
+
+    def refuse(path):
+        raise ProtectedError("not in this version")
+
+    monkeypatch.setattr(module, "check_write", refuse)
+    before = registered.adata_path(10).read_bytes()
+    r.two_photon.show_fix()
+    assert not r.two_photon.save_button.isEnabled() and "not in this version" in r.two_photon.why_not.text()
+    r.save_new(10)  # also if it is asked to
+    assert "not in this version" in errors(r)[-1] and registered.adata_path(10).read_bytes() == before
+
+
+def test_with_threads(window):
+    import time
+
+    win, r = window(threaded=True)
+    for button in (None, r.two_photon.calculate_button):
+        if button is not None:
+            button.click()
+        end = time.time() + 60
+        while r._waiting or win.jobs.active() or (button is not None and r.two_photon.new is None):
+            assert time.time() < end
+            win.drain()
+            r.poll()
+            process()
+            time.sleep(0.01)
+    assert r.two_photon.new is not None and not errors(r)
+
+
+# ---------------------------------------------------------------------------------- widefield
+@pytest.fixture
+def widefield(site):  # noqa: F811
+    """ExpID 10, and 20 of the same site moved by 12 and 9 pixels but registered with no movement."""
+    move = similarity_matrix(1.0, 1.0, (12.0, -9.0))
+    first, second = blobs(96, 112, seed=3), blobs(96, 112, move, seed=3)
+    site.adata_path(10).parent.mkdir(parents=True, exist_ok=True)
+    save_mat(site.adata_path(10), {"first_frame": first, "tform": np.zeros((0, 0)), "registration_parameters": MatStruct(status="ORIGIN")})
+    save_mat(site.adata_path(20), {"first_frame": second, "tform": np.eye(3), "ROIs": _cell([1.0, 2.0]),
+                                   "registration_parameters": MatStruct(status="FAILED", similarity=0.1)})
+    return site
+
+
+@pytest.fixture
+def wid_window(widefield):
+    win = run(widefield, block=False, dialogs=FakeDialogs(), threaded=False)
+    choose(win, exp=20)
+    win.on_check_reg()
+    yield win, win.registration
+    win.dialogs.q["Check registration"] = "Close without saving"
+    win.close()
+
+
+def test_widefield_automatic(wid_window, widefield):
+    win, r = wid_window
+    page, path = r.widefield, widefield.adata_path(20)
+    assert r.pages.currentWidget() is page and r.list.words() == ["first", "failed 0.10"]
+    assert not page.save_button.isEnabled()
+    page.try_button.click()
+    assert page.new.similarity > 0.95 and page.save_button.isEnabled() and r.list.words()[1] == "new, not saved"
+    before = path.read_bytes()
+    page.save_button.click()  # it has ROIs: it asks, and Cancel is the default
+    assert path.read_bytes() == before and page.new is not None
+    win.dialogs.q["Save registration"] = "Save and delete ROIs"
+    page.save_button.click()
+    ad = load_mat(path)
+    assert ad["registration_parameters"]["registration_type"] == "automatic" and "ROIs" not in ad
+    assert page.new is None and page.pair.similarity > 0.95 and not errors(r)
+    for mode in page.show_box.items():
+        page.show_box.set_text(mode)
+        page.draw()
+        assert page.right.isVisible() == (mode == "Side by side")
+
+
+def test_widefield_by_hand(wid_window):
+    _, r = wid_window
+    page = r.widefield
+    r.show_exp(10)
+    assert page.pair is None and not page.panel.isEnabled()
+    r.show_exp(20)
+    page.by_hand.setChecked(True)
+    assert page.show_box.text() == "Side by side"
+    tform = rc.register_again(page.pair).tform  # moving to fixed
+    for x, y in ((40.0, 40.0), (70.0, 60.0)):
+        fx, fy, _ = tform @ (x, y, 1)
+        page._clicked(0, fx - 0.5, fy - 0.5)
+        assert page.new is None  # one place, and a half
+        page._clicked(1, x - 0.5, y - 0.5)
+    assert page.new.kind == "manual" and page.new.similarity > 0.95
+    np.testing.assert_allclose(page.new.tform, tform, atol=1e-6)
+    page.remove_button.click()
+    assert page.new is None and len(page.points) == 1
+    assert not errors(r)

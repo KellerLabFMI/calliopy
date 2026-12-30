@@ -18,7 +18,6 @@ import pyqtgraph
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
     QFrame,
     QGridLayout,
@@ -37,8 +36,10 @@ from .. import _qt as qt
 from ..dataviewer._panels import ImageView, color_tables
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, StatusDot, plot_pen, set_kind
 from ..protect import check_write
-from ..twophoton import read_registration
+from ..twophoton import Averaging, read_registration, restore_registration
+from ..twophoton._robust import Stopped
 from . import _regcheck as rc
+from ._dispatch import ExpResult
 from ._session import CANCEL
 
 if TYPE_CHECKING:
@@ -48,13 +49,12 @@ __all__ = ["RegistrationWindow"]
 
 log = logging.getLogger("calliopy.app")
 
-FIX = "Fix registration"
+NEW, SAVE = "New registration", "Save registration"
 FIX_WIDTH = 320
 BLINK_MS = 500
-JUMPS, COPY, OVER_TIME, ALL_LAYERS = range(4)
-TEMPLATE, ACTIVITY, SECOND, FRAMES, OVER, BLINK, BEFORE = (
-    "Template", "Activity map", "Template, second channel", "Frames at the cursor", "Frames over the template",
-    "Blink: frames and template", "Template before the fix")
+TEMPLATE, ACTIVITY, SECOND, FRAMES, OVER = (
+    "Template", "Activity map", "Template, second channel", "Frames at the cursor", "Frames over the template")
+AVERAGES = (1, 3, 5, 9, 15, 31)
 OVERLAY, SIDE = "One over the other", "Side by side"
 
 
@@ -68,7 +68,7 @@ def _spin(low: int, high: int, value: int, suffix: str, prefix: str = "") -> QSp
     return box
 
 
-def _bold_line(role: str, width: float = 1, style=Qt.PenStyle.SolidLine):
+def _line(role: str, width: float = 1, style=Qt.PenStyle.SolidLine):
     return pyqtgraph.mkPen(COLOR[role], width=width, style=style)
 
 
@@ -83,9 +83,21 @@ class Picture(ImageView):
         self._levels: dict[Any, tuple[float, float]] = {}
         self._grey = color_tables()["Grey"]
         self._area.scene().sigMouseClicked.connect(self._on_click)
+        self._zoomed = False
+        self.view.sigRangeChangedManually.connect(lambda _: setattr(self, "_zoomed", True))
+        self.view.sigResized.connect(lambda _: self.fit())
+
+    def fit(self, always: bool = False) -> None:
+        """The whole image, unless the user has zoomed; that ends with a double click."""
+        if always:
+            self._zoomed = False
+        if not self._zoomed and self.values is not None:
+            self.view.autoRange(padding=0)
 
     def _on_click(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.view.sceneBoundingRect().contains(event.scenePos()):
+        if event.double():
+            self.fit(always=True)
+        elif event.button() == Qt.MouseButton.LeftButton and self.view.sceneBoundingRect().contains(event.scenePos()):
             at = self.view.mapSceneToView(event.scenePos())
             self.clicked.emit(at.x(), at.y())
 
@@ -95,6 +107,7 @@ class Picture(ImageView):
     def new_data(self) -> None:
         """Images of another experiment follow: the contrast is set again."""
         self._levels.clear()
+        self._zoomed = False
         self._kind = None
 
     def show_grey(self, values: np.ndarray, kind: Any) -> None:
@@ -118,7 +131,7 @@ class Picture(ImageView):
 
 # ---------------------------------------------------------------------------------- two-photon
 class TwoPhotonPage(QWidget):
-    """Shifts and images of a two-photon experiment, and its fixes."""
+    """Shifts and images of a two-photon experiment, the suggested fix, and the old and the new registration."""
 
     def __init__(self, window: RegistrationWindow):
         super().__init__()
@@ -126,29 +139,24 @@ class TwoPhotonPage(QWidget):
         self.check: rc.TwoPhotonCheck | None = None
         self.raw: rc.RawImages | None = None
         self.marks = np.zeros((0, 0), bool)
-        self.new: tuple[list, list, list[int]] | None = None  # shifts after the chosen fix, and the changed layers
         self.frame = 0
-        self.pictures: list[Picture] = []
+        self.pictures: list[list[Picture]] = [[], []]  # saved registration, new one
         self.plots: list[pyqtgraph.PlotItem] = []
         self.cursors: list[pyqtgraph.InfiniteLine] = []
-        self.now: list[np.ndarray] | None = None  # images at the cursor
-        self._stop_match: list[bool] = [True]
+        self.now: list[list[np.ndarray] | None] = [None, None]  # images at the cursor
+        self._stop: list[bool] = [True]
         self._matches: dict[int, list[float]] = {}
-        self._phase = False
 
         # images
         self.show_box = qt.Choice()
         self.show_box.picked.connect(lambda _: self.show_images())
         self.average = _spin(1, 500, 25, " frames")
         self.average.valueChanged.connect(lambda _: self.read_images())
-        self.use_new = QCheckBox("With the new shifts")
-        self.use_new.setToolTip("Show the frames as they would be after the fix that is chosen at the right")
-        self.use_new.toggled.connect(lambda _: self.read_images())
         self.contrast = QCheckBox("Contrast")
-        self.contrast.toggled.connect(lambda on: [p.show_histogram(on) for p in self.pictures])
+        self.contrast.toggled.connect(lambda on: [p.show_histogram(on) for p in self._all_pictures()])
         self.images_state = StatusDot("idle", "")
         images = Panel("Images")
-        images.body.addLayout(qt.row(self.show_box, qt.label("Average"), self.average, self.use_new, self.contrast, self.images_state))
+        images.body.addLayout(qt.row(self.show_box, qt.label("Average"), self.average, self.contrast, self.images_state))
         self.grid = QGridLayout()
         self.grid.setSpacing(SIZE["gap"])
         images.body.addLayout(self.grid, 1)
@@ -173,59 +181,32 @@ class TwoPhotonPage(QWidget):
         middle.setHandleWidth(SIZE["gap"])
         middle.addWidget(images)
         middle.addWidget(shifts)
-        middle.setSizes([430, 470])
+        middle.setSizes([500, 400])
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SIZE["gap"])
         layout.addWidget(middle, 1)
         layout.addWidget(self._fixes())
-        self._blink = QTimer(self)  # to compare two images by eye, only while the user has chosen it
-        self._blink.setInterval(BLINK_MS)
-        self._blink.timeout.connect(self._turn)
 
     def _fixes(self) -> QWidget:
-        self.methods = QButtonGroup(self)
-        self.settings = QStackedWidget()
-        self.source = qt.Choice()
-        self.copy_source = qt.Choice()
-        self.fta = _spin(2, 100, 3, " frames")
-        texts = (
-            ("Replace jumps", "Only the marked frames get other shifts, the rest stays.", qt.field("New shifts from", self.source)),
-            ("Copy another layer", "All frames of a layer get the shifts of a layer that is good.", qt.field("Copy from", self.copy_source)),
-            ("Register again, averaged in time", "For dim images: registers averages of a few frames. Start with 3 or 5.",
-             qt.field("Average", self.fta)),
-            ("Register again, all layers as one", "For dim images: registers the mean of all layers, and all get the same shifts.", None),
-        )
         panel = Panel("Fix")
         panel.setFixedWidth(FIX_WIDTH)
-        for k, (title, text, more) in enumerate(texts):
-            button = QRadioButton(title)
-            button.setChecked(k == JUMPS)
-            self.methods.addButton(button, k)
-            panel.body.addWidget(button)
-            page = QWidget()
-            column = QVBoxLayout(page)
-            column.setContentsMargins(0, 0, 0, 0)
-            column.addWidget(qt.label(text, wrap=True))
-            if more is not None:
-                column.addLayout(more)
-            column.addStretch(1)
-            self.settings.addWidget(page)
-        self.settings.setFixedHeight(120)
-        panel.body.addWidget(self.settings)
-        self.layers_title = qt.label("Layers")
-        panel.body.addWidget(self.layers_title)
-        self.layer_boxes: list[QCheckBox] = []
-        self.layer_lines = QVBoxLayout()
-        panel.body.addLayout(self.layer_lines)
-        self.preview_text = qt.label("", "", wrap=True)
-        self.preview_text.setMinimumHeight(3 * SIZE["control_height"] // 2)
-        self.preview_text.setAlignment(Qt.AlignmentFlag.AlignTop)
-        panel.body.addWidget(self.preview_text)
-        self.apply_button = qt.button("Fix", self.apply, "primary")
-        self.undo_button = qt.button("Undo the last fix", self.undo)
-        panel.body.addWidget(self.apply_button)
-        panel.body.addWidget(self.undo_button)
+        self.verdict = StatusDot("idle", "")
+        self.text = qt.label("", "", wrap=True)
+        self.averaging = qt.Choice()
+        self.averaging.setToolTip("Dim images say more together. The price: movement that is fast, or that differs between layers, is not corrected.")
+        self.averaging_field = QWidget()
+        inside = QVBoxLayout(self.averaging_field)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.addLayout(qt.field("Find the place of an image from", self.averaging))
+        self.calculate_button = qt.button("", self.calculate, "primary")
+        self.save_button = qt.button("Save the new registration", lambda: self.window_.save_new(self.check.exp_id), "primary")
+        self.discard_button = qt.button("Discard it", self.discard)
+        self.undo_button = qt.button("Undo the last save", lambda: self.window_.undo(self.check.exp_id))
+        self.why_not = qt.label("", wrap=True)
+        for part in (self.verdict, self.text, self.averaging_field, self.calculate_button, self.save_button, self.discard_button,
+                     self.undo_button, self.why_not):
+            panel.body.addWidget(part)
         panel.body.addStretch(1)
         panel.body.addWidget(qt.label("What was done to this registration"))
         self.history = QPlainTextEdit()
@@ -233,119 +214,138 @@ class TwoPhotonPage(QWidget):
         self.history.setMaximumHeight(130)
         set_kind(self.history, "log")
         panel.body.addWidget(self.history)
-        self.methods.idToggled.connect(lambda k, on: self._method(k) if on else None)
-        for box in (self.source, self.copy_source):
-            box.picked.connect(lambda _: self.preview())
         return panel
 
     # ------------------------------------------------------------------ another experiment
+    @property
+    def new(self) -> rc.NewRegistration | None:
+        return self.window_.new.get(self.check.exp_id) if self.check is not None else None
+
+    @property
+    def suggestion(self) -> rc.Suggestion | None:
+        return self.window_.suggestions.get(self.check.exp_id) if self.check is not None else None
+
+    def _all_pictures(self) -> list[Picture]:
+        return [p for row in self.pictures for p in row]
+
     def clear(self) -> None:
-        self._stop_match[0] = True
-        self._blink.stop()
-        self.check = self.raw = self.new = self.now = None
+        self._stop[0] = True
+        self.check = self.raw = None
+        self.now = [None, None]
 
     def show_check(self, check: rc.TwoPhotonCheck) -> None:
         """Show an experiment, or the same one again after a fix; then the place in it stays."""
         same = self.check is not None and self.check.exp_id == check.exp_id and self.check.n_frames == check.n_frames
         self.clear()
         self.check = check
-        self.before = self.window_.before.get(check.exp_id)
-        if len(self.pictures) != check.n_layers:
-            for p in self.pictures:
-                p.setParent(None)
-                p.deleteLater()
-            self.pictures = [Picture(f"Layer {k + 1}", square=True) for k in range(check.n_layers)]
-            columns = check.n_layers if check.n_layers <= 4 else (check.n_layers + 1) // 2
-            for k, p in enumerate(self.pictures):
-                self.grid.addWidget(p, k // columns, k % columns)
-                p.show_histogram(self.contrast.isChecked())
-                if k:
-                    p.view.setXLink(self.pictures[0].view)
-                    p.view.setYLink(self.pictures[0].view)
-            for box in self.layer_boxes:
-                box.setParent(None)
-                box.deleteLater()
-            self.layer_boxes = []
-            for _ in range(check.n_layers):
-                box = QCheckBox()
-                box.clicked.connect(lambda: self.preview())
-                self.layer_lines.addWidget(box)
-                self.layer_boxes.append(box)
+        if len(self.pictures[0]) != check.n_layers:
+            self._make_pictures(check.n_layers)
         if not same:
             self.frame = 0
-            for p in self.pictures:
+            for p in self._all_pictures():
                 p.new_data()
-        names = [f"Layer {k + 1}" for k in range(check.n_layers)]
-        self.source.set_items(["Frames before and after", *names])
-        self.copy_source.set_items(names)
-        if self.copy_source.text() not in names:
-            self.copy_source.set_text(names[0])
-        for k in (COPY, ALL_LAYERS):
-            self.methods.button(k).setEnabled(check.n_layers > 1)
-        if check.n_layers == 1 and self.methods.checkedId() in (COPY, ALL_LAYERS):
-            self.methods.button(JUMPS).setChecked(True)
-        if check.n_layers == 1:
-            self.source.set_text(self.source.itemText(0))
         self.history.setPlainText("\n".join(reversed(check.history)) or "Nothing since it was registered.")
         self.frame_box.blockSignals(True)
         self.frame_box.setRange(1, check.n_frames)
         self.frame_box.setSuffix(f" of {check.n_frames}")
         self.frame_box.setValue(self.frame + 1)
         self.frame_box.blockSignals(False)
-        self._draw_shifts()
         self.limit.blockSignals(True)
         self.limit.setValue(int(rc.jump_limit(check.dx, check.dy)))
         self.limit.blockSignals(False)
-        self.mark(choose=True)
-        self._modes()
-        self.show_images()
+        self.averaging.set_items([])
+        self.show_new()
         self.images_state.set_status("active", "Looking for the raw files")
         site = self.window_.site
         self.window_.work("raw", lambda: rc.RawImages(site, check), self._opened, self._no_raw)
+
+    def _make_pictures(self, n: int) -> None:
+        for p in self._all_pictures():
+            p.setParent(None)
+            p.deleteLater()
+        self.pictures = [[Picture("", square=True) for _ in range(n)] for _ in range(2)]
+        master = self.pictures[0][0]
+        for r, row in enumerate(self.pictures):
+            for k, p in enumerate(row):
+                self.grid.addWidget(p, r, k)
+                p.show_histogram(self.contrast.isChecked())
+                if p is not master:
+                    p.view.setXLink(master.view)
+                    p.view.setYLink(master.view)
+
+    def show_new(self) -> None:
+        """Show the saved registration, and beside it the new one if there is one."""
+        new = self.new
+        for row, what in zip(self.pictures, ("saved", "new"), strict=True):
+            for k, p in enumerate(row):
+                p.set_title(f"Layer {k + 1}" + (f", {what}" if new is not None else ""))
+                p.setVisible(what == "saved" or new is not None)
+        self.now[1] = None
+        self._draw_shifts()
+        self.mark()
+        self._modes()
+        self.show_images()
+        self.show_fix()
+        self.read_images()
 
     def _modes(self) -> None:
         c = self.check
         items = [TEMPLATE, *([ACTIVITY] if len(c.act_map) == c.n_layers else []),
                  *([SECOND] if len(c.template_sec) == c.n_layers else [])]
         if self.raw is not None:
-            items += [FRAMES, OVER, BLINK]
-        if self.before is not None:
-            items.append(BEFORE)
+            items += [FRAMES, OVER]
         shown = self.show_box.text()
         self.show_box.set_items(items)
         self.show_box.set_text(shown if shown in items else TEMPLATE)
-        for part in (self.average, self.use_new):
-            part.setEnabled(self.raw is not None)
+        self.average.setEnabled(self.raw is not None)
 
     def _no_raw(self, error: Exception) -> None:
         self.images_state.set_status("idle", "No images of the recording")
         self.images_state.setToolTip(str(error))
         log.info("exp %d: the recording cannot be shown: %s", self.check.exp_id, error)
-        self.preview()
+        self.show_fix()
 
     def _opened(self, raw: rc.RawImages) -> None:
         self.raw = raw
         self.images_state.setToolTip("")
         self._modes()
         self.read_images()
-        self.preview()
-        self._matches, self._stop_match = {}, [False]
-        stop, found = self._stop_match, self._matches
+        site, check, suggestions = self.window_.site, self.check, self.window_.suggestions
+        self._matches, self._stop = {}, [False]
+        stop, found = self._stop, self._matches
 
-        def match():
-            for frame, values in raw.match(stop=lambda: stop[0]):
-                found[frame] = values
+        def match(_=None):
+            def work():
+                for frame, values in raw.match(stop=lambda: stop[0]):
+                    found[frame] = values
+            self.window_.work("match", work, lambda _: self.draw_match(), lambda err: self.window_.problem("Match", err), slow=True)
 
-        self.window_.work("match", match, lambda _: self.draw_match(), lambda err: self.window_.problem("Match", err), slow=True)
+        def suggested(result):
+            suggestions[check.exp_id] = result
+            self.show_fix()
+            match()
+
+        def failed(err):
+            if not isinstance(err, Stopped):
+                self.window_.problem("Suggestion", err)
+                match()
+
+        self.show_fix()
+        if check.exp_id in suggestions:
+            match()
+        else:
+            self.window_.work("suggest", lambda: rc.suggest(site, check, stop=lambda: stop[0]), suggested, failed, slow=True)
 
     # ------------------------------------------------------------------ shifts
     def _draw_shifts(self) -> None:
-        c, x = self.check, np.arange(1, self.check.n_frames + 1)
+        c, new, x = self.check, self.new, np.arange(1, self.check.n_frames + 1)
         self.area.clear()
-        self.plots, self.cursors, self.new_curves, self.mark_points = [], [], [], []
-        old = [rc_layers(self.before[n]) for n in ("dx", "dy")] if self.before is not None else None
+        self.plots, self.cursors, self.mark_points = [], [], []
+        legend = pyqtgraph.LegendItem(colCount=6)
+        self.area.addItem(legend, row=0, col=0)
+        legend.setFixedHeight(SIZE["control_height"] // 2 + 4)
         for k in range(c.n_layers + 1):
-            plot = self.area.addPlot(row=k, col=0)
+            plot = self.area.addPlot(row=k + 1, col=0)
             plot.hideButtons()
             plot.setMenuEnabled(False)
             plot.setMouseEnabled(x=True, y=False)
@@ -356,61 +356,63 @@ class TwoPhotonPage(QWidget):
                 plot.setXLink(self.plots[0])
             if k < c.n_layers:
                 plot.getAxis("bottom").setStyle(showValues=False)
-                if k == 0:
-                    plot.addLegend(offset=(-10, 2), colCount=5)
-                if old is not None and len(old[0]) == c.n_layers and old[0][k].size == c.n_frames:
-                    for d, name in zip(old, ("Before the fix", None)):
-                        self._curve(plot, x, d[k], _bold_line("text_disabled"), name)
-                self._curve(plot, x, c.dx[k], plot_pen(0), "Up and down")
-                self._curve(plot, x, c.dy[k], plot_pen(1), "Left and right")
-                self.new_curves.append([self._curve(plot, [], [], _bold_line("text", 1, Qt.PenStyle.DashLine), name)
-                                        for name in ("After the fix", None)])
-                points = pyqtgraph.ScatterPlotItem(symbol="t", size=9, pen=None, brush=QColor(COLOR["warning"]), name="Jump")
+                old = ("Saved: up and down", "left and right") if new is not None else ("Up and down", "Left and right")
+                for j, (d, name) in enumerate(zip((c.dx, c.dy), old, strict=True)):
+                    pen = plot_pen(j)
+                    if new is not None:
+                        faint = pen.color()
+                        faint.setAlphaF(0.4)
+                        pen.setColor(faint)
+                    curve = self._curve(plot, x, d[k], pen)
+                    if k == 0:
+                        legend.addItem(curve, name)
+                if new is not None:
+                    for j, (d, name) in enumerate(zip((new.dx, new.dy), ("New: up and down", "left and right"), strict=True)):
+                        curve = self._curve(plot, x, d[k], plot_pen(j))
+                        if k == 0:
+                            legend.addItem(curve, name)
+                points = pyqtgraph.ScatterPlotItem(symbol="t", size=9, pen=None, brush=QColor(COLOR["warning"]))
                 plot.addItem(points, ignoreBounds=True)
+                if k == 0:
+                    legend.addItem(points, "Jump")
                 self.mark_points.append(points)
             else:
                 plot.setLabel("bottom", "Frame")
-                plot.addLegend(offset=(-10, -2), colCount=6)
                 self.match_curves = [plot.plot(pen=plot_pen(j), symbol="o", symbolSize=4, symbolPen=None,
-                                               symbolBrush=plot_pen(j).color(), name=f"Layer {j + 1}") for j in range(c.n_layers)]
-                self.area.ci.layout.setRowStretchFactor(k, 1)
+                                               symbolBrush=plot_pen(j).color()) for j in range(c.n_layers)]
+                if c.n_layers > 1:
+                    legend = plot.addLegend(offset=(10, -2), colCount=c.n_layers)
+                    for j, curve in enumerate(self.match_curves):
+                        legend.addItem(curve, f"Layer {j + 1}")
             for i, start in enumerate(c.starts[1:]):
-                line = pyqtgraph.InfiniteLine(start + 0.5, pen=_bold_line("border", 1, Qt.PenStyle.DashLine),
-                                              label=f"file {i + 2}" if k == 0 else None, labelOpts={"position": 0.9, "color": COLOR["text_secondary"]})
+                line = pyqtgraph.InfiniteLine(start + 0.5, pen=_line("border", 1, Qt.PenStyle.DashLine),
+                                              label=f"file {i + 2}" if k == 0 else None, labelOpts={"position": 0.8, "color": COLOR["text_secondary"]})
                 plot.addItem(line, ignoreBounds=True)
-            cursor = pyqtgraph.InfiniteLine(self.frame + 1, movable=True, pen=_bold_line("accent", 2))
+            cursor = pyqtgraph.InfiniteLine(self.frame + 1, movable=True, pen=_line("accent", 2))
             cursor.setZValue(10)
             cursor.sigDragged.connect(lambda line: self.go_to(round(line.value()) - 1))
             plot.addItem(cursor, ignoreBounds=True)
             self.cursors.append(cursor)
             self.plots.append(plot)
         self.plots[0].setXRange(1, max(c.n_frames, 2), padding=0)
+        self.draw_match()
 
     @staticmethod
-    def _curve(plot, x, y, pen, name):
-        curve = plot.plot(x, np.ravel(y), pen=pen, name=name)
+    def _curve(plot, x, y, pen):
+        curve = plot.plot(x, np.ravel(y), pen=pen)
         curve.setDownsampling(auto=True, method="peak")
         curve.setClipToView(True)
         return curve
 
-    def mark(self, *, choose: bool = False) -> None:
-        """Find the jumps with the limit that is set. ``choose``: tick the layers that have some."""
+    def mark(self) -> None:
+        """Find the jumps of the saved registration with the limit that is set."""
         c = self.check
         if c is None:
             return
         self.marks = rc.find_jumps(c.dx, c.dy, self.limit.value())
-        for k, (points, box) in enumerate(zip(self.mark_points, self.layer_boxes, strict=True)):
-            found = rc.runs(self.marks[k])
-            points.setData(found.mean(axis=1) + 0.5, np.zeros(len(found)))
-            n = int(self.marks[k].sum())
-            box.setText(f"Layer {k + 1}: " + ("no jumps" if not n else f"{n} frame{'s' if n > 1 else ''}, {n / c.n_frames:.1%}"))
-            if choose:
-                box.setChecked(n > 0)
-        some = bool(self.marks.any())
         for b in (self.previous_button, self.next_button):
-            b.setEnabled(some)
+            b.setEnabled(bool(self.marks.any()))
         self.scale()
-        self.preview()
 
     def scale(self) -> None:
         c = self.check
@@ -421,9 +423,8 @@ class TwoPhotonPage(QWidget):
             values = np.concatenate([c.dx[k][keep, 0], c.dy[k][keep, 0]])
             low, high = min(values.min(), -1), max(values.max(), 1)
             plot.setYRange(low, high, padding=0.1)
-            if self.mark_points[k].data.size:  # at the lower end
-                x, _ = self.mark_points[k].getData()
-                self.mark_points[k].setData(x, np.full(x.size, low))
+            found = rc.runs(self.marks[k])
+            self.mark_points[k].setData(found.mean(axis=1) + 0.5, np.full(len(found), low))
         self.plots[-1].setYRange(0, 1, padding=0.08)
 
     def draw_match(self) -> None:
@@ -435,13 +436,16 @@ class TwoPhotonPage(QWidget):
             curve.setData(frames, np.array([v[k] for _, v in found]))
 
     # ------------------------------------------------------------------ the place in the recording
+    def _show_frames(self) -> None:
+        if self.raw is not None and self.show_box.text() not in (FRAMES, OVER):
+            self.show_box.set_text(FRAMES)
+
     def _clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
         for plot in self.plots:
             if plot.vb.sceneBoundingRect().contains(event.scenePos()):
-                if self.raw is not None and self.show_box.text() in (TEMPLATE, ACTIVITY, SECOND, BEFORE):
-                    self.show_box.set_text(FRAMES)
+                self._show_frames()
                 self.go_to(round(plot.vb.mapSceneToView(event.scenePos()).x()) - 1)
                 return
 
@@ -458,152 +462,113 @@ class TwoPhotonPage(QWidget):
 
     def next_jump(self, way: int) -> None:
         """To the middle of the next (1) or previous (-1) run of frames that jump, in any layer; round at the end."""
-        middle = [int((a + b - 1) // 2) for a, b in rc.runs(self.marks.any(axis=0))]
+        middle = [int((a + b - 1) // 2) for a, b in rc.runs(self.marks.any(axis=0))] if self.check is not None else []
         if not middle:
             return
         after = [m for m in middle if (m - self.frame) * way > 0]
-        if self.raw is not None and self.show_box.text() in (TEMPLATE, ACTIVITY, SECOND, BEFORE):
-            self.show_box.set_text(FRAMES)
+        self._show_frames()
         self.go_to((min(after) if way > 0 else max(after)) if after else middle[0 if way > 0 else -1])
 
     def read_images(self) -> None:
         if self.raw is None:
             return
-        raw, frame, n = self.raw, self.frame, self.average.value()
-        shifts = self.new[:2] if self.use_new.isChecked() and self.new is not None else (None, None)
+        raw, new, frame, n = self.raw, self.new, self.frame, self.average.value()
         self.images_state.set_status("active", "Reading")
 
         def done(images):
             self.now = images
-            self.images_state.set_status("ok", f"Frame {frame + 1}, " + ("new shifts" if shifts[0] is not None else "saved shifts"))
+            self.images_state.set_status("ok", f"Frame {frame + 1}")
             self.show_images()
 
         def failed(err):
             self.images_state.set_status("error", "Not read")
             self.window_.problem("Images", err)
 
-        self.window_.work("images", lambda: raw.images(frame, n, *shifts), done, failed)
-
-    def _turn(self) -> None:
-        self._phase = not self._phase
-        self.show_images()
+        self.window_.work("images", lambda: [raw.images(frame, n), None if new is None else raw.images(frame, n, new.dx, new.dy)], done, failed)
 
     def show_images(self) -> None:
-        c, mode = self.check, self.show_box.text()
+        c, new, mode = self.check, self.new, self.show_box.text()
         if c is None:
             return
-        self._blink.stop() if mode != BLINK else self._blink.start() if not self._blink.isActive() else None
-        for k, picture in enumerate(self.pictures):
-            template = c.template[k]
-            if mode in (FRAMES, OVER, BLINK) and self.now is not None:
-                if mode == OVER:
-                    picture.show_colors(rc.false_color(template, self.now[k]))
-                elif mode == BLINK and self._phase:
-                    picture.show_grey(template, TEMPLATE)
+        for row, now, of in zip(self.pictures, self.now, (c, new), strict=True):
+            if of is None:
+                continue
+
+            def stored(name, of=of):
+                return getattr(of, name) if of is c else of.images[name]
+
+            for k, picture in enumerate(row):
+                if mode == OVER and now is not None:
+                    picture.show_colors(rc.false_color(stored("template")[k], now[k]))
+                elif mode == FRAMES and now is not None:
+                    picture.show_grey(now[k], TEMPLATE)
+                elif mode == ACTIVITY:
+                    picture.show_grey(stored("act_map")[k], ACTIVITY)
+                elif mode == SECOND:
+                    image = np.asarray(stored("template_sec")[k])
+                    picture.show_grey(image if image.ndim == 2 else np.nanmean(image, axis=2), SECOND)
                 else:
-                    picture.show_grey(self.now[k], TEMPLATE)
-            elif mode == ACTIVITY:
-                picture.show_grey(c.act_map[k], ACTIVITY)
-            elif mode == SECOND:
-                picture.show_grey(c.template_sec[k], SECOND)
-            elif mode == BEFORE and self.before is not None:
-                picture.show_grey(rc_layers(self.before["template"])[k], TEMPLATE)
-            else:
-                picture.show_grey(template, TEMPLATE)
+                    picture.show_grey(stored("template")[k], TEMPLATE)
 
-    # ------------------------------------------------------------------ fixes
-    def _method(self, k: int) -> None:
-        self.settings.setCurrentIndex(k)
-        if k == JUMPS and self.check is not None:
-            for box, marks in zip(self.layer_boxes, self.marks, strict=True):
-                box.setChecked(bool(marks.any()))
-        self.preview()
-
-    def chosen_layers(self) -> list[int]:
-        return [k for k, box in enumerate(self.layer_boxes) if box.isChecked()]
-
-    def preview(self) -> None:
-        """Calculate and draw what the chosen fix would do, as far as that is known before."""
+    # ------------------------------------------------------------------ the fix
+    def show_fix(self) -> None:
+        """What is suggested, how far the calculation is, or how the new registration compares."""
         c = self.check
         if c is None:
             return
-        method, had = self.methods.checkedId(), self.new is not None
-        self.new, layers = None, self.chosen_layers()
-        by_layer = method in (JUMPS, COPY)
-        self.layers_title.setVisible(by_layer)
-        for box in self.layer_boxes:
-            box.setVisible(by_layer)
-        source = self.copy_source.currentIndex()
-        for k, box in enumerate(self.layer_boxes):
-            box.setEnabled(not (method == COPY and k == source) and (method != JUMPS or bool(self.marks[k].any())))
-        text, ok = "", True
-        try:
-            if method == JUMPS:
-                self.new = rc.replace_jumps(c.dx, c.dy, self.marks, source=self._jump_source(), layers=layers)
-            elif method == COPY:
-                self.new = rc.copy_layer(c.dx, c.dy, source, layers)
-        except ValueError as err:
-            text, ok = f"Not possible: {err}.", False
-        if self.new is not None:
-            dx, dy, changed = self.new
-            moved = [np.maximum(np.abs(dx[k] - c.dx[k]), np.abs(dy[k] - c.dy[k])) for k in changed]
-            n = sum(int((m > 0).sum()) for m in moved)
-            ok = n > 0
-            text = (f"Changes {n} shifts by up to {max(m.max() for m in moved):.0f} px (dashed lines)." if n else
-                    "There is nothing to fix with this." if method == COPY or not self.marks.any() else "Choose a layer to fix.")
-            if not ok:
-                self.new = None
-        elif ok:
-            text = "The result is shown when it is done. It can be undone."
-        x = np.arange(1, c.n_frames + 1)
-        for k, curves in enumerate(self.new_curves):
-            on = self.new is not None and k in self.new[2]
-            for curve, d in zip(curves, self.new[:2] if on else (None, None), strict=True):
-                curve.setData(x if on else [], d[k][:, 0] if on else [])
-        others = [e for e in self.window_.chosen() if e != c.exp_id]
-        if others and ok and by_layer:
-            text += " The other chosen experiments are fixed in the same way" + (
-                ", each in all layers that jump." if method == JUMPS else ".")
-        why = self.window_.why_not(c.exp_id)
-        if self.raw is None and not why:
-            why = "The raw files are needed for a fix." if self.images_state.toolTip() else "Looking for the raw files."
-        self.preview_text.setText(why or text)
-        self.apply_button.setText(f"Fix {len(others) + 1} experiments" if others else f"Fix exp {c.exp_id}")
-        self.apply_button.setEnabled(ok and not why)
-        self.undo_button.setEnabled(self.before is not None and not self.window_.why_not(c.exp_id))
-        if self.use_new.isChecked() and (had or self.new is not None):
-            self.read_images()
-
-    def _jump_source(self) -> int | None:
-        k = self.source.currentIndex()
-        return k - 1 if k > 0 else None
-
-    def apply(self) -> None:
-        method, ids = self.methods.checkedId(), self.window_.chosen()
-        if method == JUMPS:
-            shown, more = self.check.exp_id, {"source": self._jump_source()}
-            # the other experiments have limits of their own, and all of their layers that jump are fixed
-            one = {**more, "limit": float(self.limit.value()), "layers": {shown: self.chosen_layers()}}
-            self.window_.fix("2p - Replace jumps", ids, lambda e: dict(one if e == shown else more))
-        elif method == COPY:
-            source = self.copy_source.currentIndex()
-            more = {"z_plane": source, "z_to_correct": [k for k in self.chosen_layers() if k != source]}
-            self.window_.fix("2p - Replace layers", ids, lambda e: dict(more))
-        elif method == OVER_TIME:
-            fta = self.fta.value()
-            self.window_.fix("2p - Downsample in time", ids, lambda e: {"fta": fta})
+        new, s, w = self.new, self.suggestion, self.window_
+        busy = w.progress.get(c.exp_id)
+        others = [e for e in w.chosen() if e != c.exp_id]
+        kinds = {"good": ("ok", "No fix needed"), "fix": ("warning", "Fix suggested"), "dim": ("warning", "Too dim to register")}
+        if new is not None:
+            self.verdict.set_status("warning", "New registration, not saved")
+            lines = [f"Layer {k + 1}: match {a:.2f}, was {b:.2f}" for k, (b, a) in enumerate(zip(*new.match, strict=True))]
+            worse = [k + 1 for k, (b, a) in enumerate(zip(*new.match, strict=True)) if a < b - 0.01]
+            lines += ["", "Compare the images, above saved and below new, at a few places." if not worse else
+                      f"It fits worse in layer {', '.join(map(str, worse))}: compare the images before you save it."]
+            if c.has_activity:
+                lines += ["", "ROIs stay where they are. Their activity has to be calculated again after saving."]
+            text = "\n".join(lines)
+        elif busy is not None:
+            self.verdict.set_status("active", f"Calculating, {busy:.0%}" if busy else "In the list of jobs")
+            text = "You can go on working. Nothing is saved before you have seen it."
+        elif s is not None:
+            self.verdict.set_status(*kinds[s.kind])
+            text = s.text
+        elif self.raw is None and self.images_state.toolTip():
+            self.verdict.set_status("idle", "No fix possible")
+            text = f"A fix needs the raw files. {self.images_state.toolTip()}"
         else:
-            self.window_.fix("2p - Average z-planes", ids, lambda e: {})
+            self.verdict.set_status("active", "Looking at the recording")
+            text = "Registers pieces of the whole recording a second time and compares."
+        self.text.setText(text)
+        idle = new is None and busy is None and s is not None
+        if s is not None and not self.averaging.count():
+            choices = [*([Averaging(False, 1)]), *(Averaging(c.n_layers > 1, n) for n in AVERAGES if n > 1 or c.n_layers > 1)]
+            self._averagings = {rc.averaging_text(a) + (" (suggested)" if a == s.plan.averaging else ""): a for a in choices}
+            self.averaging.set_items(list(self._averagings))
+            self.averaging.set_text(next(t for t, a in self._averagings.items() if a == s.plan.averaging))
+        self.averaging_field.setVisible(idle)
+        why = w.why_not(c.exp_id)
+        self.calculate_button.setVisible(idle)
+        self.calculate_button.setText(f"Calculate for {len(others) + 1} experiments" if others else
+                                      "Calculate the new registration" if idle and s.kind == "fix" else "Calculate a new one anyway")
+        set_kind(self.calculate_button, "primary" if idle and (s.kind == "fix" or others) else "")
+        self.save_button.setVisible(new is not None)
+        self.save_button.setEnabled(not why)
+        self.discard_button.setVisible(new is not None)
+        self.undo_button.setVisible(c.exp_id in w.before and new is None)
+        self.undo_button.setEnabled(not why)
+        self.why_not.setText(why if new is not None or c.exp_id in w.before else "")
 
-    def undo(self) -> None:
-        self.window_.undo(self.check.exp_id)
+    def calculate(self) -> None:
+        text = self.averaging.text()
+        self.window_.calculate(self.window_.chosen(), None if text.endswith("(suggested)") else self._averagings[text])
 
-
-def rc_layers(value) -> list[np.ndarray]:
-    """A variable with one item per layer, as it was read from an adata file, as a list."""
-    from ..projmeta._struct import as_cell_list
-
-    return [np.asarray(v, dtype=np.float64) for v in as_cell_list(value)]
+    def discard(self) -> None:
+        self.window_.new.pop(self.check.exp_id, None)
+        self.show_new()
+        self.window_.show_words()
 
 
 # ---------------------------------------------------------------------------------- widefield
@@ -644,7 +609,7 @@ class WidefieldPage(QWidget):
         self.right.clicked.connect(lambda x, y: self._clicked(1, x, y))
         self.lines = []
         for p in (self.left, self.right):  # the same place in both images
-            pair = [pyqtgraph.InfiniteLine(angle=a, pen=_bold_line("accent")) for a in (90, 0)]
+            pair = [pyqtgraph.InfiniteLine(angle=a, pen=_line("accent")) for a in (90, 0)]
             for item in pair:
                 item.hide()
                 p.view.addItem(item, ignoreBounds=True)
@@ -654,17 +619,12 @@ class WidefieldPage(QWidget):
         self.automatic, self.by_hand = QRadioButton("Automatic"), QRadioButton("By hand")
         self.automatic.setChecked(True)
         self.by_hand.toggled.connect(self._set_by_hand)
-        self.border = _spin(0, 40, 10, " %")
-        self.large = QCheckBox("Allow shifts of more than 5 pixels")
-        self.large.setChecked(True)
-        self.try_button = qt.button("Try", self.try_again)
+        self.try_button = qt.button("Calculate the new registration", self.try_again)
         auto = QWidget()
         column = QVBoxLayout(auto)
         column.setContentsMargins(0, 0, 0, 0)
-        column.addWidget(qt.label("Calculates the registration again from the two images. Leave out more of the border if it is "
-                                  "dark, or if the head bar is in the image.", wrap=True))
-        column.addLayout(qt.field("Leave out at each side", self.border))
-        column.addWidget(self.large)
+        column.addWidget(qt.label("Registers the two images again in several ways, with more or less of the border left out and for "
+                                  "small and large shifts, and shows the best result.", wrap=True))
         column.addWidget(self.try_button)
         column.addStretch(1)
         hand = QWidget()
@@ -686,8 +646,8 @@ class WidefieldPage(QWidget):
         for part in (self.automatic, self.by_hand, self.settings):
             panel.body.addWidget(part)
         self.result_text = qt.label("", "", wrap=True)
-        self.save_button = qt.button("Save", self.save, "primary")
-        self.discard_button = qt.button("Discard", self.discard)
+        self.save_button = qt.button("Save the new registration", self.save, "primary")
+        self.discard_button = qt.button("Discard it", self.discard)
         for part in (self.result_text, self.save_button, self.discard_button):
             panel.body.addWidget(part)
         panel.body.addStretch(1)
@@ -732,7 +692,7 @@ class WidefieldPage(QWidget):
         self.which.set_text("New" if self.new is not None else "Saved")
         self.draw()
         for p in (self.left, self.right):
-            p.view.autoRange(padding=0)
+            p.fit(always=True)
 
     def _set_by_hand(self, on: bool) -> None:
         self.settings.setCurrentIndex(int(on))
@@ -798,12 +758,10 @@ class WidefieldPage(QWidget):
         if new is not None and new.similarity < 0.5:
             lines.append("Below 0.5: look closely before you save it.")
         self.result_text.setText(why or "\n".join(lines))
-        n = len(self.window_.candidates)
-        self.save_button.setText(f"Save {n} registrations" if n > 1 else "Save registration")
-        self.save_button.setEnabled(bool(n) and not why)
+        self.save_button.setEnabled(new is not None and not why)
         self.discard_button.setEnabled(new is not None)
         ids = self.window_.chosen()
-        self.try_button.setText(f"Try with {len(ids)} experiments" if len(ids) > 1 else "Try")
+        self.try_button.setText(f"Calculate for {len(ids)} experiments" if len(ids) > 1 else "Calculate the new registration")
         done = sum(None not in p for p in self.points)
         self.points_text.setText(f"{done} place{'' if done == 1 else 's'} in both images")
         self.remove_button.setEnabled(bool(self.points))
@@ -841,7 +799,7 @@ class WidefieldPage(QWidget):
         key = self.check.exp_id, self.pair.suffix
         if len(both) >= 2:
             try:
-                self.window_.candidates[key] = rc.from_points(self.pair, *zip(*both), frac_boundary=self.border.value() / 100)
+                self.window_.candidates[key] = rc.from_points(self.pair, *zip(*both))
                 self.which.set_text("New")
             except (ValueError, np.linalg.LinAlgError) as err:  # two points at the same place
                 self.window_.candidates.pop(key, None)
@@ -876,7 +834,6 @@ class WidefieldPage(QWidget):
     def try_again(self) -> None:
         """Register the chosen experiments again, without saving."""
         site, ids = self.window_.site, self.window_.chosen()
-        frac, large = self.border.value() / 100, self.large.isChecked()
 
         def work():
             found, errors = {}, []
@@ -884,7 +841,7 @@ class WidefieldPage(QWidget):
                 try:
                     check = rc.load_check(site, e)
                     for pair in getattr(check, "pairs", []):
-                        found[e, pair.suffix] = rc.register_again(pair, frac_boundary=frac, large_shift=large)
+                        found[e, pair.suffix] = rc.register_again(pair)
                 except Exception as err:  # noqa: BLE001 - the others can still be registered
                     errors.append((e, err))
             return found, errors
@@ -911,7 +868,7 @@ class WidefieldPage(QWidget):
         self.window_.show_words()
 
     def save(self) -> None:
-        self.window_.save_candidates()
+        self.window_.save_candidates(self.check.exp_id)
 
 
 # ---------------------------------------------------------------------------------- window
@@ -919,8 +876,8 @@ class RegistrationWindow(qt.Window):
     """Check the registration of experiments and fix it; see the text of the module.
 
     ``owner``: the calliopy window, whose list of jobs runs the fixes. ``exp_ids``: the selected experiments; all
-    of their sites are listed. ``before`` holds what each fix of a two-photon registration has replaced, for Undo,
-    as long as the window is open; ``candidates`` the widefield transforms that are not saved.
+    of their sites are listed. ``suggestions`` holds what was found out about two-photon registrations, ``new`` the new ones and
+    ``candidates`` the widefield transforms that are not saved, and ``before`` what saving has replaced, for Undo.
     """
 
     def __init__(self, owner: CalliopyWindow, exp_ids: list[int]):
@@ -929,10 +886,14 @@ class RegistrationWindow(qt.Window):
         self.dialogs = owner.dialogs if owner._fake_dialogs() else qt.Dialogs(self)
         self.entries: list[rc.Entry] = []
         self.words: dict[int, tuple[str, str]] = {}
+        self.suggestions: dict[int, rc.Suggestion] = {}
+        self.new: dict[int, rc.NewRegistration] = {}
+        self.progress: dict[int, float] = {}  # calculations in the list of jobs
         self.before: dict[int, dict] = {}
         self.candidates: dict[tuple[int, str], rc.Candidate] = {}
         self.current: int | None = None
         self._held: set[int] = set()  # experiments in the list of jobs
+        self._shown_progress: dict[int, float] = {}
         self._pools = ThreadPoolExecutor(1, "check-registration"), ThreadPoolExecutor(1, "check-registration-slow")
         self._waiting: dict[str, tuple[Future, Callable, Callable]] = {}
 
@@ -1017,6 +978,9 @@ class RegistrationWindow(qt.Window):
                 failed(err)
         if "match" in self._waiting:
             self.two_photon.draw_match()
+        if self.progress != self._shown_progress:
+            self._shown_progress = dict(self.progress)
+            self.two_photon.show_fix()
 
     def problem(self, what: str, err: Exception) -> None:
         """An error that stays until it is acknowledged."""
@@ -1068,7 +1032,7 @@ class RegistrationWindow(qt.Window):
     def show_words(self) -> None:
         """The list, with the state of each experiment."""
         held = self.owner.jobs.held([e.exp_id for e in self.entries])
-        new = {e for e, _ in self.candidates}
+        new = {e for e, _ in self.candidates} | set(self.new)
         states = [("in the jobs", "active") if e.exp_id in held else ("new, not saved", "warning") if e.exp_id in new else
                   self.words.get(e.exp_id, ("", "")) for e in self.entries]
         rows = self.list.chosen()
@@ -1085,7 +1049,7 @@ class RegistrationWindow(qt.Window):
         if ids and self.current not in ids:
             self.show_exp(ids[0])
         elif self.pages.currentWidget() is self.two_photon:
-            self.two_photon.preview()
+            self.two_photon.show_fix()
         elif self.pages.currentWidget() is self.widefield:
             self.widefield.draw()
 
@@ -1098,7 +1062,7 @@ class RegistrationWindow(qt.Window):
         """Why the adata file of an experiment cannot be changed now; empty if it can."""
         held = self.owner.jobs.held([exp_id])
         if held:
-            return f"In the list of jobs: {held[exp_id]}. What is shown is replaced when it is done."
+            return f"In the list of jobs: {held[exp_id]}. Wait until it is done."
         try:
             check_write(self.site.adata_path(exp_id))
         except PermissionError as err:
@@ -1141,6 +1105,7 @@ class RegistrationWindow(qt.Window):
         """Adata files were changed: read them again."""
         for e in exp_ids:
             self.words.pop(e, None)
+            self.suggestions.pop(e, None)
         self.show_words()
         if self.current in exp_ids:
             self.show_exp(self.current)
@@ -1149,53 +1114,103 @@ class RegistrationWindow(qt.Window):
     def jobs_changed(self) -> None:
         """The list of jobs is another one: what has left it may have a new registration."""
         held = set(self.owner.jobs.held([e.exp_id for e in self.entries]))
-        done, new, self._held = self._held - held, held - self._held, held
-        if done:
+        done, new, self._held = (self._held | set(self.progress)) - held, held - self._held, held
+        if done & set(self.new) or done & set(self.progress):  # a new registration was calculated: nothing was written
+            for e in done:
+                self.progress.pop(e, None)
+            self.show_words()
+            if self.current in done and self.pages.currentWidget() is self.two_photon:
+                self.two_photon.show_new()
+        elif done:
             self.changed(sorted(done))
         elif new:
             self.show_words()
             self._selected()
 
     # ------------------------------------------------------------------ fixes
-    def fix(self, method: str, exp_ids: list[int], options: Callable[[int], dict]) -> None:
-        """Put a fix of a two-photon registration into the jobs. What it replaces is kept for Undo."""
-        if self.owner.in_jobs(FIX, exp_ids):
+    def calculate(self, exp_ids: list[int], averaging: Averaging | None = None) -> None:
+        """Put the calculation of new two-photon registrations into the jobs. They are kept here, not saved.
+
+        ``averaging``: for all of them; None: what is suggested for each. Those of several that are good are left as they are.
+        """
+        if self.owner.in_jobs(NEW, exp_ids):
             return
-        kept = {e: options(e) for e in exp_ids}
-        paths = {e: self.site.adata_path(e) for e in exp_ids}
-        for path in paths.values():
-            try:
-                check_write(path)
-            except PermissionError as err:
-                self.problem(FIX, err)
-                return
-        before, session = self.before, self.owner.session
+        site, several = self.site, len(exp_ids) > 1
+        self.progress.update(dict.fromkeys(exp_ids, 0.0))
+
+        def stop():
+            return not self._open
 
         def run(e):
-            old = read_registration(paths[e])
-            results = session.fix_registration([e], method, **kept[e])
-            if any(r.steps for r in results):
-                before[e] = old
-            return results
+            check = rc.load_check(site, e)
+            if not isinstance(check, rc.TwoPhotonCheck):
+                log.info("exp %d: %s", e, getattr(check, "reason", "no two-photon data"))
+                return []
+            try:
+                found = self.suggestions.get(e) or rc.suggest(site, check, stop=stop)
+                self.suggestions[e] = found
+                if several and found.kind != "fix" and averaging is None:
+                    log.info("exp %d: no new registration. %s", e, found.text)
+                    return []
+                self.new[e] = rc.register_robust(site, check, found.plan, averaging, stop=stop,
+                                                 progress=lambda f: self.progress.__setitem__(e, f))
+            except Stopped:
+                log.info("exp %d: the window was closed, the new registration was not calculated", e)
+            return [ExpResult(e, (), None, None)]
 
-        self.owner.add_job(FIX, f"fix {method}", exp_ids, run, self.owner._fix_reg_done)
+        self.owner.add_job(NEW, "new registration", exp_ids, run)
+
+    def save_new(self, exp_id: int) -> None:
+        """Write the new two-photon registration of an experiment into its adata file."""
+        new, path = self.new.get(exp_id), self.site.adata_path(exp_id)
+        if new is None or self.owner.in_jobs(SAVE, [exp_id]):
+            return
+
+        def save():
+            check_write(path)
+            old = read_registration(path)
+            rc.save_registration(path, new)
+            return old
+
+        def saved(old):
+            self.before[exp_id] = old
+            self.new.pop(exp_id, None)
+            self._after_saving(SAVE, exp_id)
+
+        self.set_state("active", "Saving")
+        self.work("save", save, saved, lambda err: self._not_saved(SAVE, [exp_id], err))
 
     def undo(self, exp_id: int) -> None:
-        old = self.before.get(exp_id)
-        if old is None or self.owner.in_jobs(FIX, [exp_id]):
+        """Put back the registration that was replaced by the last one that was saved."""
+        old, path, title = self.before.get(exp_id), self.site.adata_path(exp_id), "Undo registration"
+        if old is None or self.owner.in_jobs(title, [exp_id]):
             return
 
-        def run(e):
-            results = self.owner.session.fix_registration([e], "2p - Undo", before=old)
-            if any(r.steps for r in results):
-                self.before.pop(e, None)
-            return results
+        def back():
+            check_write(path)
+            restore_registration(path, old)
 
-        self.owner.add_job("Undo fix of registration", "undo fix", [exp_id], run, self.owner._fix_reg_done)
+        def done(_):
+            self.before.pop(exp_id, None)
+            self._after_saving(title, exp_id)
 
-    def save_candidates(self) -> None:
-        """Write the new widefield registrations into the adata files."""
-        new, title = dict(self.candidates), "Save registration"
+        self.set_state("active", "Saving")
+        self.work("save", back, done, lambda err: self._not_saved(title, [exp_id], err))
+
+    def _after_saving(self, title: str, exp_id: int) -> None:
+        self.set_state("ok", "Saved")
+        self._tell_saved(title, [exp_id], "saved")
+        self.changed([exp_id])
+        self.owner.offer_activity([exp_id], self.dialogs)
+
+    def _not_saved(self, title: str, ids: list[int], err: Exception) -> None:
+        self._tell_saved(title, ids, "NOT FINISHED", err)
+        self.problem(title, err)
+        self.changed(ids)
+
+    def save_candidates(self, exp_id: int) -> None:
+        """Write the new widefield registration of an experiment, all its channels, into the adata file."""
+        new, title = {k: v for k, v in self.candidates.items() if k[0] == exp_id}, SAVE
         ids = sorted({e for e, _ in new})
         if not ids or self.owner.in_jobs(title, ids):
             return
@@ -1216,7 +1231,7 @@ class RegistrationWindow(qt.Window):
                            "with their activity, when the new one is saved.", ["Save and delete ROIs", CANCEL], CANCEL) != "Save and delete ROIs":
                 return
             self.set_state("active", "Saving")
-            self.work("save", save, saved, lambda err: failed(err))
+            self.work("save", save, saved, lambda err: self._not_saved(title, ids, err))
 
         def save():
             for (e, suffix), candidate in new.items():
@@ -1229,11 +1244,6 @@ class RegistrationWindow(qt.Window):
                 self.candidates.pop(key, None)
             self.changed(ids)
 
-        def failed(err):
-            self._tell_saved(title, ids, "NOT FINISHED", err)
-            self.problem(title, err)
-            self.changed(ids)
-
         self.set_state("active", "Looking for ROIs")
         self.work("save", look, ask, lambda err: self.problem(title, err))
 
@@ -1242,6 +1252,12 @@ class RegistrationWindow(qt.Window):
 
     # ------------------------------------------------------------------ end
     def closeEvent(self, event) -> None:
+        unsaved = sorted(set(self.new) | {e for e, _ in self.candidates})
+        if unsaved and self._open and self.dialogs.questdlg(
+                "Check registration", f"The new registration of exp {', '.join(map(str, unsaved))} is not saved. Close the window without "
+                                      "saving it?", ["Close without saving", CANCEL], CANCEL) != "Close without saving":
+            event.ignore()
+            return
         self.two_photon.clear()
         self.widefield.clear()
         self._timer.stop()

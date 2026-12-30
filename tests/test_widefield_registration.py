@@ -534,7 +534,10 @@ def test_register_wid_two_colour_origin_and_registration(tmp_path):
     assert ad.registration_parameters_ch525.status == "ORIGIN"
     assert ad.registration_parameters_ch610.status == "ORIGIN"
     assert ad.tform_ch525.shape == (0, 0) and ad.tform_ch610.shape == (0, 0)
-    assert centre_error(ad.tform_ch_map, a_map, (H, W)) < 0.4
+    assert centre_error(ad.tform_ch_map, np.linalg.inv(a_map), (H, W)) < 0.4
+    inner = np.s_[10:-10, 10:-10]  # it brings the mirrored ch610 onto ch525, as everything that uses it expects
+    on_ch525 = warp_image(np.fliplr(ad.first_frame_ch610).astype(float), ad.tform_ch_map, (H, W))
+    assert np.corrcoef(on_ch525[inner].ravel(), ad.first_frame_ch525[inner].ravel())[0, 1] > 0.99
     assert ad.registration_parameters_ch_map.status == "SUCCESS"
     # a later experiment of the site: each channel against the origin's channel
     site = {"_ch525": ad.first_frame_ch525, "_ch610": ad.first_frame_ch610}

@@ -6,7 +6,7 @@ ExpIDs, StackIDs and Files lists, the data buttons and the info area. All state 
 :class:`~calliopy.app._session.CalliopySession`; this module turns widget events into session calls,
 asks MATLAB's questions with dialogs and redraws the lists. The look comes from :mod:`calliopy.labstyle`.
 
-Register data, Calculate activity, Check adata and Fix registration go into a list of jobs
+Register data, Calculate activity, Check adata and new registrations go into a list of jobs
 (:mod:`calliopy.app._jobs`), which run one after the other while the window is used. Other steps that
 take a moment (Load, Reload adata, List failed) run in a worker thread: the window says "Working" while it runs, the action
 buttons are disabled, log lines appear in the info area, and an error is shown in the red strip
@@ -1335,18 +1335,12 @@ class CalliopyWindow(qt.Window):
         self.figures.append(window)
         return window
 
-    def _fix_reg_done(self, results) -> None:
-        """Offer to calculate activity that belongs to the old one again."""
-        self._batch_done(results)
-        for r in results:
-            if not r.steps and r.error is None:
-                self.session.update_info(f"exp {r.exp_id}: not changed, there was nothing to fix")
-        changed = [r for r in results if r.steps and r.steps[0].startswith("2p")]
-        self._show_info()
-        old = [r.exp_id for r in changed if has_roi_activity(r.adata_path)]
+    def offer_activity(self, exp_ids: Sequence[int], dialogs=None) -> None:
+        """After another registration was saved: offer to calculate the activity that belongs to the old one again."""
+        old = [e for e in exp_ids if has_roi_activity(self.session.site.adata_path(e))]
         if not old:
             return
-        answer = self.dialogs.questdlg(
+        answer = (dialogs or self.dialogs).questdlg(
             "Calculate activity again", f"The activity of the ROIs in exp {', '.join(map(str, old))} was calculated with the "
                                         "old registration. Calculate it again now?", ["Calculate", "Keep the old one"], "Calculate")
         if answer != "Calculate":
