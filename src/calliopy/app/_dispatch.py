@@ -15,9 +15,11 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .. import __version__
 from ..projmeta._struct import as_cell_list
 from ..protect import check_write, save_records
 from ._site import Site
+from ._usage import Usage
 
 __all__ = ["ExpResult", "adata_check", "calc_act", "fix_registration", "inspect_adata", "register_exp"]
 
@@ -95,15 +97,17 @@ def register_exp(
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
             ftypes = site.file_types(exp_id)
-            if "525.bin" in ftypes or "610.bin" in ftypes:
-                path = register_bin_exp(site, exp_id, reg_on_ch=reg_on_ch, missing=missing)
-                steps.append("register_bin")
-            if any(".wid" in f for f in ftypes):
-                path = register_wid_exp(site, exp_id, missing=missing)
-                steps.append("register_wid")
-            if "owl.avi" in ftypes:
-                path = preprocess_owl_exp(site, exp_id, missing=missing)
-                steps.append("preprocess_owl")
+            with Usage() as used:
+                if "525.bin" in ftypes or "610.bin" in ftypes:
+                    path = register_bin_exp(site, exp_id, reg_on_ch=reg_on_ch, missing=missing)
+                    steps.append("register_bin")
+                if any(".wid" in f for f in ftypes):
+                    path = register_wid_exp(site, exp_id, missing=missing)
+                    steps.append("register_wid")
+                if "owl.avi" in ftypes:
+                    path = preprocess_owl_exp(site, exp_id, missing=missing)
+                    steps.append("preprocess_owl")
+            log.info("exp %d: %s took %s; calliopy %s", exp_id, ", ".join(steps) or "nothing to register", used, __version__)
         except Exception as err:
             if stop_on_error:
                 raise
