@@ -1,10 +1,9 @@
-"""The calliopy symbol, a calliope hummingbird, whose feathers open when the program starts and fold when it ends.
+"""The calliopy symbol, the two wings of a hummingbird, that open when the program starts and fold when it ends.
 
-The calliope hummingbird has the name of the muse. Its throat is not one patch of colour but single magenta
-rays, which the male spreads to be seen. As in the symbol of pyRIS everything that moves is a stiff line that
-turns about a pin: the feathers of the wing about the shoulder, those of the tail about its root, the rays of
-the throat about the chin. Folded they lie along the body, open they are the symbol. The feathers of the wing
-get shorter as a calcium transient decays. Closing is the same film backwards.
+The calliope hummingbird has the name of the muse. As in the symbol of pyRIS everything is a stiff line that
+turns about a pin: the feathers of each wing, whose pins lie along its arm. The outer feather is the longest
+and forms the front edge, the others get shorter towards the body. The wings are half open at first, open and
+beat once, the front edge ahead and the other feathers after it. At the end they fold to half again.
 
 This module is not in :mod:`calliopy.app`, because it has to be there before that is loaded, which takes longest.
 """
@@ -25,112 +24,74 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import _qt as qt
 from .labstyle import COLOR
-from .labstyle.tokens import PLOT_LINES
 
 __all__ = ["Film", "open_calliopy", "paint_symbol", "play", "save_icon"]
 
 TILE, CORNER = 256, 54  # the symbol is drawn on a tile of 256 x 256
-EDGE = 1.6  # dark line around each feather, by which one sees that they lie over each other
-FEATHERS = 11  # of the wing
-MIDDLE = 143, 124  # of the open bird, which comes to the middle of the tile
+EDGE = 0.8  # dark line around each feather, by which one sees that they lie over each other
+SCALE = 0.88  # of the wings on the tile, so that they stay on it also when they are stretched out
+SHOULDER = 9, 146  # from the middle of the tile, and from its top
+ARM = 20  # length of the part of the wing with the pins
+FRONT, FAN = 36, 78  # degrees: the front edge above the horizontal, and from there to the innermost feather
+FOLDED, HALF = -83, 0.6  # degrees of the feathers when folded, and how far open the wings are at the start and the end
 
 SIDE = 320  # px on the screen
 PICTURE = 16  # ms from one picture to the next
 SIZES = 16, 24, 32, 48, 64, 128, 256  # px of the pictures in calliopy.ico
-FADE, SHUT, OPENING, OPEN = 120, 100, 700, 300  # ms: comes up folded, stays so, opens, stays open, goes
+FADE, SHUT, OPENING, FOLDING, OPEN = 120, 60, 1000, 450, 300  # ms: comes up half open, stays so, opens or folds, stays, goes
 
 
 @cache
-def lines(small: bool = False) -> list[tuple[str, tuple[float, float], float, float, float, float]]:
-    """(colour, pin, length, width, angle folded, angle open) of each line; degrees clockwise from the right.
+def feathers(small: bool = False) -> list[tuple[float, float, float]]:
+    """(place from the front edge, 0, to the body, 1; length; width) of each feather of a wing, the outer one last.
 
     ``small``: fewer and wider ones, for icons of 32 px and less.
     """
-    out = []
-    tail, wing, throat = (3, 4, 3) if small else (5, FEATHERS, 7)
-    for i in range(tail):
-        at = 2 * i / (tail - 1) - 1  # -1 to 1
-        out.append(("tail", (100, 183), 43 - 5 * abs(at), 50 / tail, 128 + 3 * at, 124 + 26 * at))
-    for i in range(wing):  # the longest last and on top
-        after = 1 - i / (wing - 1)
-        length = 42 + 64 * math.exp(-1.5 * after)
-        out.append(("wing", (140, 132), length, 30 if small else 128 / wing, 134 - 0.8 * after, 268 - 84 * after))
-    for i in range(throat):
-        at = 2 * i / (throat - 1) - 1
-        out.append(("throat", (172, 107), 36 - 5 * abs(at), (66 if small else 48) / throat, 108 + 14 * at, 94 + 46 * at))
-    return out
+    n, width, short = (5, 21, 44) if small else (13, 7.5, 34)
+    places = [1 - i / (n - 1) for i in range(n)]
+    return [(at, short + (104 - short) * math.exp(-1.7 * at), width) for at in places]
 
 
-@cache
-def _line(length: float, width: float) -> QtGui.QPainterPath:
-    """A feather along x with its pin at 0: narrow at the pin, round at the end."""
-    path, half = QtGui.QPainterPath(QtCore.QPointF(0, -width / 4)), width / 2
-    path.lineTo(length * 0.45, -half)
-    path.lineTo(length - half, -half)
-    path.arcTo(QtCore.QRectF(length - width, -half, width, width), 90, -180)
-    path.lineTo(length * 0.45, half)
-    path.lineTo(0, width / 4)
-    path.closeSubpath()
-    return path
+def _smooth(x: float) -> float:
+    return (1 - math.cos(math.pi * min(max(x, 0), 1))) / 2
 
 
-@cache
-def _body() -> QtGui.QPainterPath:
-    """Head and body in one, seen from the side, with the bill to the upper right."""
-    path = QtGui.QPainterPath(QtCore.QPointF(92, 192))
-    path.cubicTo(98, 160, 118, 130, 138, 112)  # back
-    path.cubicTo(140, 86, 164, 74, 184, 88)  # head
-    path.cubicTo(188, 91, 190, 95, 190, 100)  # forehead, to the bill
-    path.cubicTo(189, 108, 186, 113, 184, 121)  # chin
-    path.cubicTo(182, 158, 142, 184, 92, 192)  # breast and belly
-    path.closeSubpath()
-    return path
+def _beat(time: float) -> float:
+    """Degrees by which the one beat (``time`` 0 to 1) turns a feather: up, then further down, and back."""
+    if not 0 < time < 1:
+        return 0
+    return 36 * math.sin(math.pi * time) * (math.sin(2 * math.pi * time) - 0.4 * math.sin(math.pi * time))
 
 
-@cache
-def _bill() -> QtGui.QPainterPath:
-    path = QtGui.QPainterPath(QtCore.QPointF(182, 87))
-    path.quadTo(212, 84, 238, 69)
-    path.quadTo(214, 93, 188, 103)
-    path.closeSubpath()
-    return path
+def paint_symbol(p: QtGui.QPainter, opening: float, beat: float = 0, small: bool = False) -> None:
+    """The symbol on its tile, in units of the tile.
 
-
-def paint_symbol(p: QtGui.QPainter, opening: float, small: bool = False) -> None:
-    """The symbol on its tile, in units of the tile. ``opening``: 0 folded, 1 the symbol. ``small``: for a small icon."""
-    window = QtGui.QColor(COLOR["window"])
-    colors = {"tail": COLOR["accent_pressed"], "wing": COLOR["accent"], "throat": PLOT_LINES[3]}
+    ``opening``: 0 folded, 1 the symbol. ``beat``: time within the beat, 0 and from 1.2 on at rest.
+    ``small``: for a small icon.
+    """
+    window, front, inner = (QtGui.QColor(COLOR[role]) for role in ("window", "accent", "accent_pressed"))
     p.save()
     p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
     p.setPen(QtCore.Qt.PenStyle.NoPen)
     p.setBrush(window)
     p.drawRoundedRect(QtCore.QRectF(0, 0, TILE, TILE), CORNER, CORNER)
     p.translate(TILE / 2, TILE / 2)
-    p.scale(*[1.2 if small else 1.1] * 2)
-    p.translate(-MIDDLE[0], -MIDDLE[1])
-    p.setPen(QtGui.QPen(window, 5 if small else EDGE))
-
-    def feathers(kind: str) -> None:
-        p.setBrush(QtGui.QColor(colors[kind]))
-        for of, (x, y), length, width, folded, opened in lines(small):
-            if of == kind:
-                turn = QtGui.QTransform().translate(x, y).rotate(folded + (opened - folded) * opening)
-                p.drawPath(turn.map(_line(length, width)))
-
-    feathers("tail")
-    p.setBrush(QtGui.QColor(COLOR["text" if small else "text_secondary"]))
-    p.drawPath(_bill())
-    p.setBrush(QtGui.QColor(colors["tail"]))
-    p.drawPath(_body())
-    if small:
-        p.setPen(QtCore.Qt.PenStyle.NoPen)  # one patch, or nothing of it would be left
-    feathers("throat")
-    if small:
-        p.setPen(QtGui.QPen(window, 6))
-    feathers("wing")
-    p.setPen(QtCore.Qt.PenStyle.NoPen)
-    p.setBrush(window)
-    p.drawEllipse(QtCore.QPointF(169, 95), *[7 if small else 4.6] * 2)
+    p.scale(SCALE, SCALE)
+    p.translate(0, SHOULDER[1] - TILE / 2)
+    for at, length, width in feathers(small):
+        turned = _beat(beat - 0.15 * at)  # the inner ones follow the front edge
+        angle = FOLDED + (FRONT - FAN * at + turned - FOLDED) * opening
+        arm = -60 + (FRONT + _beat(beat) + 60) * opening
+        pin = [ARM * (1 - at) * f(math.radians(arm)) for f in (math.cos, math.sin)]
+        tip = [length * f(math.radians(angle)) for f in (math.cos, math.sin)]
+        color = QtGui.QColor.fromRgbF(*(a + (b - a) * at for a, b in
+                                        zip(front.getRgbF()[:3], inner.getRgbF()[:3], strict=True)))
+        for side in (-1, 1):
+            start = QtCore.QPointF(side * (SHOULDER[0] + pin[0]), -pin[1])
+            end = start + QtCore.QPointF(side * tip[0], -tip[1])
+            for pen, wide in ((window, width + 2 * EDGE * (4 if small else 1)), (color, width)):
+                p.setPen(QtGui.QPen(pen, wide, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
+                p.drawLine(start, end)
     p.restore()
 
 
@@ -157,9 +118,7 @@ def save_icon(path: str | PathLike, sizes: Sequence[int] = SIZES) -> None:
 
 
 class Film(QtWidgets.QWidget):
-    """The symbol opening, or folding when ``closing``, in a small window without a frame. A click ends it."""
-
-    LASTS = FADE + SHUT + OPENING + OPEN + FADE
+    """The wings opening, or folding when ``closing``, in a small window without a frame. A click ends it."""
 
     ended = QtCore.Signal()
 
@@ -175,7 +134,10 @@ class Film(QtWidgets.QWidget):
         self.closing, self.waiting = closing, waiting
         self.held = 0  # ms that it stood still, open, because of waiting()
         # Each picture is recorded, to be painted with one call: while another thread loads modules every call may have to wait
-        self.pictures = [self._record(i / (OPENING // PICTURE)) for i in range(OPENING // PICTURE + 1)]
+        self.moving = FOLDING if closing else OPENING
+        n = self.moving // PICTURE
+        self.pictures = [self._record(i / n, closing) for i in range(n + 1)]
+        self.lasts = FADE + SHUT + self.moving + OPEN + FADE
         self.clock = QtCore.QElapsedTimer()
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
@@ -184,21 +146,23 @@ class Film(QtWidgets.QWidget):
         self.show_at(0)
 
     @staticmethod
-    def _record(progress: float) -> QtGui.QPicture:
+    def _record(progress: float, closing: bool) -> QtGui.QPicture:
         picture = QtGui.QPicture()
         p = QtGui.QPainter(picture)
-        paint_symbol(p, (1 - math.cos(math.pi * progress)) / 2)
+        if closing:
+            paint_symbol(p, 1 - (1 - HALF) * _smooth(progress))
+        else:
+            paint_symbol(p, HALF + (1 - HALF) * _smooth(progress / 0.45), 1.2 * max(progress - 0.2, 0) / 0.8)
         p.end()
         return picture
 
     def show_at(self, ms: float) -> None:
         """Show the picture at this time of the film."""
-        ms = min(max(ms, 0), self.LASTS)
-        if self.closing:
-            ms = self.LASTS - ms
-        progress = min(max((ms - FADE - SHUT) / OPENING, 0), 1)
+        ms = min(max(ms, 0), self.lasts)
+        still = OPEN if self.closing else SHUT  # before it moves
+        progress = min(max((ms - FADE - still) / self.moving, 0), 1)
         self.picture = round(progress * (len(self.pictures) - 1))
-        self.setWindowOpacity(min(1, ms / FADE, (self.LASTS - ms) / FADE))
+        self.setWindowOpacity(min(1, ms / FADE, (self.lasts - ms) / FADE))
         self.update()
 
     def play(self) -> None:
@@ -210,11 +174,11 @@ class Film(QtWidgets.QWidget):
     def _next(self) -> None:
         """By the clock: a slow computer shows fewer pictures, not a longer film."""
         ms = self.clock.elapsed() - self.held
-        if ms > self.LASTS - FADE and self.waiting():
-            self.held += ms - (self.LASTS - FADE)
-            ms = self.LASTS - FADE
+        if ms > self.lasts - FADE and self.waiting():
+            self.held += ms - (self.lasts - FADE)
+            ms = self.lasts - FADE
         self.show_at(ms)
-        if ms >= self.LASTS:
+        if ms >= self.lasts:
             self._end()
 
     def _end(self) -> None:
@@ -236,7 +200,7 @@ class Film(QtWidgets.QWidget):
 def play(closing: bool = False, load: Callable[[], object] | None = None) -> None:
     """Show the film and return when it is over.
 
-    ``load`` runs in another thread meanwhile, and may only import modules: the bird stays open until it is done.
+    ``load`` runs in another thread meanwhile, and may only import modules: the wings stay open until it is done.
     Its error is raised here.
     """
     errors: list[BaseException] = []
@@ -271,7 +235,7 @@ _opened = False
 
 
 def open_calliopy() -> None:
-    """Show the bird opening while the modules of the calliopy window are loaded; only once in a process.
+    """Show the wings opening while the modules of the calliopy window are loaded; only once in a process.
 
     A program that starts calliopy calls this before it imports :mod:`calliopy.app`, otherwise
     :func:`calliopy.app.run` does.

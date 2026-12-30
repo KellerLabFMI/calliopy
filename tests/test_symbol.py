@@ -1,4 +1,4 @@
-"""The bird that opens when calliopy starts and folds when it ends."""
+"""The wings that open when calliopy starts and fold when it ends."""
 
 import gc
 import struct
@@ -18,13 +18,13 @@ from calliopy import _qt as qt
 from calliopy import symbol
 
 
-def painted(opening, size=256, small=False):
+def painted(opening, size=256, small=False, beat=0):
     qt.application()
     image = QtGui.QImage(size, size, QtGui.QImage.Format.Format_ARGB32)
     image.fill(0)
     p = QtGui.QPainter(image)
     p.scale(size / symbol.TILE, size / symbol.TILE)
-    symbol.paint_symbol(p, opening, small)
+    symbol.paint_symbol(p, opening, beat, small)
     p.end()
     return pixels(image)
 
@@ -34,23 +34,45 @@ def pixels(image):
     return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4).astype(int)
 
 
-def test_the_bird_stays_on_its_tile():
-    tile = painted(0)[128, 3]
-    for opening in np.linspace(0, 1, 21):
-        picture = painted(opening)
-        for edge in (picture[60:196, :3], picture[60:196, -3:], picture[:3, 60:196], picture[-3:, 60:196]):
-            assert np.abs(edge - tile).max() <= 1, opening
-    assert picture[0, 0, 3] == 0  # the corners are round
+def pixels_of(film):
+    image = QtGui.QImage(256, 256, QtGui.QImage.Format.Format_ARGB32)
+    image.fill(0)
+    p = QtGui.QPainter(image)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    p.drawPicture(0, 0, film.pictures[film.picture])
+    p.end()
+    return pixels(image)
 
 
-def test_wing_and_throat_open():
-    def seen(opening):
-        blue, green, red = np.moveaxis(painted(opening)[..., :3], 2, 0)
-        return ((blue > 200) & (red < 150)).sum(), ((red > 200) & (green < 170)).sum()
+def drawn(picture):
+    """Where the wings are."""
+    return picture[..., 0] > 120
 
-    wings, throats = zip(*(seen(o) for o in (0, 0.5, 1)), strict=True)
-    assert wings[0] < wings[1] < wings[2] and wings[2] > 3 * wings[0]
-    assert throats[0] < throats[1] < throats[2]
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_the_wings_stay_wings_and_on_their_tile(closing):
+    film, folded = symbol.Film(closing), drawn(painted(0)).mean()
+    for i in range(len(film.pictures)):
+        film.picture = i
+        wings = drawn(pixels_of(film))
+        assert not wings[:, :3].any() and not wings[:, -3:].any() and not wings[:3].any() and not wings[-3:].any()
+        assert np.abs(wings.astype(int) - wings[:, ::-1]).mean() < 0.002  # the two are the same
+        assert wings.mean() > 1.8 * folded, i  # never folded so far that only lines are left
+    assert pixels_of(film)[0, 0, 3] == 0  # the corners are round
+
+
+def test_they_beat_once_and_come_to_rest():
+    film, heights = symbol.Film(), []
+    for i in range(len(film.pictures)):
+        film.picture = i
+        wings = drawn(pixels_of(film))
+        heights.append(256 - np.flatnonzero(wings.any(axis=1))[0])  # of the tips
+    steps = [s for s in np.sign(np.diff(heights)) if s]
+    assert [a for a, b in zip(steps, steps[1:] + [0], strict=True) if a != b] == [1, -1, 1]  # up, down, up
+    assert np.abs(pixels_of(film) - painted(1)).mean() < 0.5
+    first, last = symbol.Film(), symbol.Film(closing=True)
+    last.picture = len(last.pictures) - 1
+    assert np.abs(pixels_of(first) - pixels_of(last)).max() <= 1  # closing ends where opening began
 
 
 def test_icon_file_is_the_symbol(tmp_path):
@@ -68,21 +90,20 @@ def test_icon_file_is_the_symbol(tmp_path):
     assert not QtGui.QIcon(str(tmp_path / "x.ico")).isNull()
 
 
-def test_closing_is_opening_backwards():
-    opens, closes = symbol.Film(), symbol.Film(closing=True)
-    seen = []
-    for ms in range(0, symbol.Film.LASTS + 1, 20):
-        opens.show_at(ms)
-        closes.show_at(symbol.Film.LASTS - ms)
-        assert closes.picture == opens.picture
-        seen.append(opens.picture)
-    assert seen[0] == 0 and seen[-1] == len(opens.pictures) - 1 and seen == sorted(seen)
+@pytest.mark.parametrize("closing", [False, True])
+def test_the_film_shows_every_picture_in_order(closing):
+    film, seen = symbol.Film(closing), []
+    for ms in range(0, film.lasts + 1, 10):
+        film.show_at(ms)
+        seen.append(film.picture)
+    assert sorted(set(seen)) == list(range(len(film.pictures))) and seen == sorted(seen)
 
 
 def test_it_ends_by_itself():
     start = time.monotonic()
     symbol.play(closing=True)
-    assert symbol.Film.LASTS / 1000 - 0.05 <= time.monotonic() - start < symbol.Film.LASTS / 1000 + 2
+    lasts = symbol.Film(closing=True).lasts / 1000
+    assert lasts - 0.05 <= time.monotonic() - start < lasts + 2
 
 
 @pytest.mark.parametrize("click", [False, True])
@@ -90,7 +111,7 @@ def test_it_stays_open_until_loaded(click):
     done = []
 
     def load():
-        time.sleep(1.8)
+        time.sleep(2.2)
         done.append(time.monotonic())
 
     def look():
@@ -102,7 +123,7 @@ def test_it_stays_open_until_loaded(click):
 
     seen = []
     qt.application()
-    QtCore.QTimer.singleShot(1600, look)
+    QtCore.QTimer.singleShot(1900, look)
     symbol.play(load=load)
     assert seen and done and gc.isenabled()  # also after a click everything is loaded
 
