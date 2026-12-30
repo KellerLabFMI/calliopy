@@ -117,6 +117,17 @@ def test_estimated_time(tmp_path, monkeypatch):
     assert jobs.time_left(waiting) == 0  # takes longer than expected
 
 
+def test_much_faster_than_before():
+    jobs = JobList(lambda job: None, {"a": 0.6})
+    job = Job("A", "a", [1, 2, 3], lambda e: [], size_of={1: 1000, 2: 1000, 3: 1000})
+    jobs._learn(job, 1, 50.0)  # the old speed does not count any more
+    assert jobs.speeds["a"] == pytest.approx(0.05)
+    jobs._learn(job, 2, 70.0)
+    assert jobs.speeds["a"] == pytest.approx(0.06)
+    jobs._learn(job, 3, 600.0)  # nor when it gets much slower
+    assert jobs.speeds["a"] == pytest.approx(0.6)
+
+
 def test_duration_text():
     assert [duration_text(s) for s in (None, 5, 600, 3599, 4800)] == ["time unknown", "1 min", "10 min", "1 h", "1 h 20 min"]
 

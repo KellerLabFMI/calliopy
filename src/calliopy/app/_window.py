@@ -90,7 +90,7 @@ STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": 
           "blue": ("has adata", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
 
-_MSG_REGISTER = "Which experiments do you want to register? This takes roughly 10 min per experiment."
+_MSG_REGISTER = "Which experiments do you want to register? How long it takes is shown in the list of jobs."
 _MSG_CALC = "For which experiments do you want to calculate activity?"
 _MSG_CHECK = "For which experiments do you want to check the adata?"
 _MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
@@ -150,7 +150,7 @@ class CalliopyWindow(qt.Window):
         self.reading: set[str] = set()  # projects that are read again while the window is used
         self.busy = False
         self._queue: queue.Queue = queue.Queue()
-        self._speeds = qt.settings("jobs")  # how fast this computer was, for the estimated time
+        self._speeds = qt.settings("speeds")  # how fast this computer was, for the estimated time ("jobs": before registration got faster)
         speeds = {k: float(self._speeds.value(k)) for k in self._speeds.childKeys()}
         self.jobs = JobList(lambda job: self._queue.put(("job", job)), speeds, threaded=threaded)
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
