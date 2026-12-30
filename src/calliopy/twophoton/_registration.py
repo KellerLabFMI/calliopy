@@ -867,7 +867,10 @@ def plot_check_registration(dx: Any, dy: Any, template: Any, *, title: str = "")
     """
     xs, multi = _as_layers(dx)
     ys, _ = _as_layers(dy)
-    temps = list(template) if multi else [template]
+    if isinstance(template, np.ndarray) and template.dtype == object:  # a cell array of an adata file is 1 x nLayers
+        temps = list(template.ravel(order="F"))
+    else:
+        temps = list(template) if multi else [template]
     nl = len(xs)
     fig = Figure(figsize=(6.8, 1.6 * nl))
     for i in range(nl):

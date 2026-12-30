@@ -7,6 +7,7 @@ import pytest
 from matplotlib.figure import Figure
 from scipy import ndimage
 
+from calliopy.io import load_adata
 from calliopy.twophoton import (
     apply_registration,
     correct_dxdy,
@@ -21,6 +22,7 @@ from calliopy.twophoton import (
     register_exp_fixoutliers,
     register_multilayer,
     save_check_registration_figure,
+    save_register_bin_results,
 )
 from calliopy.twophoton._registration import _bins, _movmean3
 
@@ -199,3 +201,20 @@ def test_check_registration_plot_and_versions(tmp_path, base):
     p1 = save_check_registration_figure(fig, tmp_path / "2P_Registration", 7)
     p2 = save_check_registration_figure(fig, tmp_path / "2P_Registration", 7)
     assert p1.endswith("CheckReg-7_v0.png") and p2.endswith("CheckReg-7_v1.png")
+
+
+@pytest.mark.parametrize("n_layers", [1, 4])
+def test_plot_check_registration_of_an_adata_file(tmp_path, n_layers):
+    """The cell arrays come back from an adata file as 1 x nLayers object arrays."""
+    rng = np.random.default_rng(3)
+    data = [rng.integers(0, 1000, (24, 32, 40)).astype(np.int16) for _ in range(n_layers)]
+    result = register_bin(data, np.array([[20, 20]]), template_frames=range(5, 30))
+    path = tmp_path / "adata.mat"
+    save_register_bin_results(path, result, aux_files=[], fnames=["a.bin"], mouse_id="m", user_id="u")
+    adata = load_adata(path)
+    assert adata["template"].shape == (1, n_layers)
+    fig = plot_check_registration(adata["dx"], adata["dy"], adata["template"])
+    assert len(fig.axes) == 2 * n_layers
+    for k in range(n_layers):
+        assert fig.axes[2 * k].images[0].get_array().shape == (24, 32)
+        np.testing.assert_array_equal(fig.axes[2 * k + 1].lines[0].get_ydata(), result["dx"][k].ravel())
