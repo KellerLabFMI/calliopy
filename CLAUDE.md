@@ -265,7 +265,7 @@ In order of priority. Rules 1 to 7 above apply to every item.
 4. **Finish the remaining ports.** `09_Plugins` (4 files) and one file at the repository root
    have no row in the map yet. `load_exp` cannot read the file types in
    `LOAD_EXP_DEFERRED_FTYPES` (`calliopy.data`), and `generate_proj_meta` raises
-   `NotImplementedError` for EEG, video, eye-tracking and tonotopy files.
+   `NotImplementedError` for EEG and body video files.
 5. **Leave lab-infrastructure rows alone.** The `deferred` rows marked "lab infrastructure" do
    not belong in this public repository. Do not port them here and do not describe that
    infrastructure in any file.
