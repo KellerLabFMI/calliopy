@@ -149,7 +149,7 @@ class MetafileTab(QWidget):
         self.save_button = qt.button("Save", self.on_save, "primary")
         form.body.addLayout(qt.row(self.save_button))
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, gap, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(gap)
         layout.addWidget(left, 2)
         layout.addWidget(form, 3)

@@ -128,6 +128,13 @@ def test_much_faster_than_before():
     assert jobs.speeds["a"] == pytest.approx(0.6)
 
 
+def test_first_guess_from_the_size_of_the_files():
+    jobs = JobList(lambda job: None)
+    job = Job("A", "register", [1, 2], lambda e: [], size_of={1: 24 * 10**9, 2: 0})
+    jobs.jobs.append(job)
+    assert jobs.time_left(job) == pytest.approx(120)
+
+
 def test_duration_text():
     assert [duration_text(s) for s in (None, 5, 600, 3599, 4800)] == ["time unknown", "1 min", "10 min", "1 h", "1 h 20 min"]
 
