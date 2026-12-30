@@ -61,16 +61,24 @@ def test_the_wings_stay_wings_and_on_their_tile(closing):
     assert pixels_of(film)[0, 0, 3] == 0  # the corners are round
 
 
-def test_they_beat_once_and_come_to_rest():
-    film, heights = symbol.Film(), []
+@pytest.mark.parametrize(("closing", "moves"), [(False, [1, -1, 1]), (True, [1, -1, 1, -1])])
+def test_they_beat_once(closing, moves):
+    """Up, down, up; and down to fold."""
+    film, heights = symbol.Film(closing), []
     for i in range(len(film.pictures)):
         film.picture = i
         wings = drawn(pixels_of(film))
         heights.append(-round(np.nonzero(wings)[0].mean()))  # of the middle of the wings
     steps = [s for s in np.sign(np.diff(heights)) if s]
-    assert [a for a, b in zip(steps, steps[1:] + [0], strict=True) if a != b] == [1, -1, 1]  # up, down, up
+    assert [a for a, b in zip(steps, steps[1:] + [0], strict=True) if a != b] == moves
+
+
+def test_they_come_to_rest():
+    film = symbol.Film()
+    film.picture = len(film.pictures) - 1
     assert np.abs(pixels_of(film) - painted(1)).mean() < 0.5
     first, last = symbol.Film(), symbol.Film(closing=True)
+    assert np.abs(pixels_of(last) - painted(1)).mean() < 0.5
     last.picture = len(last.pictures) - 1
     assert np.abs(pixels_of(first) - pixels_of(last)).max() <= 1  # closing ends where opening began
 
@@ -111,7 +119,7 @@ def test_it_stays_open_until_loaded(click):
     done = []
 
     def load():
-        time.sleep(2.2)
+        time.sleep(2.7)
         done.append(time.monotonic())
 
     def look():
@@ -123,7 +131,7 @@ def test_it_stays_open_until_loaded(click):
 
     seen = []
     qt.application()
-    QtCore.QTimer.singleShot(1900, look)
+    QtCore.QTimer.singleShot(2300, look)
     symbol.play(load=load)
     assert seen and done and gc.isenabled()  # also after a click everything is loaded
 
