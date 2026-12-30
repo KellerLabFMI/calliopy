@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -191,6 +191,9 @@ class CalliopyWindow(qt.Window):
         session.on_info = lambda message: self._note(LINE, message)
         self._build()
         self.resize(1500, 860)
+        self._here = qt.settings("window")  # shown there until it is known who the person is, so that the window does not jump
+        self._place = ""  # where it was put last
+        self._show_place(self._here.value("place"))
         if session.site.user_dir is not None and session.site.account is None:
             self._open_files(getpass.getuser())
             self._begin_log(1)
@@ -698,6 +701,7 @@ class CalliopyWindow(qt.Window):
             self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
             if isinstance(kept.get("page_names"), bool):
                 self.tabs.show_names(kept["page_names"])
+            self._show_place(kept.get(self._place_key()))
             self._show_sizes(kept.get("panels"))
         while self._before:
             self.files.add(self._before.popleft())
@@ -705,6 +709,24 @@ class CalliopyWindow(qt.Window):
     def _remember(self, **choices) -> None:
         if self.files is not None:
             self.files.remember(**choices)
+
+    def _place_key(self) -> str:
+        """The place of the window is kept for each computer: their screens differ."""
+        return f"window_{self.files.computer}"
+
+    def _show_place(self, kept: Any) -> None:
+        """The window where the person has left it. Qt moves it onto a screen that is there."""
+        if isinstance(kept, str) and kept != self._place:  # the same place: the window may have been moved since it opened
+            self._place = kept
+            self.restoreGeometry(QByteArray.fromBase64(kept.encode()))  # changes nothing if the text is damaged
+
+    def _keep_place(self) -> None:
+        """Position, size and whether it fills the screen, and the panels in it."""
+        self._place = place = bytes(self.saveGeometry().toBase64()).decode()
+        self._here.setValue("place", place)
+        if self.files is not None and self.files.user == self._last_user:
+            self._remember(**{self._place_key(): place})
+            self._keep_sizes()
 
     def _keep_sizes(self) -> None:
         self._moved.stop()
@@ -791,6 +813,8 @@ class CalliopyWindow(qt.Window):
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
+        if self.signed_in_as:
+            self._keep_place()
         self.sign_in(as_someone_else=bool(self.signed_in_as))
 
     # ------------------------------------------------------------------ report a problem
@@ -1453,8 +1477,7 @@ class CalliopyWindow(qt.Window):
                 event.ignore()
                 return
         self.note_action("Closed calliopy")
-        if self._moved.isActive():
-            self._keep_sizes()
+        self._keep_place()
         if self.files is not None:
             self.files.close()
         self._logger.removeHandler(self._handler)
