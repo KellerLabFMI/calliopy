@@ -18,7 +18,7 @@ import numpy as np
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
-from ..io import Adata, MatStruct
+from ..io import Adata, MatStruct, history_line, read_history
 from ..projmeta._struct import as_cell_list
 from ..twophoton import (
     Averaging,
@@ -125,7 +125,7 @@ class TwoPhotonCheck:
     starts: list[int]
     """First frame of each file."""
     history: list[str]
-    """Entries of ``registration_log``."""
+    """What was done to the adata file, oldest first."""
     has_activity: bool
 
     @property
@@ -191,10 +191,9 @@ def _two_photon(exp_id: int, path: Path, adata: Adata) -> TwoPhotonCheck:
         raise ValueError(f"{path.name}: the layers have different numbers of shifts")
     counts = np.ravel(np.asarray(adata["nbr_frames"], dtype=np.float64)) if "nbr_frames" in adata.variables else np.zeros(0)
     starts = np.concatenate([[0], np.cumsum(counts // len(dx))[:-1]]).astype(int).tolist() if counts.size else [0]
-    log = as_cell_list(adata["registration_log"]) if "registration_log" in adata.variables else []
     return TwoPhotonCheck(exp_id, dx, dy, _layers(adata, "template"), _layers(adata, "act_map"),
                           [t if t.ndim == 2 else np.nanmean(t, axis=2) for t in _layers(adata, "template_sec")],
-                          [s for s in starts if s < dx[0].size], [str(v) for v in log if np.size(v)], has_roi_activity(path))
+                          [s for s in starts if s < dx[0].size], [history_line(e) for e in read_history(path)], has_roi_activity(path))
 
 
 def _widefield(site: Site, exp_id: int, path: Path, adata: Adata) -> WidefieldCheck:
@@ -350,7 +349,8 @@ def register_robust(site: Site, check: TwoPhotonCheck, plan: RobustPlan, averagi
 def save_registration(path: Path, new: NewRegistration) -> None:
     """Write a new two-photon registration into the adata file. ROIs stay as they are."""
     a = new.averaging
-    save_correct_dxdy_results(path, new.images, note=f"robust_registration - all layers together: {int(a.layers)}, frames: {a.frames}")
+    save_correct_dxdy_results(path, new.images, step="Fix registration, smooth path",
+                              settings={"all_layers_together": bool(a.layers), "frames_averaged": a.frames})
 
 
 # ---------------------------------------------------------------------------------- images of the recording

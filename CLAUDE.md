@@ -93,7 +93,7 @@ the MATLAB wrappers around them are `not_ported` by user decision.
      would have saved is returned as a `MatStruct` with the MATLAB variable names;
    - writing into adata files is done only by separate, explicit save functions that take the
      adata path and the core's result and write MATLAB's variable names and layout through
-     `calliopy.io` (`WritableAdata`, `save_adata`, `update_mat`, `delete_mat_variables`);
+     `calliopy.io` (`WritableAdata`, `write_adata`), which add an entry to the history of the file;
      interactive tools (RoiQuest, viewers) back the file up before their first write;
    - plots are separate functions that take the computed result and return a matplotlib
      `Figure`. Interactive input (`ginput`, `input`, dialogs) becomes an argument.

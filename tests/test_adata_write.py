@@ -12,7 +12,7 @@ import pytest
 from mat73_writer import Obj, write_mat73
 
 from calliopy.io import (
-    MODIFICATION_LOG_VARIABLE,
+    HISTORY_VARIABLE,
     Adata,
     MatFile,
     MatStruct,
@@ -21,12 +21,13 @@ from calliopy.io import (
     adata_file_path_from_fnames,
     load_adata,
     load_mat,
+    read_history,
     save_adata,
     save_mat,
 )
-from calliopy.io._adata_write import _datestr, _num2str_int, _struct_array
+from calliopy.io._adata_write import _struct_array
 
-LOG = MODIFICATION_LOG_VARIABLE
+LOG = HISTORY_VARIABLE
 
 
 def info(path):
@@ -57,7 +58,7 @@ def test_create_writes_nothing_until_save(tmp_path):
     assert p.is_file()
     i = info(p)
     assert i["first_frame"] == ("uint16", (2, 3))
-    assert i[LOG] == ("struct", (1, 1))
+    assert i[LOG][0] == "char"
 
 
 def test_create_without_save_leaves_no_folder(tmp_path):
@@ -152,21 +153,16 @@ def test_save_changes_existing_file_keeps_other_variables(tmp_path):
     assert after["mouse_id"] == "M2"
     np.testing.assert_array_equal(after["first_frame"], before["first_frame"])
     np.testing.assert_array_equal(after["dx"][0, 1], before["dx"][0, 1])
-    log = after[LOG]
-    assert log.shape == (1, 1)
-    row = log[0, 0]
-    assert row.caller == "test" and row.modified_variables[0, 0] == "mouse_id"
-    assert row.mod_types[0, 0] == "modified" and "calliopy" in row.class_version
-    assert "Adata 1.4.2" in row.class_version
-    datetime.datetime.strptime(row.datetime, "%d-%b-%Y %H:%M:%S")
-    assert abs(float(row.unix_time) - datetime.datetime.now().timestamp()) < 60
+    (row,) = read_history(path)
+    assert row.step == "test" and row.variables == ["mouse_id"] and row.removed == []
+    assert abs(datetime.datetime.now() - datetime.datetime.fromisoformat(row.time)) < datetime.timedelta(minutes=1)
     assert ad.modified == {}
     # a second save appends a row; nothing modified -> warning, no write
     ad.add_variable(dy=[np.zeros((5, 1))])
     ad.save_changes()
-    log = load_mat(path)[LOG]
-    assert log.shape == (2, 1) and log[1, 0].mod_types[0, 0] == "added"
-    assert "save_changes" in log[1, 0].caller
+    first, second = read_history(path)
+    assert first.step == "test" and second.variables == ["dy"]
+    assert second.step == "test_save_changes_existing_file_keeps_other_variables"  # who called it
     with pytest.warns(UserWarning, match="Nothing to save"):
         assert ad.save_changes() is False
 
@@ -222,7 +218,7 @@ def test_matlab_modification_log_table_left_alone(tmp_path):
         ad.save_changes()
     i = info(path)
     assert i["modification_log"][0] == "table"
-    assert i[LOG] == ("struct", (1, 1))
+    assert i[LOG][0] == "char"
 
 
 def test_cell_of_structs_stays_a_cell(tmp_path):
@@ -254,14 +250,6 @@ def test_struct_array_layout():
     assert isinstance(one, MatStruct)
     many = _struct_array([{"a": 1.0}, {"a": 2.0}])
     assert many.shape == (1, 2) and many[0, 1]["a"] == 2.0
-
-
-def test_num2str_int_and_datestr():
-    assert _num2str_int([3, 4]) == "3  4"
-    assert _num2str_int([3, 10]) == "3  10"
-    assert _num2str_int(5) == "5"
-    assert _num2str_int([-1, 2]) == "-1   2"
-    assert _datestr(datetime.datetime(2026, 3, 4, 5, 6, 7)) == "04-Mar-2026 05:06:07"
 
 
 def test_adata_file_path_rules(tmp_path):
@@ -300,8 +288,7 @@ def test_save_adata_writes_matlab_variables(tmp_path):
     assert path == tmp_path / "U1" / "M1" / "Adata-S1-T77.h5"
     i = info(path)
     assert set(i) == {"ROIs", "bv", "np", "template", "dx", "dy", "aux_files", "fnames",
-                      "mouse_id", "nbr_frames", "act_map", "template_sec", "act_map_sec"}
-    assert "userID" not in i and LOG not in i
+                      "mouse_id", "nbr_frames", "act_map", "template_sec", "act_map_sec", LOG}
     assert i["ROIs"] == ("cell", (1, 2)) and i["template_sec"] == ("cell", (0, 0))
     d = load_mat(path)
     assert d["mouse_id"] == "M1" and d["fnames"][0, 0] == "S1-T77_ch525.bin"

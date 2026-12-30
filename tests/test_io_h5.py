@@ -9,7 +9,6 @@ import pytest
 from scipy import sparse
 
 from calliopy.io import (
-    MODIFICATION_LOG_VARIABLE,
     MatFile,
     MatlabObject,
     MatStruct,
@@ -21,6 +20,7 @@ from calliopy.io import (
     load_metafile,
     load_metafile_records,
     metafile_info,
+    read_history,
     save_h5,
     save_mat,
     update_mat,
@@ -246,7 +246,7 @@ def test_writable_adata(tmp_path, ending):
     ad.add_variable(ROIs=rois(2))
     ad.save_changes()
     ad = load_adata(path)
-    assert ad.dx.shape == (1, 5) and list(ad.fnames.flat) == ["a", "b"] and ad[MODIFICATION_LOG_VARIABLE].shape == (2, 1)
+    assert ad.dx.shape == (1, 5) and list(ad.fnames.flat) == ["a", "b"] and len(read_history(path)) == 2
     with h5py.File(path) as f:
         assert ("calliopy_format" in f.attrs) == (ending == "h5")
 

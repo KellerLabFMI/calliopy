@@ -146,7 +146,7 @@ def test_register_origin_writes_matlab_variables(wsite):
     path = kw.register_wid_exp(wsite, 100)
     assert path == wsite.adata_path(100) and path.is_file()
     ad = load_mat(path)
-    assert set(ad) - {"calliopy_modification_log"} == {
+    assert set(ad) - {"history"} == {
         "meta_info", "first_frame", "tform", "registration_parameters"}
     np.testing.assert_array_equal(ad.first_frame, wsite.frames["S1-T100.wid"][:, :, 99])
     assert ad.tform.shape == (0, 0)
@@ -222,7 +222,7 @@ def test_register_first_stack_absent_warns_and_keeps_file_id(wsite):
 
 def test_register_two_colour_origin(wsite):
     ad = load_mat(kw.register_wid_exp(wsite, 300))
-    names = set(ad) - {"calliopy_modification_log"}
+    names = set(ad) - {"history"}
     assert names == {"meta_info", "first_frame_ch525", "tform_ch525",
                      "registration_parameters_ch525", "first_frame_ch610", "tform_ch610",
                      "registration_parameters_ch610", "tform_ch_map",

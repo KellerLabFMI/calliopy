@@ -86,7 +86,7 @@ def test_suggestion_and_new_registration(registered):
     assert registered.adata_path(10).read_bytes() == before  # nothing is saved yet
     rc.save_registration(registered.adata_path(10), new)
     np.testing.assert_array_equal(shifts(registered)[1], new.dx[1])
-    assert "robust_registration - all layers together: " in log_of(registered.adata_path(10))[-1]
+    assert "Fix registration, smooth path (all_layers_together: " in log_of(registered.adata_path(10))[-1]
     assert rc.suggest(registered, rc.load_check(registered, 10)).kind == "good"
 
 
@@ -120,7 +120,7 @@ def test_propose_calculate_compare_save_undo(window, registered):
     page.undo_button.click()
     process()
     np.testing.assert_array_equal(shifts(registered)[1], old[1])
-    assert "undo of the last fix" in log_of(registered.adata_path(10))[-1]
+    assert "Undo the last registration fix" in log_of(registered.adata_path(10))[-1]
     assert not page.undo_button.isVisible() and not errors(win) and not errors(r)
 
 
