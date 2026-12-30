@@ -270,7 +270,7 @@ class MiceTab(QWidget):
             self.win._error("Mice", err)
 
         self.win.run_job("Checking the score sheets",
-                         lambda: (list_mice(get_table(), self.site.mouse_dir / user), self._read_codes(user)), done, failed)
+                         lambda: (list_mice(get_table(), self.site.mouse_dir / user), self._read_codes(user)), done, failed, note=False)
 
     def _read_codes(self, user: str) -> dict[str, str]:
         """Registration codes to choose from, with their titles. A code can be typed as well, so a failure is only logged."""
@@ -437,7 +437,8 @@ class MiceTab(QWidget):
             self.reload()
 
         self.win.run_job("Recording", lambda: record_observations(
-            mice, observations, weights, date, allow_late=allow_late, today=self.win.session.clock().date()), done)
+            mice, observations, weights, date, allow_late=allow_late, today=self.win.session.clock().date()), done,
+                         details=[f"{m.name}: {weights[m.name]:g} g" for m in mice])
 
     def on_open_sheet(self) -> None:
         """MATLAB ``OpenScoreSheetButtonPushed``."""
@@ -469,7 +470,7 @@ class MiceTab(QWidget):
                 self.win.status.setText("")
                 self.new_name.set_text(name)
 
-            self.win.run_job("Looking for the next number", lambda: suggest(user), done)
+            self.win.run_job("Looking for the next number", lambda: suggest(user), done, note=False)
 
     def new_mouse_form(self) -> dict[str, Any]:
         """What was entered: text, days as ``datetime.date``, the weight in grams or None."""

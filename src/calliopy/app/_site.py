@@ -185,6 +185,9 @@ class Site:
     mouse_dir : path, optional
         Root of the folders with the score sheets, holding ``<user>/<animal>/ScoreSheet_<animal>.xlsx``
         (default: ``adata_dir``).
+    user_dir : path, optional
+        Folder with the settings and the log of each person who uses the calliopy window, for all
+        computers of the installation (``calliopy.app._userfiles``). Without it nothing is kept.
 
     Notes
     -----
@@ -207,6 +210,7 @@ class Site:
     issues: str = ""
     testing: bool = False
     mouse_dir: Path | None = None
+    user_dir: Path | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
@@ -214,6 +218,8 @@ class Site:
         self.raw_data_dir = Path(self.raw_data_dir)
         self.adata_dir = Path(self.adata_dir)
         self.mouse_dir = self.adata_dir if self.mouse_dir is None else Path(self.mouse_dir)
+        if self.user_dir is not None:
+            self.user_dir = Path(self.user_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
         protect_raw_data(self.raw_data_dir)

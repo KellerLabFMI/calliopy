@@ -15,11 +15,15 @@ until it is acknowledged, and in the info area.
 When the site has an :class:`~calliopy.app.Account`, the window opens first and signs in
 and reads the ExpLog in a worker thread. If that fails, everything that needs the ExpLog is
 grayed out and a line under the header says why, with a button to try again.
+
+When the site has a ``user_dir``, what a person does goes into their log there (:mod:`calliopy.app._userfiles`),
+the Log panel shows what they did before, and some choices of the window are kept for the next time.
 """
 
 from __future__ import annotations
 
 import datetime
+import getpass
 import logging
 import queue
 import re
@@ -28,6 +32,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
@@ -73,6 +78,8 @@ from ._session import (
 )
 from ._site import SaveReport, Site
 from ._twophoton import find_shift_outliers_exp, has_roi_activity
+from ._usage import Usage
+from ._userfiles import ACTION, LINE, UserFiles
 
 __all__ = ["CalliopyWindow", "run"]
 
@@ -153,6 +160,11 @@ class CalliopyWindow(qt.Window):
         self.signed_in_as = ""
         self._shown_for = ""  # person whose own user was selected after signing in
         self.explog_problem = "nobody is signed in" if session.site.account else ""
+        self.files: UserFiles | None = None  # settings and log of the person who is there
+        self.history: list[str] = []  # what that person did before calliopy was opened, newest first
+        self._choices = session.missing, session.stop_on_error  # of whoever has not chosen
+        self._last_user = ""  # whose log and choices are used
+        self._before: deque[dict] = deque(maxlen=200)  # for the log, while nobody is signed in yet
         self._notices: dict[str, QFrame] = {}
         self.last_problem: report.Problem | None = None
         self.steps: deque[str] = deque(maxlen=15)
@@ -171,8 +183,12 @@ class CalliopyWindow(qt.Window):
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll)
 
+        session.on_info = lambda message: self._note(LINE, message)
         self._build()
         self.resize(1500, 860)
+        if session.site.user_dir is not None and session.site.account is None:
+            self._open_files(getpass.getuser())
+            self._begin_log(1)
         if session.site.testing:
             self.notify("testing", "Testing version: raw data cannot be changed, and existing files in the adata folder "
                         "neither. Only files that calliopy has made itself can be changed.")
@@ -312,6 +328,7 @@ class CalliopyWindow(qt.Window):
         button(reg, "register", "Register data", self.on_register)
         button(reg, "check_reg", "Check registration", self.on_check_reg)
         self.fix_method_box = qt.Choice(FIX_REG_METHODS)
+        self.fix_method_box.picked.connect(lambda _: self._remember(fix_method=self.fix_method_box.text()))
         reg.body.addWidget(self.fix_method_box)
         button(reg, "fix_reg", "Fix registration", self.on_fix_reg)
 
@@ -412,7 +429,8 @@ class CalliopyWindow(qt.Window):
             tab.show_user()
 
     def _show_info(self) -> None:
-        text = "\n".join(self.session.info_lines)
+        earlier = [*([""] if self.session.info_lines else []), "Earlier:", *self.history] if self.history else []
+        text = "\n".join([*self.session.info_lines, *earlier])
         if text != self.info.toPlainText():
             self.info.setPlainText(text)
 
@@ -488,7 +506,22 @@ class CalliopyWindow(qt.Window):
 
         whose = str(ids[0]) if len(ids) == 1 else session.mouse if set(ids) <= set(session.exp_ids.tolist()) else session.project
         self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {title}")
-        job = Job(title, kind, ids, run, whose, session.stop_on_error, sizes, site.adata_path, done)
+        self.note_action(title, ids, state="added to the jobs")
+
+        def run_and_note(exp_id):
+            used, results, error = Usage(), [], None
+            try:
+                with used:
+                    results = list(run(exp_id) or [])
+            except Exception as err:
+                error = err
+                raise
+            finally:
+                error = error or next((r.error for r in results if r.error is not None), None)
+                self.note_action(title, [exp_id], state="failed" if error else "done", error=error, used=used)
+            return results
+
+        job = Job(title, kind, ids, run_and_note, whose, session.stop_on_error, sizes, site.adata_path, done)
         self.jobs.add(job)
         self._show_jobs()
         self._update_buttons()
@@ -535,6 +568,7 @@ class CalliopyWindow(qt.Window):
     def on_remove_job(self) -> None:
         """Take the selected job off the list; one that runs stops after the present experiment."""
         for i in self.job_list.chosen():
+            self.note_action(self._shown_jobs[i].title, self._shown_jobs[i].left, state="taken off the jobs")
             self.jobs.remove(self._shown_jobs[i])
         self._show_jobs()
         self._update_buttons()
@@ -599,6 +633,66 @@ class CalliopyWindow(qt.Window):
             self.notices.addWidget(frame)
             self._notices[key] = frame
 
+    # ------------------------------------------------------------------ log and settings of the person
+    def _note(self, kind: str, text: str, **more) -> None:
+        """Add an entry to the log of the person. Never waits, and can be called in any thread."""
+        if self.session.site.user_dir is None:
+            return
+        entry = {"time": f"{datetime.datetime.now():%Y-%m-%dT%H:%M:%S}", "kind": kind, "text": text,
+                 **{k: v for k, v in more.items() if v not in (None, "", [], ())}}
+        if self.files is not None and (self.signed_in_as or self.session.site.account is None):
+            self.files.add(entry)
+        else:
+            self._before.append(entry)
+
+    def note_action(self, title: str, exp_ids: Sequence[int] = (), *, state: str = "", error: BaseException | None = None,
+                    details: Sequence[str] = (), used: Usage | None = None) -> None:
+        """Write into the log that the person did something, with the time and memory it took (``used``)."""
+        more: dict[str, Any] = {}
+        if used is not None:
+            more = {"seconds": round(used.seconds, 1), "memory_gb": used.peak and round(used.peak / 1e9, 2)}
+        self._note(ACTION, title, exp_ids=[int(e) for e in exp_ids], state=state,
+                   error=f"{type(error).__name__}: {error}" if error is not None else "", details=list(details), **more)
+
+    def _open_files(self, user: str, person: str = "") -> None:
+        """Begin with the log and the settings of a person; those of the last one are finished first. Can run in any thread."""
+        if self.files is not None:
+            if self.files.user == user:
+                return
+            self.files.close()
+        self.files = None
+        self.history = []
+        local = Path(qt.settings("users").fileName()).with_name("users")
+        try:
+            self.files = UserFiles(user, self.session.site.user_dir, local, person=person,
+                                   ready=lambda lines: self._queue.put(("history", (user, lines))))
+        except (OSError, ValueError) as err:  # calliopy can be used without
+            log.warning("no log is kept: %s", err)
+
+    def _begin_log(self, seconds: float = 0) -> None:
+        """The person is known: what happened until now goes into their log, and their choices are taken over.
+
+        ``seconds``: how long to wait for the settings on the file server.
+        """
+        if self.files is None:
+            return
+        if self._last_user != self.files.user:
+            if self._last_user:
+                self.session.info_lines = []  # those of someone else
+            self._last_user = self.files.user
+            kept = self.files.wait_settings(seconds)
+            missing, stop_on_error = self._choices
+            self.present_box.setChecked(bool(kept.get("present_only", missing == "skip")))
+            self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
+            method = kept.get("fix_method")
+            self.fix_method_box.set_text(method if method in FIX_REG_METHODS else FIX_REG_METHODS[0])
+        while self._before:
+            self.files.add(self._before.popleft())
+
+    def _remember(self, **choices) -> None:
+        if self.files is not None:
+            self.files.remember(**choices)
+
     # ------------------------------------------------------------------ who is there
     def _update_sign_in(self) -> None:
         account = self.session.site.account
@@ -624,12 +718,18 @@ class CalliopyWindow(qt.Window):
             self._queue.put(("step", (f"Signed in: {who}", "Reading ExpLog ...")))
             self.session.startup()
             log.info("signing in took %.1f s, reading ExpLog %.1f s", signed_in - began, time.monotonic() - signed_in)
+            if self.session.site.user_dir is not None:
+                self._open_files((account.user(who) if account.user else "") or who.partition("@")[0], who)
+                if self.files is not None:
+                    self.files.wait_settings(3)
             return who
 
         def done(who):
             self.signed_in_as, self.explog_problem = str(who), ""
             self.status.setText("")
             self.notify("explog", "")
+            self._begin_log()
+            self.note_action("Signed in")
             self.refresh()
             self._select_own_user()
 
@@ -642,7 +742,7 @@ class CalliopyWindow(qt.Window):
             self.refresh()
 
         self.signed_in_as = ""
-        self.run_job("Signing in", work, done, failed)
+        self.run_job("Signing in", work, done, failed, note=False)
 
     def _select_own_user(self) -> None:
         """Select the user of the person who has signed in. Signing in again as the same person changes nothing."""
@@ -655,7 +755,7 @@ class CalliopyWindow(qt.Window):
             log.info("no user %s in the list, please select one", name)
             return
         self.user_box.set_text(name)
-        self.on_user()
+        self.on_user(self.files.settings.get("project", "") if self.files is not None else "")
 
     def on_sign_in(self) -> None:
         """Button beside the name: sign in, or sign in as someone else."""
@@ -707,6 +807,10 @@ class CalliopyWindow(qt.Window):
                 elif kind == "again":
                     self._guard(lambda p=payload: self._show_again(*p), "ExpLog")
                     changed = True
+                elif kind == "history":
+                    user, lines = payload
+                    if self.files is not None and self.files.user == user:
+                        self.history, changed = lines, True
                 elif kind == "notice":
                     self._show_notice(*payload)
                 elif kind == "step":
@@ -744,10 +848,12 @@ class CalliopyWindow(qt.Window):
             return None
 
     def run_job(self, label: str, fn: Callable[[], Any], on_done: Callable[[Any], None] | None = None,
-                on_error: Callable[[Exception], None] | None = None) -> None:
+                on_error: Callable[[Exception], None] | None = None, *, note: bool = True,
+                exp_ids: Sequence[int] = (), details: Sequence[str] = ()) -> None:
         """Run ``fn`` in a worker thread ("Working", buttons disabled); ``on_done(result)`` in the GUI thread.
 
-        ``on_error(error)`` replaces the red strip that shows an error.
+        ``on_error(error)`` replaces the red strip that shows an error. The step goes into the log of the person,
+        with ``exp_ids`` and ``details``; ``note=False`` for what only prepares a step.
 
         Raises
         ------
@@ -763,11 +869,21 @@ class CalliopyWindow(qt.Window):
         self.status.setText(f"{label} ...")
 
         def work():
+            used = Usage()
             try:
-                result = fn()
+                with used:
+                    result = fn()
             except Exception as err:  # noqa: BLE001 - reported in the GUI thread
+                if note:
+                    self.note_action(label, exp_ids, state="failed", error=err, details=details, used=used)
                 self._queue.put(("error", (label, err, on_error)))
             else:
+                if note:
+                    state, more = "done", ()
+                    if isinstance(result, SaveReport):
+                        state = "saved" if result.saved and not result.errors else "NOT FINISHED"
+                        more = (*result.changes, *result.errors)
+                    self.note_action(label, exp_ids, state=state, details=[*details, *more], used=used)
                 self._queue.put(("done", (on_done, result)))
 
         if self.threaded:
@@ -789,16 +905,17 @@ class CalliopyWindow(qt.Window):
             self.drain()
 
     # ------------------------------------------------------------------ selection events
-    def on_user(self) -> None:
-        """MATLAB ``UserDropDownValueChanged``."""
+    def on_user(self, project: str = "") -> None:
+        """MATLAB ``UserDropDownValueChanged``. ``project`` is selected if the user has it."""
         uname = self.user_box.text()
         if not uname or uname == self.session.users[0]:
             return
         session = self.session
         if is_client(session.site.connection):
-            self._read(lambda: session.fetch(session.project, uname), lambda got: session.user_changed(uname, got))
+            self._read(lambda: session.fetch(project or session.project, uname), lambda got: session.user_changed(uname, got))
             return
         self.set_ready(False)
+        session.project = project or session.project
         self._guard(lambda: session.user_changed(uname), "User")
         self.set_ready(True)
         self.refresh()
@@ -815,7 +932,7 @@ class CalliopyWindow(qt.Window):
             self._error("ExpLog", err)
             self.refresh()
 
-        self.run_job("Reading ExpLog", fetch, done, failed)
+        self.run_job("Reading ExpLog", fetch, done, failed, note=False)
 
     def _read_quietly(self) -> None:
         """Read the shown project again while the window is used; what others have added appears when it is there."""
@@ -863,6 +980,8 @@ class CalliopyWindow(qt.Window):
         read again beside it, another one is read in a worker thread.
         """
         session, project = self.session, self.project_box.text()
+        if self.files is not None and session.user == self.files.user:
+            self._remember(project=project)
         client = is_client(session.site.connection)
         if client and session.site.kept_project(project, session.match == "contains") is None:
             self._read(lambda: session.fetch(project), lambda got: session.project_changed(project, got))
@@ -901,9 +1020,11 @@ class CalliopyWindow(qt.Window):
 
     def on_present_only(self) -> None:
         self.session.missing = "skip" if self.present_box.isChecked() else "error"
+        self._remember(present_only=self.present_box.isChecked())
 
     def on_continue(self) -> None:
         self.session.stop_on_error = not self.continue_box.isChecked()
+        self._remember(continue_after_errors=self.continue_box.isChecked())
 
     # ------------------------------------------------------------------ buttons
     def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None) -> list[int] | None:
@@ -956,7 +1077,7 @@ class CalliopyWindow(qt.Window):
                 raise RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
             return len(files)
 
-        self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"))
+        self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"), exp_ids=exp)
 
     def on_register(self) -> None:
         """MATLAB ``RegisterdataButtonPushed``."""
@@ -1033,7 +1154,9 @@ class CalliopyWindow(qt.Window):
                 return
             parts = [(title, entered), ("This will be saved", in_columns(answer.changes))]
             if self.dialogs.confirm(title, [p for p in parts if p[1]], yes, notes=answer.warnings):
-                self.run_job(title, lambda: save(form, dry_run=False), saved, lost)
+                status = form.get("status")  # of experiments {ExpID: status}, or of a project
+                exp_ids = form.get("exp_ids") or (list(status) if isinstance(status, Mapping) else ())
+                self.run_job(title, lambda: save(form, dry_run=False), saved, lost, exp_ids=exp_ids)
 
         def saved(answer: SaveReport):
             self.status.setText("")
@@ -1050,7 +1173,7 @@ class CalliopyWindow(qt.Window):
             self._error(title, err)
             (failed or done)()
 
-        self.run_job(f"{title}: check", lambda: save(form, dry_run=True), checked)
+        self.run_job(f"{title}: check", lambda: save(form, dry_run=True), checked, note=False)
 
     def reload_experiments(self) -> None:
         """Read the experiments again after something was saved, and show them."""
@@ -1113,7 +1236,7 @@ class CalliopyWindow(qt.Window):
 
         def show(decision):
             if self.ask_inspected(decision, len(others)):
-                self.run_job(f"Status of exp {exp_id}", lambda: save({"status": {exp_id: 1}}, dry_run=False), saved, failed)
+                self.run_job(f"Status of exp {exp_id}", lambda: save({"status": {exp_id: 1}}, dry_run=False), saved, failed, exp_ids=[exp_id])
             else:
                 self._inspect(others)
 
@@ -1128,7 +1251,7 @@ class CalliopyWindow(qt.Window):
             self._error(f"Exp {exp_id}", err)
             self._inspect(others)
 
-        self.run_job(f"Figures of exp {exp_id}", lambda: inspect_adata(self.session.site, exp_id), show, failed)
+        self.run_job(f"Figures of exp {exp_id}", lambda: inspect_adata(self.session.site, exp_id), show, failed, note=False)
 
     def ask_inspected(self, decision, n_others: int) -> bool:
         """Show the figures of an experiment and ask; True after "yes" (written into the adata file)."""
@@ -1168,9 +1291,9 @@ class CalliopyWindow(qt.Window):
             if ids is None:
                 return
             log.info("Now loading data to check registration - this could take a moment")
-            self.run_job("Check reg", lambda: s.check_registration_widefield(ids), self._show_wid_check)
+            self.run_job("Check reg", lambda: s.check_registration_widefield(ids), self._show_wid_check, exp_ids=ids)
         else:
-            self.run_job("Check reg", lambda: s.check_registration_2p(sel), self._show_2p_check)
+            self.run_job("Check reg", lambda: s.check_registration_2p(sel), self._show_2p_check, exp_ids=sel)
 
     def _show_2p_check(self, figures) -> None:
         if not figures:
@@ -1305,10 +1428,11 @@ class CalliopyWindow(qt.Window):
         res = self._guard(self.session.fix_reg_manual_paths, "Fix reg")
         if res is None:
             return
-        _exp_id, path, origin = res
+        exp_id, path, origin = res
         if self._guard(lambda: check_write(path) or True, "Fix reg") is None:
             return
         log.info("Now re-registering failed expIDs manually")
+        self.note_action("Fix registration, Wid - Manual", [exp_id], state="opened")
         from ..viewers import run_register_widefield_exp_manual
 
         win = self._guard(lambda: run_register_widefield_exp_manual(
@@ -1325,7 +1449,8 @@ class CalliopyWindow(qt.Window):
         res = self._guard(self.session.roi_data_target, "ROI data")
         if res is None:
             return
-        _exp_id, path, orig = res
+        exp_id, path, orig = res
+        self.note_action("ROI data", [exp_id], state="opened")
         try:
             check_write(path)
         except ProtectedError as err:
@@ -1378,6 +1503,9 @@ class CalliopyWindow(qt.Window):
                 ["Close calliopy", CANCEL], CANCEL) != "Close calliopy":
             event.ignore()
             return
+        self.note_action("Closed calliopy")
+        if self.files is not None:
+            self.files.close()
         self._logger.removeHandler(self._handler)
         self._logger.setLevel(self._old_level)
         self._timer.stop()
