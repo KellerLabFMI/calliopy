@@ -137,7 +137,9 @@ class Site:
     saves : object, optional
         The functions that save, as attributes (:data:`calliopy.app.TAB_FUNCTIONS`
         names them). calliopy has none: how and where something is saved is known only to
-        the installation. What needs a function that is missing is grayed out.
+        the installation. What needs a function that is missing is grayed out. Optional:
+        ``registration_codes(user)`` returns ``{code: title}`` for the list of a new mouse;
+        it saves nothing.
     menus : mapping, optional
         ``{name: values}`` offered by the drop-down lists of the forms: ``genotype``,
         ``origin`` and ``licence`` for a new mouse.
