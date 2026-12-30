@@ -130,7 +130,7 @@ def test_other_queries_run_on_the_file(tmp_path):
         assert list(get_mice_exp_log(con, uname="usera")["animalid"]) == ["AA_1"]
         assert len(get_exp_log_metadata_files(con)) == 7
         res = expid2adata_path(20, tmp_path, connection=con)
-        assert (res.user_id, res.mouse_id, res.full_path.name) == ("usera", "AA_1", "Adata-S1-T20.mat")
+        assert (res.user_id, res.mouse_id, res.full_path.name) == ("usera", "AA_1", "Adata-S1-T20.h5")
         assert expid2raw_data_status(10, connection=con) == 2
     finally:
         con.close()

@@ -19,6 +19,7 @@ from calliopy.app._behavior import owl_video_path, preprocess_owl_exp
 from calliopy.behavior import preprocess_owl, rgb2gray_uint8
 from calliopy.behavior._avi import AviFrames
 from calliopy.behavior._owl import _largest_blob_centroid
+from calliopy.io import load_mat
 
 OWL_EXPS = (268936, 269055, 269168, 270884, 270963)
 N_QUICK = 300  # frames tracked by the quick data-backed tests
@@ -105,16 +106,9 @@ class StubSite:
         return dict(self._info)
 
 
-def _read_owl(path) -> dict:
-    """``owl`` of an adata file written by calliopy, as plain numpy (v7.3 file)."""
-    out = {}
-    with h5py.File(path, "r") as f:
-        g = f["owl"]
-        for k in ("median_frame", "first_frame", "last_frame"):
-            out[k] = g[k][()].T
-        out["mouse_x"] = g["KP"]["mouse_x"][()].T
-        out["mouse_y"] = g["KP"]["mouse_y"][()].T
-    return out
+def _read_owl(path):
+    owl = load_mat(path, squeeze_scalars=False).owl
+    return {**owl, **owl.KP}
 
 
 # --------------------------------------------------------------------------- MATLAB table columns
@@ -263,7 +257,7 @@ class TestPreprocessOwlExp:
         v = moving_mouse()
         site = StubSite(tmp_path / "raw", tmp_path / "adata")
         path = preprocess_owl_exp(site, 1234, frames=v)
-        assert path == tmp_path / "adata" / "u1" / "m1" / "Adata-S1-T1234.mat"
+        assert path == tmp_path / "adata" / "u1" / "m1" / "Adata-S1-T1234.h5"
         got = _read_owl(path)
         want = preprocess_owl(v)["owl"]
         np.testing.assert_array_equal(got["median_frame"], want["median_frame"])

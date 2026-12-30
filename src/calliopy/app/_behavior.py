@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from ..behavior import preprocess_owl, save_preprocess_owl_results
-from ..io import adata_file_path
+from ..io import adata_file_in, adata_file_path
 from ._site import Site
 
 __all__ = ["owl_video_path", "preprocess_owl_exp"]
@@ -32,7 +32,7 @@ def owl_video_path(site: Site, exp_id: int) -> Path:
 def _existing_adata(adata_dir: Path, user: str, mouse: str, exp_id: int) -> Path | None:
     """MATLAB ``find_adata_file(ExpID, adata_dir)``: the adata file of an experiment, or None.
 
-    ``Adata-S1-T<ExpID>.mat`` in ``<adata_dir>/<user>/<mouse>``, else the first file below
+    ``Adata-S1-T<ExpID>.h5`` or ``.mat`` in ``<adata_dir>/<user>/<mouse>``, else the first file below
     that folder (recursive, as ``dirrec``) whose path contains the ExpID digits.
 
     ``01_DataManagement/find_adata_file.m`` is marked obsolete in its own header (in favour
@@ -40,7 +40,7 @@ def _existing_adata(adata_dir: Path, user: str, mouse: str, exp_id: int) -> Path
     rule is the one kept here.
     """
     folder = Path(adata_dir) / user / mouse
-    direct = folder / f"Adata-S1-T{int(exp_id)}.mat"
+    direct = adata_file_in(folder, exp_id)
     if direct.is_file():
         return direct
     if not folder.is_dir():
@@ -67,7 +67,7 @@ def preprocess_owl_exp(site: Site, exp_id: int, *, missing: str = "error", frame
     has an adata file, log "Adata file already exists. Skipping." and return it unchanged;
     read ``<raw>/<user>/<animal>/S1-T<ExpID>_owl.avi``; track the mouse (threshold 20,
     components of at least 50 pixels, median of 50 frames as background); create
-    ``<adata>/<user>/<animal>/Adata-S1-T<ExpID>.mat`` holding the variable ``owl``.
+    ``<adata>/<user>/<animal>/Adata-S1-T<ExpID>.h5`` or ``.mat`` holding the variable ``owl``.
 
     Parameters
     ----------

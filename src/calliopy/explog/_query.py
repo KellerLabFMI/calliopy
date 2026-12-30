@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from ..io import MatStruct
+from ..io import MatStruct, adata_file_in
 from ._client import client_table, is_client
 from ._explog import _query, as_exp_log, get_exp_log, get_exp_log_part
 
@@ -656,7 +656,7 @@ def qexp(
             raise ValueError("the 'adata' output needs adata_dir= (MATLAB: set_lab_paths)")
         rows = np.flatnonzero(mask)
         pis, ans = (np.asarray(el[k], dtype=object) for k in ("pi", "animalid"))
-        paths = {str(Path(adata_dir) / str(pis[r]) / str(ans[r]) / f"Adata-S1-T{_num2str(_scalar(expid[r]))}.mat")
+        paths = {str(adata_file_in(Path(adata_dir) / str(pis[r]) / str(ans[r]), int(_scalar(expid[r]))))
                  for r in rows}
         return QexpResult(sorted(paths), mask)
     if "@" in output:
@@ -711,7 +711,7 @@ def expid2adata_path(exp_id: int, adata_dir: str | os.PathLike, *, exp_log=None,
     Returns
     -------
     Expid2AdataPathResult
-        ``<adata_dir>/<pi>/<animalid>/Adata-S1-T<exp_id>.mat``, the PI and the animal.
+        ``<adata_dir>/<pi>/<animalid>/Adata-S1-T<exp_id>.h5`` (``.mat`` if only that exists), the PI and the animal.
 
     Raises
     ------
@@ -735,7 +735,7 @@ def expid2adata_path(exp_id: int, adata_dir: str | os.PathLike, *, exp_log=None,
         raise LookupError(f"No data found for expID {exp_id} in ExpLog")
     user_id = str(np.asarray(data["pi"], dtype=object)[rows[0]])
     mouse_id = str(np.asarray(data["animalid"], dtype=object)[rows[0]])
-    return Expid2AdataPathResult(Path(adata_dir) / user_id / mouse_id / f"Adata-S1-T{exp_id}.mat",
+    return Expid2AdataPathResult(adata_file_in(Path(adata_dir) / user_id / mouse_id, exp_id),
                                  user_id, mouse_id)
 
 

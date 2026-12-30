@@ -197,14 +197,16 @@ def _track(surfaces: np.ndarray, radius: int) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------- template
-def _read_pieces(source: Any, fit: _Fit, pool: ThreadPoolExecutor, stop: Callable[[], bool]) -> list[list[np.ndarray]]:
+def _read_pieces(source: Any, fit: _Fit, pool: ThreadPoolExecutor, stop: Callable[[], bool],
+                 progress: Callable[[float], None]) -> list[list[np.ndarray]]:
     """The spectra of short averages from the whole recording, ``[pieces][layers]``."""
     n = min(_PIECE, source.n_frames)
     starts = np.unique(np.linspace(0, source.n_frames - n, _PIECES).astype(int))
     pieces = []  # [pieces][layers]
-    for a in starts:
+    for i, a in enumerate(starts):
         if stop():
             raise Stopped
+        progress(i / len(starts))
         # the frames of a piece are moved onto each other first: they are averages of all layers, and close in time
         data = source.read(int(a), n)
         single = list(pool.map(fit.image, [d[:, :, i] for d in data for i in range(n)]))
@@ -261,7 +263,8 @@ def _choices(n_layers: int) -> list[Averaging]:
     return [*single, *(Averaging(True, n) for n in (1, 3, 5, 9, 15, 31))]
 
 
-def plan_robust_registration(source: Any, *, radius: int | None = None, stop: Callable[[], bool] = _go_on) -> RobustPlan:
+def plan_robust_registration(source: Any, *, radius: int | None = None, stop: Callable[[], bool] = _go_on,
+                             progress: Callable[[float], None] = lambda _: None) -> RobustPlan:
     """Look at pieces of a recording and find how it can be registered.
 
     Parameters
@@ -272,12 +275,15 @@ def plan_robust_registration(source: Any, *, radius: int | None = None, stop: Ca
         Largest shift in pixels; default 15 % of the shorter side of the image.
     stop
         Asked now and then; :class:`Stopped` is raised when it is true.
+    progress
+        Called with the part that is done, from 0 to 1.
     """
     shape = source.frame_shape
     radius = max(4, int(0.15 * min(shape))) if radius is None else int(radius)
     fit = _Fit(shape, radius)
     with ThreadPoolExecutor(n_threads()) as pool:
-        pieces = _read_pieces(source, fit, pool, stop)
+        pieces = _read_pieces(source, fit, pool, stop, lambda f: progress(0.4 * f))
+        progress(0.4)
         templates = [fit.template(s) for s in _merge(pieces, fit, pool)[0]]
         # the two halves of the image are compared with templates that have no frame in common
         first, second = (_merge(pieces[k::2] if len(pieces) > 1 else pieces, fit, pool)[0] for k in (0, 1))
@@ -289,9 +295,10 @@ def plan_robust_registration(source: Any, *, radius: int | None = None, stop: Ca
         length = min(_STRETCH, source.n_frames)
         places = np.unique(np.linspace(0, source.n_frames - length, _STRETCHES).astype(int))
         both = []  # [stretches] of [halves x layers x frames x surface]
-        for a in places:
+        for i, a in enumerate(places):
             if stop():
                 raise Stopped
+            progress(0.5 + 0.4 * i / len(places))
             data = source.read(int(a), length)
 
             def halves(job, data=data):
@@ -311,6 +318,7 @@ def plan_robust_registration(source: Any, *, radius: int | None = None, stop: Ca
                     same.append(np.abs(one - two).max(axis=1) <= SAME)
             return float(np.mean(same))
 
+        progress(0.9)
         agreement: dict[Averaging, float] = {}
         for choice in _choices(source.n_layers):
             if stop():

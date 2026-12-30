@@ -9,7 +9,7 @@ Frames and layers are 0-based. New in Python; it takes the place of the figures 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -248,6 +248,11 @@ def find_jumps(dx: Sequence[np.ndarray], dy: Sequence[np.ndarray], limit: float)
     return _distances(dx, dy) > limit
 
 
+def jump_words(jumps: Sequence[int]) -> list[str]:
+    """How many frames jump, a line for each layer with jumps. ``jumps``: their number in each layer."""
+    return [f"Layer {k + 1}: " + ("1 frame jumps" if n == 1 else f"{n} frames jump") for k, n in enumerate(jumps) if n]
+
+
 def runs(marks: np.ndarray) -> np.ndarray:
     """First frame and last frame + 1 of each run of True: ``[n x 2]``."""
     edges = np.flatnonzero(np.diff(np.concatenate([[False], np.ravel(marks), [False]]).astype(np.int8)))
@@ -283,17 +288,22 @@ def averaging_text(averaging: Averaging) -> str:
     return "Average of " + " and ".join(parts) if parts else "Every image by itself"
 
 
-def suggest(site: Site, check: TwoPhotonCheck, *, stop: Callable[[], bool] = lambda: False) -> Suggestion:
-    """Compare the saved shifts with those of :func:`calliopy.twophoton.robust_shifts` in pieces of the recording."""
-    source = open_raw(site, check.exp_id, check.dx)[0]
-    plan = plan_robust_registration(source, stop=stop)
+def suggest(site: Site, check: TwoPhotonCheck, *, source: BinFrames | None = None, stop: Callable[[], bool] = lambda: False,
+            progress: Callable[[float], None] = lambda _: None) -> Suggestion:
+    """Compare the saved shifts with those of :func:`calliopy.twophoton.robust_shifts` in pieces of the recording.
+
+    ``source``: the raw files, if they are open already."""
+    if source is None:
+        source = open_raw(site, check.exp_id, check.dx, "to look for a fix")[0]
+    plan = plan_robust_registration(source, stop=stop, progress=lambda f: progress(0.7 * f))
     agreement = plan.agreement[plan.averaging]
     if agreement < TOO_DIM:
         return Suggestion("dim", "The images are too dim to register: the two halves of an image do not agree on where it belongs, "
                                  "also if all layers and many frames are averaged. Use only what you can see in the images.", plan)
     length = min(STRETCH, source.n_frames)
     new, old = [], []
-    for a in plan.places:
+    for i, a in enumerate(plan.places):
+        progress(0.7 + 0.3 * i / len(plan.places))
         part = robust_shifts(source, plan, frames=(int(a), int(a) + length), stop=stop)
         new.append(np.stack([np.hstack([x, y]) for x, y in zip(part.dx, part.dy, strict=True)]))
         old.append(np.stack([np.hstack([x[a : a + length], y[a : a + length]]) for x, y in zip(check.dx, check.dy, strict=True)]))
@@ -324,14 +334,15 @@ def suggest(site: Site, check: TwoPhotonCheck, *, stop: Callable[[], bool] = lam
 def register_robust(site: Site, check: TwoPhotonCheck, plan: RobustPlan, averaging: Averaging | None = None, *,
                     progress: Callable[[float], None] = lambda _: None, stop: Callable[[], bool] = lambda: False) -> NewRegistration:
     """Calculate a new registration of the whole recording. Nothing is written."""
-    source = open_raw(site, check.exp_id, check.dx)[0]
+    opened = open_raw(site, check.exp_id, check.dx, "to calculate a new registration")
+    source = opened[0]
     averaging = plan.averaging if averaging is None else averaging
     dx, dy = robust_shifts(source, plan, averaging=averaging, like=(check.dx, check.dy), progress=lambda f: progress(0.6 * f), stop=stop)
-    images = with_shifts(site, check.exp_id, dx, dy, range(check.n_layers))
+    images = with_shifts(site, check.exp_id, dx, dy, range(check.n_layers), opened)
     progress(0.95)
     match = []
     for x, y, t in ((check.dx, check.dy, check.template), (dx, dy, images["template"])):
-        raw = RawImages(site, replace(check, dx=x, dy=y, template=t))
+        raw = RawImages(site, replace(check, dx=x, dy=y, template=t), source)
         match.append(np.nanmean([v for _, v in raw.match(places=40, stop=stop)], axis=0))
     return NewRegistration(dx, dy, images, averaging, np.array(match))
 
@@ -361,9 +372,9 @@ def _correlation(a: np.ndarray, b: np.ndarray) -> float:
 class RawImages:
     """Registered images from the raw files of a two-photon experiment. No file stays open."""
 
-    def __init__(self, site: Site, check: TwoPhotonCheck):
+    def __init__(self, site: Site, check: TwoPhotonCheck, source: BinFrames | None = None, purpose: str = "to show images of it"):
         self.check = check
-        self.source: BinFrames = open_raw(site, check.exp_id, check.dx)[0]
+        self.source = open_raw(site, check.exp_id, check.dx, purpose)[0] if source is None else source
         self.lines: list[int] | None = None
 
     def _read(self, frame: int, n: int) -> tuple[int, list[np.ndarray]]:
@@ -394,9 +405,10 @@ class RawImages:
             image[0::2] = np.roll(image[0::2], shift, axis=1)
         return out
 
-    def match(self, places: int = 120, n: int = 5, stop: Callable[[], bool] = lambda: False) -> Iterator[tuple[int, list[float]]]:
+    def match(self, places: int = 120, n: int = 5, stop: Callable[[], bool] = lambda: False,
+              known: Collection[int] = ()) -> Iterator[tuple[int, list[float]]]:
         """Correlation of the registered images with the template at up to ``places`` frames, in an order that
-        covers the whole recording soon: ``(frame, one value per layer)``."""
+        covers the whole recording soon: ``(frame, one value per layer)``. The frames in ``known`` are left out."""
         frames = np.unique(np.linspace(0, self.check.n_frames - 1, places).astype(int)).tolist()
         templates = [_coarse(t) for t in self.check.template]
         step, seen = max(1, 2 ** int(np.log2(max(len(frames), 1)))), set()
@@ -407,6 +419,8 @@ class RawImages:
                 if stop():
                     return
                 seen.add(i)
+                if frames[i] in known:
+                    continue
                 yield frames[i], [_correlation(_coarse(m), t) for m, t in zip(self.images(frames[i], n), templates, strict=True)]
             step //= 2
 

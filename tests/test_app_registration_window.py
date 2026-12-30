@@ -1,5 +1,7 @@
 """The window of Check registration: what it shows, suggests, calculates and saves."""
 
+import itertools
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -100,12 +102,16 @@ def test_propose_calculate_compare_save_undo(window, registered):
     win, r = window({"Calculate activity again": "Keep the old one"})
     page, old = r.two_photon, shifts(registered)
     assert r.pages.currentWidget() is page and r.list.words() == ["2 jumps", "not registered"]
+    page.look_button.click()
     assert page.suggestion.kind == "fix" and page.calculate_button.isVisible() and not page.save_button.isVisible()
     page.calculate_button.click()
     process()
     assert page.new is not None and page.save_button.isVisible() and not page.calculate_button.isVisible()
     assert all(p.isVisible() for p in page._all_pictures()) and r.list.words()[0] == "new, not saved"
     np.testing.assert_array_equal(shifts(registered)[1], old[1])  # only shown
+    page.which.set_text("New, larger")
+    page.place()
+    assert [p.isVisible() for p in page._all_pictures()] == [False, False, True, True]
     page.save_button.click()
     process()
     assert shifts(registered)[1].max() < 20 and r.list.words()[0] == "no jumps"
@@ -121,6 +127,7 @@ def test_propose_calculate_compare_save_undo(window, registered):
 def test_activity_is_calculated_again(window, registered):
     old = np.array(_cells(_cells(load_mat(registered.adata_path(10))["ROIs"])[1])[0]["activity"])
     win, r = window({"Calculate activity again": "Calculate"})
+    r.two_photon.look_button.click()
     r.two_photon.calculate_button.click()
     r.two_photon.save_button.click()
     process()
@@ -131,6 +138,7 @@ def test_activity_is_calculated_again(window, registered):
 def test_other_averaging_discard_and_close(window, registered):
     win, r = window()
     page = r.two_photon
+    page.look_button.click()
     page.averaging.set_text("Average of all layers and 3 frames")
     page.calculate_button.click()
     process()
@@ -154,7 +162,7 @@ def test_places_in_the_recording(window):
     assert page.frame_box.value() == 11 and not np.array_equal(at_jump, page.pictures[0][1].values)
     for mode in page.show_box.items():
         page.show_box.set_text(mode)
-        page.show_images()
+        page.show_mode()
         assert page.pictures[0][0].values.ndim == (3 if mode == "Frames over the template" else 2)
     page.limit.setValue(100)
     assert not page.next_button.isEnabled()
@@ -165,6 +173,8 @@ def test_without_raw_files_it_shows_what_is_there(window, registered):
         for file in registered.raw_data_dir.rglob("*T11*.bin"):
             file.unlink()
     _, r = window()
+    assert r.two_photon.look_button.isVisible()
+    r.two_photon.next_jump(1)
     assert "needs the raw files" in r.two_photon.text.text() and not r.two_photon.calculate_button.isVisible()
     assert not errors(r)
 
@@ -173,6 +183,7 @@ def test_a_protected_file_is_not_changed(window, registered, monkeypatch):
     from calliopy.app import _registration_window as module
 
     _, r = window()
+    r.two_photon.look_button.click()
     r.two_photon.calculate_button.click()
 
     def refuse(path):
@@ -190,17 +201,82 @@ def test_with_threads(window):
     import time
 
     win, r = window(threaded=True)
-    for button in (None, r.two_photon.calculate_button):
+    for button in (None, r.two_photon.look_button, r.two_photon.calculate_button):
         if button is not None:
             button.click()
         end = time.time() + 60
-        while r._waiting or win.jobs.active() or (button is not None and r.two_photon.new is None):
+        while r._waiting or win.jobs.active() or (button is r.two_photon.calculate_button and r.two_photon.new is None):
             assert time.time() < end
             win.drain()
             r.poll()
             process()
             time.sleep(0.01)
     assert r.two_photon.new is not None and not errors(r)
+
+
+def _until(r, ready):
+    import time
+
+    end = time.time() + 60
+    while not ready():
+        assert time.time() < end
+        r.owner.drain()
+        r.poll()
+        process()
+        time.sleep(0.01)
+
+
+def test_raw_files_are_read_only_when_asked_and_once(window, registered, monkeypatch, caplog):
+    shutil.copy(registered.adata_path(10), registered.adata_path(20))
+    calls, load = [], rc.load_check
+    monkeypatch.setattr(rc, "load_check", lambda where, e: (calls.append(e), load(where, e))[1])
+    caplog.set_level("INFO", "calliopy")
+    _, r = window(threaded=True)
+    page = r.two_photon
+
+    def show(e):
+        r.list.choose([[10, 20].index(e)])
+        r._selected()
+        _until(r, lambda: page.check is not None and page.check.exp_id == e and not r._waiting)
+
+    def files():
+        return [m for m in caplog.messages if ".bin" in m]
+
+    _until(r, lambda: page.look is not None and not r._waiting and all(r.list.words()))
+    assert set(r.looks) == {10, 20}
+    before = len(calls)
+    for e in (20, 10):
+        show(e)
+        assert page.pictures[0][0].values is not None and page.look_button.isVisible() and "2 frames jump" in page.text.text()
+    assert len(calls) == before and not files()  # both were kept, and only the adata files were read
+    page.next_jump(1)
+    _until(r, lambda: not r._waiting)
+    assert len(files()) == 2 and all("to show images of it" in m for m in files())
+    for e in (20, 10):
+        show(e)
+    assert page.frame == 50 and page.look.mode == "Frames at the cursor" and len(files()) == 2
+    page.look_button.click()
+    assert page.bar.isVisible() and page.text.text().startswith("Registers pieces")
+    r.list.choose([1])
+    r._selected()  # it goes on
+    _until(r, lambda: 10 in r.suggestions and not r._waiting)
+    show(10)
+    assert page.suggestion.kind == "fix" and page.match_curves and not page.bar.isVisible()
+    assert len(files()) == 2 and not errors(r)
+
+
+def test_images_have_no_gaps_and_leave_the_rest_to_the_shifts(window):
+    _, r = window()
+    r.resize(1700, 1000)
+    for _ in range(5):
+        process()
+    page = r.two_photon
+    row = page.pictures[0]
+    gaps = [b.geometry().left() - a.geometry().right() - 1 for a, b in itertools.pairwise(row)]
+    assert set(gaps) == {page.tiles.gap}
+    view = row[0]._area
+    assert abs(view.width() - view.height()) <= 2
+    assert row[0].width() > 300 and page.area.height() > 250
 
 
 # ---------------------------------------------------------------------------------- widefield

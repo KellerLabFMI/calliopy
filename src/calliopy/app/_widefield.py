@@ -36,9 +36,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import h5py
 import numpy as np
 
-from ..io import MatlabObject, MatStruct, adata_file_path, load_mat
+from ..io import MatFile, MatlabObject, MatStruct, adata_file_path, load_mat
 from ..widefield import (
     calc_widefield_act,
     register_wid,
@@ -137,26 +138,16 @@ def _present_types(site: Site, exp_id: int, info) -> tuple[bool, bool, bool]:
 
 
 def _matlab_class(path: Path, name: str) -> str | None:
-    """MATLAB class of a variable of a v7.3 file (``'cell'``, ``'struct'``, ...), else None."""
-    with open(path, "rb") as fh:
-        if b"MATLAB 7.3" not in fh.read(128):
-            return None
-    import h5py
-
-    with h5py.File(path, "r") as h5:
-        if name not in h5:
-            return None
-        cls = h5[name].attrs.get("MATLAB_class", b"")
-    return cls.decode() if isinstance(cls, bytes) else str(cls)
+    """MATLAB class of a variable of an HDF5 file (``'cell'``, ``'struct'``, ...), else None."""
+    if not h5py.is_hdf5(path):
+        return None
+    with MatFile(path) as f:
+        return f.info().get(name, (None,))[0]
 
 
 def _load_variables(path: Path, names: Sequence[str]) -> MatStruct:
     """The variables ``names`` of a MAT-file that exist in it (v7.3, or older via scipy)."""
-    with open(path, "rb") as fh:
-        v73 = b"MATLAB 7.3" in fh.read(128)
-    if v73:
-        import h5py
-
+    if h5py.is_hdf5(path):
         with h5py.File(path, "r") as h5:
             present = [n for n in names if n in h5]
         if not present:
@@ -241,7 +232,6 @@ class _Mcos:
 
     def value(self, node) -> Any:
         """Plain value of a dataset or struct group (MATLAB shape, strings as str)."""
-        import h5py
 
         if isinstance(node, h5py.Group):
             return {k: self.value(node[k]) for k in node}
@@ -319,11 +309,7 @@ def read_adata_tform(adata_path, name: str = "tform") -> np.ndarray:
     exact up to the rounding of ``cosd``/``sind`` (about 1e-16 relative).
     """
     path = Path(adata_path)
-    with open(path, "rb") as fh:
-        v73 = b"MATLAB 7.3" in fh.read(128)
-    if v73:
-        import h5py
-
+    if h5py.is_hdf5(path):
         with h5py.File(path, "r") as h5:
             if name not in h5:
                 raise KeyError(f"{name} is not in {path.name}")
@@ -437,7 +423,7 @@ def register_wid_exp(
        (``tform = []``, status ``'ORIGIN'``, and for two colours the channel map). Otherwise
        ``first_frame<ending>`` of the site's adata (``Adata-S1-T<SiteID>.mat`` in the same
        user/animal folder) is the fixed image of the registration;
-    5. the variables are written into a new ``Adata-S1-T<exp_id>.mat``.
+    5. the variables are written into a new ``Adata-S1-T<exp_id>.h5``.
 
     Parameters
     ----------

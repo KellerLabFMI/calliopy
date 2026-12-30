@@ -161,12 +161,12 @@ def _read_channel(names: Sequence[str], present: Sequence[int], n_layers: int,
 
 
 def _open_channel(names: Sequence[str], present: Sequence[int], n_layers: int,
-                  max_frames: int | None = None) -> tuple[BinFrames, np.ndarray]:
+                  max_frames: int | None = None, purpose: str | None = None) -> tuple[BinFrames, np.ndarray]:
     """As :func:`_read_channel`, for files that are read later, while they are registered."""
     if max_frames is not None:
         _frames_to_read(max_frames, n_layers, max_frames)  # refuses less than one frame per layer
     source = open_bin_frames([names[i] for i in present], n_layers, max_frames=max_frames,
-                             order=_rotate_layers(list(range(n_layers)), names))
+                             order=_rotate_layers(list(range(n_layers)), names), purpose=purpose)
     nbr = np.zeros(len(names))
     nbr[list(present)] = source.counts
     return source, nbr
@@ -333,7 +333,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     :func:`calliopy.io.load_bin`, the piezo layer count and z-step settings come from the
     ``.ini`` file of the first file, :func:`calliopy.twophoton.register_bin` registers
     them and :func:`calliopy.twophoton.save_register_bin_results` writes
-    ``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.mat``.
+    ``<adata_dir>/<user>/<animal>/Adata-S1-T<exp_id>.h5``.
 
     Parameters
     ----------
@@ -374,7 +374,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     Differences from MATLAB
     -----------------------
     - Locations come from ``site``; the adata file is found by name only
-      (``Adata-S1-T<exp_id>.mat``; MATLAB's ``find_adata_file`` also finds other names).
+      (``Adata-S1-T<exp_id>.h5``; MATLAB's ``find_adata_file`` also finds other names).
     - The ``.ini`` file is read as MATLAB's ``readini`` reads it also when
       :func:`calliopy.io.read_ini` rejects it (conflicting tags).
     - The registration check figure is saved only when ``check_figure_dir`` is given,
@@ -580,10 +580,12 @@ def register_fixoutliers_exp(site: Site, exp_id: int, *, layers: Sequence[int] |
     return path
 
 
-def with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[int]) -> MatStruct:
+def with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[int],
+                opened: tuple[BinFrames, BinFrames | None, np.ndarray] | None = None) -> MatStruct:
     """What :func:`calliopy.twophoton.correct_dxdy` returns for new shifts of ``layers`` (0-based), from the raw files,
-    which are read a few frames at a time. The other layers are None in the images."""
-    source, sec, nbr = open_raw(site, exp_id, dx)
+    which are read a few frames at a time. The other layers are None in the images.
+    ``opened``: what :func:`open_raw` has returned, if it was called already."""
+    source, sec, nbr = open_raw(site, exp_id, dx) if opened is None else opened
     reg = register_layers(source, sec=sec, shifts=[np.column_stack([x, y]) for x, y in zip(dx, dy, strict=True)],
                           segments=_file_frames(nbr, source.n_layers) if sec is not None else ())
 
@@ -598,8 +600,9 @@ def with_shifts(site: Site, exp_id: int, dx: list, dy: list, layers: Sequence[in
     return out
 
 
-def open_raw(site: Site, exp_id: int, dx: list) -> tuple[BinFrames, BinFrames | None, np.ndarray]:
+def open_raw(site: Site, exp_id: int, dx: list, purpose: str | None = None) -> tuple[BinFrames, BinFrames | None, np.ndarray]:
     """The raw files that the shifts ``dx`` (one array per layer) belong to: both channels, and the frames of each file.
+    ``purpose``: what they are read for, for the log.
 
     Raises :class:`FileNotFoundError` if a file is not there, :class:`ValueError` if they do not fit the shifts.
     """
@@ -609,7 +612,7 @@ def open_raw(site: Site, exp_id: int, dx: list) -> tuple[BinFrames, BinFrames | 
         raise FileNotFoundError(f"experiment {exp_id} has no two-photon (.bin) files")
     everything = _present(fnames, "error", ".bin file")
     n_layers = _ini_layer_settings(fnames[0][:-3] + "ini")[0]
-    source, nbr = _open_channel(fnames, everything, n_layers)
+    source, nbr = _open_channel(fnames, everything, n_layers, None, purpose)
     if source.n_layers != len(dx) or source.n_frames != dx[0].size:
         raise ValueError(f"the raw data have {source.n_layers} layer(s) of {source.n_frames} frames, the adata "
                          f"file has shifts for {len(dx)} layer(s) of {dx[0].size} frames: register the data again")
@@ -617,7 +620,7 @@ def open_raw(site: Site, exp_id: int, dx: list) -> tuple[BinFrames, BinFrames | 
     if sec_fnames:
         if len(sec_fnames) != len(fnames):
             raise ValueError("main and second channel list different numbers of files")
-        sec = _open_channel(sec_fnames, _present(sec_fnames, "error", "second-channel .bin file"), n_layers)[0]
+        sec = _open_channel(sec_fnames, _present(sec_fnames, "error", "second-channel .bin file"), n_layers, None, purpose)[0]
     return source, sec, nbr
 
 

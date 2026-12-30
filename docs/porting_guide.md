@@ -10,6 +10,8 @@ calliope function touched so far, with its Python name and status
 1. **Shapes as in MATLAB.** Arrays keep MATLAB's orientation, so ported analysis code lines up
    with the MATLAB original: `act` is `[nUnits x nFrames]`, `rd` is `[nLayers x nExpIDs]`,
    a 1xN vector stays `(1, N)`. Exception: 1x1 numbers from MAT-files become numpy scalars.
+- New adata files and metafiles are HDF5 (`.h5`, `docs/file_format.md`). Read and change them with the same
+  `calliopy.io` functions as MAT-files; code does not look at the ending or open a file with `h5py` itself.
 2. **Stored values are never changed.** MATLAB index fields (ROI `indices`, frame numbers) stay
    1-based. Converting them is the job of a helper, never of a loader.
 3. **Readers take a file path.** Lookups by ExpID (`load_exp`, `get_data_path`, ...) come later,

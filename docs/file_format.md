@@ -1,0 +1,55 @@
+# The files that calliopy writes
+
+New adata files (`Adata-S1-T<ExpID>.h5`) and metafiles (`<project>_<codes>_meta.h5`) are plain HDF5.
+Files made before that are MATLAB v7.3 MAT-files (`.mat`). calliopy reads both and returns the same
+values for both. It never converts a MAT-file, and an adata file that exists as `.mat` stays `.mat`
+when something is saved into it. If an experiment has both, the `.h5` file is used.
+
+In calliopy, use `load_adata`, `load_metafile`, `load_metafile_records` and `load_mat`. This page is for
+everybody who reads the files with something else.
+
+## Layout
+
+| Value | In the file |
+|---|---|
+| numeric or logical array | dataset with the shape it has in Python: `act` is `[nUnits x nFrames]` |
+| single number | scalar dataset |
+| text | scalar string dataset (UTF-8) |
+| struct | group with one object per field |
+| struct array, such as `ROIs`, `meta_info`, `ROIinfo` | group with one column per field |
+| cell array | one column, with the attribute `shape` |
+| `proj_meta` and `rd` | group with one group per element, named by its 0-based index: `proj_meta/0_1/rd/0_2/act` is MATLAB's `proj_meta(2).rd(1,3).act` |
+
+A column holds one value per element. Its form depends on the values:
+
+- **All of the same type and shape:** one dataset with the elements along the first dimension.
+  `ROIs/activity` is `[nROIs x nFrames]`. Dimensions of length 1 are left out; the attribute
+  `item_shape` is the full shape of one element.
+- **The same type, but different shapes:** a group. Element `i` (from 0) is
+  `values[offsets[i]:offsets[i+1]]`, in row-major order, with the shape `shapes[i]`. ROI `indices` are
+  stored like this.
+- **Anything else:** a group with the elements `0`, `1`, ...
+
+The attribute `kind` says which form it is (`column`, `table`, `ragged`, `list`, `records`, `sparse`), and
+`shape` is the size of the struct or cell array; its elements are in row-major order. The attribute
+`calliopy_format` of the file is the version of this layout (1). Arrays of 4 kB and more are compressed
+with gzip and shuffle, in chunks of up to 32 units x 8192 frames. Both filters are part of HDF5.
+
+**Stored index values are 1-based**, as in the MAT-files: ROI `indices` are MATLAB's linear (column-major)
+indices into the image.
+
+## Reading without calliopy
+
+```python
+import h5py
+
+with h5py.File("FILE") as f:
+    act = f["proj_meta/0_0/rd/0_0/act"][()]        # units x frames
+    trace = f["ROIs/activity"][1]                  # the activity of the second ROI
+    at = f["ROIs/indices/offsets"]
+    indices = f["ROIs/indices/values"][at[1]:at[2]]  # its pixels
+print(act.shape, len(trace), len(indices))
+```
+
+MATLAB cannot open the files with `load`. It reads the arrays with `h5read`, with the dimensions in
+reverse order: `act = h5read(file, '/proj_meta/0_0/rd/0_0/act')'`.
