@@ -28,6 +28,13 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from ..behavior import (
+    find_saccades,
+    get_lick_times,
+    lick_times_video,
+    map_eye_data_to_frame_times,
+    map_lick_to_frame_times,
+)
 from ..data import get_adata_filename, list_file_types, load_exp
 from ..explog import as_exp_log
 from ..explog._query import _num2str
@@ -62,7 +69,8 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-_DEFERRED_LFT = ("eye", "eyeR", "ton", "vid", "vid3")
+_DEFERRED_LFT = ("vid", "vid3")
+_CAMERA = ("idata", "imeta_data", "iframe_times", "idataR", "imeta_dataR", "iframe_timesR", "ldata", "lmeta_data")
 
 
 # --------------------------------------------------------------------------------------
@@ -706,6 +714,21 @@ def _basename(p) -> str:
     return re.split(r"[\\/]", str(p))[-1]
 
 
+def _eye_values(ws: dict, side: str, frame_times: np.ndarray, exp_id: int) -> dict[str, np.ndarray] | None:
+    """The eye fields of ``rd`` at the frame times. ``side``: '' or 'R'. None without a video."""
+    if "idata" + side not in ws:
+        return None
+    if is_empty(ws["iframe_times" + side]):
+        raise ValueError(f"ExpID {exp_id}: the shutter openings do not match the .eye{side} files, so the images have no times")
+    try:
+        found = find_saccades(ws["idata" + side])
+    except ValueError as err:
+        raise ValueError(f"ExpID {exp_id}, .eye{side}: {err}") from err
+    values = map_eye_data_to_frame_times(found.pupil_diam, found.pupil_pos, found.blink, found.facial_mov,
+                                         ws["imeta_data" + side][2:4], frame_times, ws["iframe_times" + side])
+    return values._asdict()
+
+
 def generate_proj_meta(
     proj_id: str,
     acodes,
@@ -799,9 +822,8 @@ def generate_proj_meta(
     Raises
     ------
     NotImplementedError
-        File types whose processing needs functions that are not ported: eye tracking
-        ('.eye', '.eyeR'), tongue video ('.ton'), body video ('.vid', '.vid3'), EEG
-        ('EEG.dat'); also everything :func:`calliopy.data.load_exp` defers.
+        File types that cannot be processed: body video ('.vid': MATLAB fails too, because
+        nothing calculates its ``vid_vel``; '.vid3'), EEG ('EEG.dat'); also everything :func:`calliopy.data.load_exp` defers.
     ValueError
         Missing answers (``file_types``, ``chans_to_include``, ``raw_data_dir``) or bad
         Acodes.
@@ -818,7 +840,14 @@ def generate_proj_meta(
       otherwise ``spks`` is left out with a log message, as MATLAB does when it fails.
     - Without an adata file for the first experiment the project is not treated as spine
       imaging (MATLAB fails on the missing file).
-    - Kept from MATLAB: variables loaded for one experiment stay available for the next
+    - An experiment without an eye or tongue video, or with one that cannot be read, gets empty
+      fields and a warning. MATLAB uses the video of the experiment before it again, or fails if
+      there is none.
+    - Kept from MATLAB: ``lick`` (brightness in the tongue video) has the frames of all layers,
+      not those of its own layer. See :func:`calliopy.behavior.get_lick_times` for its times in
+      experiments with several stacks. Without image data the eye fields are empty, because there
+      are no frame times.
+    - Kept from MATLAB: other variables loaded for one experiment stay available for the next
       ones (MATLAB loads into its workspace), the number of layers of non-two-photon data
       is ``length(ROIs)``, and the 'No ROIs' test uses the ROI counts of earlier
       experiments for layers the current one does not have.
@@ -900,6 +929,8 @@ def generate_proj_meta(
             stack_sel = sel.stack_ids[:, 1] == e
             folder = folder_of(e)
             vrd = parse_vrd(folder / f"S1-T{e}.vrd")[0] if lft.vrd else None
+            for k in _CAMERA:
+                ws.pop(k, None)
             ws.update(load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
                                main_channel=main_channel, secondary_channels=secondary_channels))
             orig: dict = {}
@@ -974,6 +1005,13 @@ def generate_proj_meta(
                     analysed.extend([list(p) for p in pdata])
 
             frame_times = np.ravel(np.asarray(ws.get("frame_times", np.zeros(0)), dtype=np.float64))
+            eyes = {side: _eye_values(ws, side, frame_times, e) for side in ("", "R") if lft["eye" + side]}
+            licks = empty()
+            if lft.ton and "ldata" in ws:
+                licks = map_lick_to_frame_times(lick_times_video(ws["ldata"]), frame_times,
+                                                get_lick_times(ws["lmeta_data"], ws["aux_data"]))
+            if (eyes or lft.ton) and not frame_times.size:
+                log.warning("ExpID %d has no image frames, so its eye and tongue video fields are empty", e)
             for zl in range(nbr_piezo_layers):
                 if tp == 0:
                     pm.update(projID=proj_id, uuid=uid, Acode=acode_s, nbr_piezo_layers=nbr_piezo_layers,
@@ -1040,6 +1078,11 @@ def generate_proj_meta(
                         if downsample_behavior:
                             d = d.ravel()[::10].reshape(1, -1) if d.ndim == 2 and d.shape[0] == 1 else d.ravel()[::10]
                         r[key] = d
+                for side, values in eyes.items():
+                    for name in ("pupil_diam", "pupil_pos", "blink", "facial_mov", "whisker_pos"):
+                        r[name + side] = empty() if values is None else values[name][:, zl::nbr_piezo_layers]
+                if lft.ton:
+                    r["lick"] = licks
                 r["session"] = session
                 if lft.vrd:
                     r["vrd"] = vrd

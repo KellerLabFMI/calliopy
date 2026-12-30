@@ -8,9 +8,17 @@ import numpy as np
 import pytest
 
 import calliopy.analysis
+from calliopy.behavior import (
+    find_saccades,
+    get_lick_times,
+    lick_times_video,
+    map_eye_data_to_frame_times,
+)
+from calliopy.data import load_exp
 from calliopy.io import MatStruct, save_mat
 from calliopy.projmeta import generate_proj_meta
 from calliopy.projmeta._struct import struct_array
+from calliopy.twophoton import get_iframe_times
 
 PI, MOUSE = "hans", "AA_240101_009"
 
@@ -92,8 +100,8 @@ def test_behaviour_only(tmp_path, fakes):
     assert "Running" not in rd and "ExpLog" in ds[0, 0]
     with pytest.raises(ValueError, match="chans_to_include"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd"])
-    with pytest.raises(NotImplementedError):
-        generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".eye"],
+    with pytest.raises(NotImplementedError, match="vid"):
+        generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".vid"],
                            chans_to_include=[0])
 
 
@@ -149,6 +157,167 @@ def test_two_photon(tmp_path, fakes):
     assert rd.session == ["fb", "fb"] and site.rd[0, 1].timepoint == 2
     with pytest.raises(ValueError, match="raw_data_dir"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
+
+
+def eye_video(path, images, start_ms, step_ms=50):
+    """``images`` as in ``idata`` (x, y, n). The meta values 3 and 4 are the whisker position."""
+    x, y, n = images.shape
+    with open(path, "wb") as fh:
+        for k in range(n):
+            fh.write(np.array([0, start_ms + k * step_ms, 10 + k, 20 + k, x, y, 0, 0, 0], "<f8").tobytes())
+            fh.write(images[:, :, k].astype("u1").tobytes(order="F"))
+
+
+def tongue_video(path, images, start_ms, step_ms=50):
+    """``images`` as in ``ldata`` (x, y, n), 16 bit."""
+    x, y, n = images.shape
+    with open(path, "wb") as fh:
+        for k in range(n):
+            fh.write(np.array([0, start_ms + k * step_ms, y, x], "<f8").tobytes())
+            fh.write(images[:, :, k].astype("<i2").tobytes())
+
+
+def pupil(centres, shape=(60, 70), radius=8):
+    r, c = np.ogrid[: shape[0], : shape[1]]
+    return np.stack([np.where((r - a) ** 2 + (c - b) ** 2 < radius**2, 20, 200) for a, b in centres], axis=2)
+
+
+@pytest.fixture
+def cameras(tmp_path, fakes):
+    """Experiment 800 (stacks 800, 801) with two layers and all videos, 802 without any."""
+    raw, adir = tmp_path / "raw", tmp_path / "adata"
+    folder = raw / PI / MOUSE
+    folder.mkdir(parents=True)
+    (adir / PI / MOUSE).mkdir(parents=True)
+    rng = np.random.default_rng(1)
+    videos = {}
+    for exp, sids in {800: [800, 801], 802: [802]}.items():
+        for sid in sids:
+            g = galvo(6)
+            shutter = np.zeros(g.size)
+            shutter[30:-20] = 5
+            write_lvd(folder / f"S1-T{sid}.lvd", np.vstack((shutter, g)))
+            write_ach(folder / f"S1-T{sid}.ach", ["Shutter", "FrameGalvo"])
+            (folder / f"S1-T{sid}_ch525.bin").write_bytes(np.zeros(2 + 6 * 12, "<i2").tobytes())
+        (folder / f"S1-T{exp}_ch525.ini").write_text("[main]\npiezo.nbrlayers = 2\n")
+        n = 6 * len(sids)
+        rois = struct_array([MatStruct(indices=np.array([[1.0]]), activity=np.arange(n / 2).reshape(-1, 1) + k)
+                             for k in (1, 5)])
+        half = np.zeros((1, n // 2))
+        save_mat(adir / PI / MOUSE / f"Adata-S1-T{exp}.mat",
+                 {"ROIs": _cell(rois, rois), "template": _cell(*[np.ones((4, 3))] * 2),
+                  "act_map": _cell(*[np.zeros((4, 3))] * 2), "dx": _cell(half, half), "dy": _cell(half, half),
+                  "nbr_frames": np.full((1, len(sids)), 6.0),
+                  "fnames": _cell(*[f"S1-T{s}_ch525.bin" for s in sids])})
+    for sid, first in ((800, 5000), (801, 90000)):
+        eye = pupil(np.c_[28 + rng.integers(0, 3, 20), 33 + rng.integers(0, 3, 20)])
+        right = pupil(np.c_[30 + rng.integers(0, 3, 20), 36 + rng.integers(0, 3, 20)])
+        tongue = np.full((40, 12, 20), 10)
+        tongue[-10:, :, ::3] = 300  # above 255: MATLAB's uint8 array saturates
+        videos[sid] = eye, right, tongue
+        eye_video(folder / f"S1-T{sid}.eye", eye, first)
+        eye_video(folder / f"S1-T{sid}.eyeR", right, first)
+        tongue_video(folder / f"S1-T{sid}.ton", tongue, first)
+    return folder, raw, adir, exp_log([800, 801, 802], [800, 800, 802]), videos
+
+
+def test_load_exp_camera_files(cameras):
+    folder, raw, adir, el, videos = cameras
+    ws = load_exp(800, [".eye", ".eyeR", ".ton"], el, raw_data_dir=raw, adata_dir=adir)
+    for name, i in (("idata", 0), ("idataR", 1)):
+        np.testing.assert_array_equal(ws[name], np.concatenate([videos[800][i], videos[801][i]], axis=2))
+        assert ws[name].dtype == np.uint8
+    tongue = np.concatenate([videos[800][2], videos[801][2]], axis=2)
+    assert ws.ldata.dtype == np.uint8 and ws.ldata.max() == 255
+    np.testing.assert_array_equal(ws.ldata, np.minimum(tongue, 255))
+    np.testing.assert_array_equal(ws.nbr_iframes, [[20, 20]])
+    n_aux = ws.aux_data.shape[1] // 2
+    # the first image at the shutter opening of its own stack, then every 50 ms (MATLAB: opening + 1)
+    np.testing.assert_array_equal(ws.iframe_times, np.r_[32 + 50 * np.arange(20), n_aux + 32 + 50 * np.arange(20)][None])
+    np.testing.assert_array_equal(ws.lframe_times, ws.iframe_times)
+    assert ws.imeta_data.shape == (9, 40) and ws.lmeta_data.shape == (4, 40)
+
+    tongue_video(folder / "S1-T800.vid", tongue[:, :, :20], 0)  # one stack has none
+    with pytest.warns(UserWarning, match="S1-T801.vid not found"):
+        ws = load_exp(800, [".vid"], el, raw_data_dir=raw, adata_dir=adir)
+    assert "vdata" not in ws and "aux_data" in ws
+    tongue_video(folder / "S1-T801.vid", tongue[:35, :10, :20], 0)  # another size
+    ws = load_exp(800, [".vid"], el, raw_data_dir=raw, adata_dir=adir)
+    assert ws.vdata.shape == (40, 12, 40) and ws.vdata.dtype == np.int16 and ws.vdata.max() == 300
+    np.testing.assert_array_equal(ws.vdata[:35, :10, 20:], tongue[:35, :10, :20])
+    assert not ws.vdata[35:, :, 20:].any() and not ws.vdata[:, 10:, 20:].any()
+
+    (folder / "S1-T801.eye").write_bytes(b"broken")
+    with pytest.warns(UserWarning, match="S1-T801.eye cannot be read"):
+        assert "idata" not in load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)
+
+
+def test_load_exp_camera_times(cameras):
+    folder, raw, adir, el, _ = cameras
+    aux = np.zeros((2, 500))
+    aux[0, 30:480] = 5
+    write_lvd(folder / "S1-T800.lvd", aux, scan_rate=2000.0)
+    (folder / "S1-T800.ach").write_text(
+        '[main]\nauxrec.scanrate = "2000"\nauxrec.channel0 = "Shutter"\nauxrec.channel1 = "FrameGalvo"\n')
+    with pytest.warns(UserWarning, match="2000 samples per second"):
+        load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)
+    write_lvd(folder / "S1-T800.lvd", np.zeros((2, 500)))  # one opening for two stacks
+    write_ach(folder / "S1-T800.ach", ["Shutter", "FrameGalvo"])
+    with pytest.warns(UserWarning, match="shutter openings"):
+        ws = load_exp(800, [".eye"], el, raw_data_dir=raw, adata_dir=adir)
+    assert ws.idata.shape[2] == 40 and ws.iframe_times.size == 0
+
+
+def test_metafile_with_camera_files(cameras):
+    _, raw, adir, el, _ = cameras
+    types = ["525.ini", ".lvd", ".ach", ".eye", ".eyeR", ".ton"]
+    with pytest.warns(UserWarning, match="S1-T802.eye not found"):
+        pm = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=types,
+                                chans_to_include=["Shutter"], uuid="u")
+    rd = pm[0, 0].rd
+    assert rd.shape == (2, 2)
+    ws = load_exp(800, types, el, raw_data_dir=raw, adata_dir=adir)
+    times = get_iframe_times(ws.imeta_data, ws.aux_data[0], [20, 20]).iframe_times
+    for side in ("", "R"):
+        found = find_saccades(np.array(ws["idata" + side]))
+        want = map_eye_data_to_frame_times(found.pupil_diam, found.pupil_pos, found.blink, found.facial_mov,
+                                           ws["imeta_data" + side][2:4], ws.frame_times, times)
+        for zl in (0, 1):
+            for name in ("pupil_diam", "pupil_pos", "blink", "facial_mov", "whisker_pos"):
+                np.testing.assert_array_equal(rd[zl, 0][name + side], getattr(want, name)[:, zl::2])
+                assert rd[zl, 1][name + side].shape == (0, 0)  # not the video of the experiment before
+    assert rd[0, 0].pupil_diam.shape == (1, 6) and rd[0, 0].pupil_pos.shape == (2, 6)
+    # by hand: which image was the closest one to each frame of the first layer
+    image = [int(np.argmin(np.abs(np.r_[32 + 50 * np.arange(20), ws.aux_data.shape[1] // 2 + 32 + 50 * np.arange(20)] - t)))
+             for t in ws.frame_times[::2]]
+    np.testing.assert_array_equal(rd[0, 0].whisker_pos, [[10 + k % 20 for k in image], [20 + k % 20 for k in image]])
+    # lick: brightness of the lowest 31 rows, for the frames of all layers (as MATLAB)
+    assert rd[0, 0].lick.shape == (1, 12)
+    np.testing.assert_array_equal(rd[0, 0].lick, rd[1, 0].lick)
+    bright, dark = (10 * 255 + 21 * 10) / 31, 10
+    first = [int(np.argmin(np.abs(31 + 50 * np.arange(20) - t))) for t in ws.frame_times[:6]]
+    np.testing.assert_allclose(rd[0, 0].lick[0, :6], [dark if k % 3 else bright for k in first])
+    assert rd[0, 1].lick.shape == (0, 0)
+
+
+def test_metafile_with_a_too_small_eye_video(cameras):
+    folder, raw, adir, el, _ = cameras
+    for sid in (800, 801):
+        eye_video(folder / f"S1-T{sid}.eye", np.zeros((20, 30, 5)), 0)
+    with pytest.raises(ValueError, match="ExpID 800, .eye: idata must be at least 50 x 50"):
+        generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw,
+                           file_types=["525.ini", ".lvd", ".eye"], chans_to_include=[0])
+
+
+def test_lick_functions():
+    aux = np.zeros((1, 100))
+    aux[0, 10:50] = aux[0, 60:90] = 5
+    lmeta = np.array([[0.0] * 3, [1000, 1010.6, 1020.2], [0] * 3, [0] * 3])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux), [10, 21, 30])  # MATLAB: sample 10 is the last closed one
+    with pytest.raises(ValueError, match="shutter"):
+        get_lick_times(lmeta, np.zeros((1, 100)))
+    with pytest.raises(ValueError, match="31 rows"):
+        lick_times_video(np.zeros((30, 5, 2)))
 
 
 def test_spines(tmp_path):

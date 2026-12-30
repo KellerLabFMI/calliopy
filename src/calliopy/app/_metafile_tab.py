@@ -45,6 +45,7 @@ from ._metafiles import (
     list_metafiles,
     metafile_dir,
     read_metafile,
+    without_video,
 )
 from ._session import SELECT_USER
 
@@ -297,7 +298,7 @@ class MetafileTab(QWidget):
             files, channels = new.suggested()
             text = "What should be in the metafile? The images themselves (.bin, .wid) are usually left out."
             if new.not_read:
-                text += f"\n\nLeft out, because calliopy cannot read them yet: {', '.join(new.not_read)}"
+                text += f"\n\nLeft out, because nothing from them goes into a metafile yet: {', '.join(new.not_read)}"
             lists = [Choice("Types of files", new.file_types, files)]
             if new.channels:
                 lists.append(Choice("Aux channels", new.channels, channels, needed=False))
@@ -326,6 +327,10 @@ class MetafileTab(QWidget):
                 self.loaded = name, proj_meta
                 log.info("Saved metafile: %s", name)
                 self.reload(name)
+                missing = without_video(proj_meta)
+                if missing:
+                    text = f"{name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
+                    self.win.dialogs.msgbox(title, "\n".join([text, *missing]), "warn")
 
             def failed(err):  # making it took long: do not lose it
                 text = f"{name} was not saved: {err}"

@@ -259,7 +259,9 @@ def find_saccades(idata) -> FindSaccadesResult:
         st[h - 50 :, :50, :],
         st[h - 50 :, w - 50 :, :],
     )
-    fm = np.stack([_saturating_frame_diff(c).sum(axis=0).sum(axis=0) for c in corners], axis=1)
+    step = 1000  # images at a time: the corners of a long video as float64 are several GB
+    fm = np.stack([np.concatenate([_saturating_frame_diff(c[:, :, k : k + step + 1]).sum(axis=0).sum(axis=0)
+                                   for k in range(0, max(t - 1, 1), step)]) for c in corners], axis=1)
     facial = np.concatenate([fm.mean(axis=1), [0.0]]).reshape(-1, 1)
     return FindSaccadesResult(
         sacc, pupil_diam.reshape(-1, 1), pupil_pos, blink.reshape(-1, 1), facial
@@ -464,6 +466,22 @@ class EyeDataAtFrames(NamedTuple):
     whisker_pos: np.ndarray
 
 
+def nearest_frames(frame_times, iframe_times) -> np.ndarray:
+    """For each of ``frame_times``, the 0-based index of the closest ``iframe_times`` (the first one on ties)."""
+    ft = np.asarray(frame_times, dtype=np.float64).ravel(order="F")
+    it = np.asarray(iframe_times, dtype=np.float64).ravel(order="F")
+    if it.size == 0:
+        raise ValueError("iframe_times must not be empty")
+    it_cmp = np.where(np.isnan(it), np.inf, it)
+    idx = np.empty(ft.size, dtype=np.int64)
+    chunk = max(1, int(2**22 // it.size))
+    for s in range(0, ft.size, chunk):
+        d = np.abs(it_cmp[None, :] - ft[s : s + chunk, None])
+        d = np.where(np.isnan(d), np.inf, d)
+        idx[s : s + chunk] = np.argmin(d, axis=1)
+    return idx
+
+
 def map_eye_data_to_frame_times(
     pupil_diam, pupil_pos, blink, facial_mov, whisker_pos, frame_times, iframe_times
 ) -> EyeDataAtFrames:
@@ -489,17 +507,7 @@ def map_eye_data_to_frame_times(
         float64 rows ``(1, n_frames)`` for ``pupil_diam``, ``blink``, ``facial_mov`` and
         ``(2, n_frames)`` for ``pupil_pos``, ``whisker_pos``, as MATLAB.
     """
-    ft = np.asarray(frame_times, dtype=np.float64).ravel(order="F")
-    it = np.asarray(iframe_times, dtype=np.float64).ravel(order="F")
-    if it.size == 0:
-        raise ValueError("iframe_times must not be empty")
-    it_cmp = np.where(np.isnan(it), np.inf, it)
-    idx = np.empty(ft.size, dtype=np.int64)
-    chunk = max(1, int(2**22 // it.size))
-    for s in range(0, ft.size, chunk):
-        d = np.abs(it_cmp[None, :] - ft[s : s + chunk, None])
-        d = np.where(np.isnan(d), np.inf, d)
-        idx[s : s + chunk] = np.argmin(d, axis=1)
+    idx = nearest_frames(frame_times, iframe_times)
 
     def vec(a):
         return np.asarray(a, dtype=np.float64).ravel(order="F")[idx].reshape(1, -1)

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from ._site import Site
 
 __all__ = ["DESCRIBED", "NOT_DESCRIBED", "NO_FILE", "PLACES", "Metafile", "MetafileList", "NewMetafile", "first_description",
-           "list_metafiles", "metafile_dir", "read_metafile", "save_summary"]
+           "list_metafiles", "metafile_dir", "read_metafile", "save_summary", "without_video"]
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +45,21 @@ PLACES = ("recordinglocation", "stimulationlocation", "paradigm", "marker")
 """Fields that offer the values in use."""
 
 NO_SUMMARY = "Load the file first to get a summary of it here"
-NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, ".vid3")
-"""File types that :func:`calliopy.projmeta.generate_proj_meta` cannot read yet."""
+NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, "sec.eye", ".run", ".vid", ".vid2", ".vid3")
+"""File types from which :func:`calliopy.projmeta.generate_proj_meta` takes nothing."""
+
+_CAMERA_FIELDS = {"pupil_diam": ".eye", "pupil_diamR": ".eyeR", "lick": ".ton"}
+
+
+def without_video(proj_meta: np.ndarray) -> list[str]:
+    """The experiments whose fields from a chosen camera file are empty, one text per type of file."""
+    missing: dict[str, list[str]] = {}
+    for site in np.ravel(proj_meta):
+        for exp_id, rd in zip(np.ravel(site.get("ExpGroup", ())), np.atleast_2d(site["rd"])[0], strict=False):
+            for name, ending in _CAMERA_FIELDS.items():
+                if name in rd and not np.size(rd[name]):
+                    missing.setdefault(ending, []).append(str(int(exp_id)))
+    return [f"{ending}: ExpID {', '.join(ids)}" for ending, ids in missing.items()]
 
 
 @dataclass

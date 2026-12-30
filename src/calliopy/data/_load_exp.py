@@ -10,8 +10,20 @@ from pathlib import Path
 import numpy as np
 
 from ..explog import as_exp_log, get_exp_log, read_info_from_exp_log
-from ..io import Adata, MatStruct, load_lvd, load_wcp, load_wid_data, parse_ach, read_ini, read_tif
+from ..io import (
+    Adata,
+    MatStruct,
+    load_eye_monitor_data,
+    load_lvd,
+    load_vid_data,
+    load_wcp,
+    load_wid_data,
+    parse_ach,
+    read_ini,
+    read_tif,
+)
 from ..preprocessing import get_frame_times
+from ..twophoton import get_iframe_times
 from ..widefield import frame_times_widefield
 from ..widefield._frames import shift_data
 from ._files import get_adata_filename
@@ -22,9 +34,57 @@ __all__ = ["LOAD_EXP_DEFERRED_FTYPES", "load_exp"]
 log = logging.getLogger(__name__)
 
 LOAD_EXP_DEFERRED_FTYPES = (
-    "EEG.dat", ".run", ".vid", ".vid2", ".avi", "min.avi", "min.csv", ".eye", "sec.eye", ".eyeR", ".ton",
+    "EEG.dat", ".avi", "min.avi", "min.csv",
 )
 """File types of ``load_exp.m`` whose branches are not ported yet."""
+
+_VIDEOS = {
+    ".run": ("rdata", "rmeta_data", "rframe_times", "nbr_rframes"),
+    ".vid": ("vdata", "vmeta_data", "vframe_times", "nbr_vframes"),
+    ".vid2": ("v2data", "v2meta_data", "v2frame_times", "nbr_v2frames"),
+    ".eye": ("idata", "imeta_data", "iframe_times", "nbr_iframes"),
+    ".eyeR": ("idataR", "imeta_dataR", "iframe_timesR", "nbr_iframesR"),
+    ".ton": ("ldata", "lmeta_data", "lframe_times", "nbr_lframes"),
+}
+"""Camera files and the names that MATLAB gives to images, meta values, times and numbers of images."""
+
+
+def _read_video(aux_files, ending: str):
+    """Images, meta values and number of images per stack, or None if a stack has no readable video."""
+    images, metas = [], []
+    for f in aux_files:
+        path = Path(f[:-4] + ending)
+        if ending == ".eye" and not path.is_file() and Path(f[:-4] + "sec.eye").is_file():
+            path = Path(f[:-4] + "sec.eye")
+        if not path.is_file():
+            warnings.warn(f"{path.name} not found: no {ending} data for this experiment", stacklevel=3)
+            return None
+        log.info("loading file %s from data directory", path.name)
+        try:
+            data, meta = load_eye_monitor_data(path) if ending in (".eye", ".eyeR") else load_vid_data(path)
+        except ValueError as err:
+            warnings.warn(f"{path.name} cannot be read: no {ending} data for this experiment ({err})", stacklevel=3)
+            return None
+        if ending == ".ton":  # MATLAB puts the int16 images into a uint8 array, which saturates
+            data = np.clip(data, 0, 255).astype(np.uint8)
+        images.append(data)
+        metas.append(meta)
+    if not images or not all(m.shape[1] for m in metas):
+        warnings.warn(f"no images in the {ending} files of this experiment", stacklevel=3)
+        return None
+    counts = [m.shape[1] for m in metas]
+    if len(images) == 1:
+        data = images[0]
+    else:
+        if len({d.shape[:2] for d in images}) > 1:
+            log.warning("sizes of the %s images don't match - smaller ones are filled up with 0", ending)
+        size = [max(d.shape[k] for d in images) for k in (0, 1)]
+        data = np.zeros((*size, sum(counts)), dtype=images[0].dtype.newbyteorder("="), order="F")
+        o = 0
+        for d in images:
+            data[: d.shape[0], : d.shape[1], o : o + d.shape[2]] = d
+            o += d.shape[2]
+    return data, np.concatenate(metas, axis=1), counts
 
 
 def _adata_get(adata, name):
@@ -77,7 +137,9 @@ def load_exp(
     base or caller workspace; here they are returned in a :class:`MatStruct` under the same
     names (``data``, ``sec_data``, ``frame_times``, ``aux_data``, ``aux_names``,
     ``aux_scanrate``, ``ach``, ``wcp_data``, ``wcp_scanrate``, ``tif_data``,
-    ``mean_data``, ``mouse_id``, ``userID``, ``adata_dir`` and the adata fields ``dx``,
+    ``mean_data``, ``mouse_id``, ``userID``, ``adata_dir``, for each camera file its images, meta
+    values, image times and images per stack, for example ``idata``, ``imeta_data``,
+    ``iframe_times``, ``nbr_iframes``, and the adata fields ``dx``,
     ``dy``, ``nbr_frames``, ``template``, ``act_map``, ``template_sec``, ``ROIs``, ``owl``).
 
     Parameters
@@ -86,7 +148,8 @@ def load_exp(
         Experiment ID.
     load_ftypes : sequence of str
         File types as in MATLAB: '.bin' (or '<channel number>.bin'), '.ini', '.lvd', '.ach',
-        '.wcp', '.wii', '.wid', '.tif' suffixes, 'owl.avi'. The types in
+        '.wcp', '.wii', '.wid', '.tif' suffixes, 'owl.avi', and the camera files '.eye',
+        '.eyeR', '.ton', '.run', '.vid', '.vid2'. The types in
         :data:`LOAD_EXP_DEFERRED_FTYPES` raise ``NotImplementedError``.
     exp_log : ExpLog, optional
         Default: :func:`calliopy.explog.get_exp_log` (cached table).
@@ -109,7 +172,9 @@ def load_exp(
     -------
     MatStruct
         The loaded variables. ``frame_times`` are 1-based sample indices into ``aux_data``
-        (stored-value convention).
+        (stored-value convention). The times of camera images are ``(1, n)`` and as in
+        :func:`calliopy.twophoton.get_iframe_times`. The images of an experiment with one
+        stack are a read-only memory map.
 
     Raises
     ------
@@ -129,6 +194,14 @@ def load_exp(
     - Directories, channels and ``noregister`` are arguments; nothing is read from the base
       workspace and nothing is written to an error log (critical warnings are
       ``warnings.warn``).
+    - Camera files: if a stack has none, or it cannot be read, none of the variables is returned,
+      with a warning (MATLAB: a message; an unreadable '.eyeR', '.ton' or '.vid' file is an error).
+      If the shutter openings do not match the stacks, the times are empty, as in MATLAB, with a
+      warning. 'sec.eye' is read where there is no '.eye' (MATLAB finds it, then opens '.eye').
+    - Kept from MATLAB: the times of camera images are in ms, so they fit the aux samples only at a
+      scan rate of 1000 Hz. At other rates there is a warning.
+    - With ``mean_data`` in the adata file no camera file is read; MATLAB still tries '.eyeR' and
+      '.ton' and fails, because it has no aux data then.
     - Requesting '.ini' also loads the aux data, which its frame-time step needs (MATLAB
       crashes when '.ini' is requested alone).
     - Kept from MATLAB: ``ach.auxrec.channel<k>`` is the label of the channel; the lines with
@@ -160,7 +233,10 @@ def load_exp(
     load_owl = any("owl.avi" in f for f in ft)
     if load_wid:
         load_wii = True
-    if load_2p or load_2p_sec or load_wii or load_ini:
+    videos = [ending for ending in _VIDEOS if ending in ft]
+    if "sec.eye" in ft and ".eye" not in videos:
+        videos.append(".eye")
+    if load_2p or load_2p_sec or load_wii or load_ini or videos:
         load_aux = True
     if load_2p or load_2p_sec:
         load_ini = True
@@ -181,6 +257,7 @@ def load_exp(
         adata = Adata(Path(adata_dir) / user_id / mouse_id / adata_file)
         if _has(adata, "mean_data"):
             load_2p = load_2p_sec = load_aux = False
+            videos = []
             out.mean_data = adata["mean_data"]
         out.mouse_id = mouse_id
         out.userID = user_id
@@ -297,6 +374,22 @@ def load_exp(
         out.data = [wid.wid_data]
         if np.shape(wid.wid_data)[2] != np.size(out.frame_times):
             log.warning("Nbr of frames in data and in lvd don't match - investigate")
+
+    for ending in videos:
+        read = _read_video(aux_files, ending)
+        if read is None:
+            continue
+        data, meta, counts = read
+        try:
+            times = get_iframe_times(meta, out.aux_data[0], counts).iframe_times
+        except ValueError as err:
+            warnings.warn(f"{ending}: no image times ({err})", stacklevel=2)
+            times = np.zeros((0, 0))
+        if out.aux_scanrate != 1000:
+            warnings.warn(f"{ending}: the image times are in ms, but the aux data have {out.aux_scanrate:g} samples "
+                          "per second; they do not fit together", stacklevel=2)
+        for name, value in zip(_VIDEOS[ending], (data, meta, times, np.array([counts], dtype=np.float64)), strict=True):
+            out[name] = value
 
     if load_tif:
         suffix = next(f for f in ft if ".tif" in f)

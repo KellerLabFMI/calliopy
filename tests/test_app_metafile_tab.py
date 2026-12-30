@@ -176,7 +176,7 @@ def raw_site(tmp_path, fakes):  # noqa: F811
     for stack, names in zip(table["stackid"], (["Running", "Shutter", "Lick"], ["Running", "Shutter", "Licks"])):
         write_lvd(folder / f"S1-T{stack}.lvd", np.vstack([np.linspace(0, 4, 400)] * 3))
         write_ach(folder / f"S1-T{stack}.ach", names)
-    for name in ("S1-T30.eye", "S1-T30.bin", "S1-T30.wid-DELETE"):  # files are looked for by ExpID
+    for name in ("S1-T30.eye", "S1-T30.vid", "S1-T30.bin", "S1-T30.wid-DELETE"):  # files are looked for by ExpID
         (folder / name).write_bytes(b"")
     client = Client(table)
     return Site(tmp_path / "raw", tmp_path / "adata", connection=client, saves=Saves(client))
@@ -197,8 +197,8 @@ def test_new_metafile(open_tab, raw_site):
     assert not errors(tab.win), tab.win.dialogs.calls
     assert asked[0][1][0].items == ["3   (2 experiments)"]
     text, (types, channels), _, entry = asked[1]
-    assert ".eye" in text and ".eye" not in types.items and types.items == [".ach", ".bin", ".lvd"]
-    assert types.chosen == [".ach", ".lvd"]
+    assert ".vid" in text and ".vid" not in types.items and types.items == [".ach", ".bin", ".eye", ".lvd"]
+    assert types.chosen == [".ach", ".eye", ".lvd"]
     assert channels.items == ["Running", "Shutter", "Lick"] and channels.chosen == ["Running", "Lick"]
     assert "PRA_3_meta.mat" in entry
     name = "PRA_3_first_meta.mat"
@@ -207,6 +207,9 @@ def test_new_metafile(open_tab, raw_site):
     assert [str(s.projID) for s in made.ravel()] and "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0]
     assert (folder / "pm_info" / "PRA_3_first_meta.txt").is_file()
     assert tab.selected.name == name and tab.selected.state == "not described" and "animals" in tab._text()
+
+    (_, _, text, kind), = [c for c in tab.win.dialogs.calls if c[0] == "msgbox"]  # the .eye file is empty
+    assert kind == "warn" and ".eye: ExpID 10, 30" in text and ".ton" not in text
 
     before = (folder / name).stat().st_mtime_ns  # the same again: asked, and not replaced
     tab.on_new()
