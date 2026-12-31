@@ -241,7 +241,8 @@ def _czi_thumbnail(path: Path) -> bytes | None:
 def read_preview(image: ImageSet) -> np.ndarray | None:
     """A small picture of an image, (rows, columns) or (rows, columns, 3) in ``uint8``; None if there is none for this format.
 
-    Of several planes the middle one, of several channels the first. The brightness is stretched, so it says nothing about the intensity.
+    Of several planes the middle one, of several channels the first. The brightness of TIFF files and of dark
+    thumbnails is stretched, so it says nothing about the intensity.
     """
     main = next((f for f in image.files if f.suffix.lower() in (*TIFFS, ".czi", ".png", ".jpg", ".jpeg")), None)
     if main is None:
@@ -257,7 +258,12 @@ def read_preview(image: ImageSet) -> np.ndarray | None:
         source = io.BytesIO(data)
     with Image.open(source) as picture:
         picture.thumbnail((PREVIEW, PREVIEW))
-        return np.asarray(picture.convert("RGB"))
+        rgb = picture.convert("RGB")
+        if source is not main:  # thumbnails of fluorescence scans are almost black; grey, because stretching brings out a tint
+            grey = np.asarray(rgb.convert("L"), dtype=np.float32)
+            if 0 < (high := np.percentile(grey, 99.9)) < 128:
+                return (np.clip(grey / high, 0, 1) * 255).astype(np.uint8)
+        return np.asarray(rgb)
 
 
 def _tiff_preview(path: Path) -> np.ndarray | None:

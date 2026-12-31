@@ -17,7 +17,7 @@ XML = """<ImageDocument><Metadata><Information><Document><CreationDate>2026-11-0
 <SizeX>2000</SizeX><SizeY>1000</SizeY><AcquisitionDateAndTime>{}</AcquisitionDateAndTime></Image></Information></Metadata></ImageDocument>"""
 
 
-def write_czi(path, time="2026-11-03T14:05:06.1234567", thumbnail=True):
+def write_czi(path, time="2026-11-03T14:05:06.1234567", thumbnail=True, brightness=200):
     """The parts of a .czi file that are read, as in Zeiss's description of the format: no image data."""
     Image = pytest.importorskip("PIL.Image")
 
@@ -27,7 +27,9 @@ def write_czi(path, time="2026-11-03T14:05:06.1234567", thumbnail=True):
     xml = XML.format(time).encode()
     metadata = segment(b"ZISRAWMETADATA", struct.pack("<ii", len(xml), 0), xml)
     jpeg = io.BytesIO()
-    Image.fromarray(np.full((50, 100, 3), 200, np.uint8)).save(jpeg, "JPEG")
+    picture = np.zeros((50, 100, 3), np.uint8)
+    picture[:, 50:] = brightness
+    Image.fromarray(picture).save(jpeg, "JPEG")
     attachment = segment(b"ZISRAWATTACH", struct.pack("<i", jpeg.tell()), jpeg.getvalue())
     at = 288 + len(metadata)
     entry = struct.pack("<2s10xqi16s8s80s", b"A1", at, 0, b"", b"JPG", b"Thumbnail")
@@ -71,6 +73,14 @@ def test_czi(tmp_path):
     write_czi(tmp_path / "scan.czi", time="", thumbnail=False)
     assert read_image_info(one(tmp_path)).time == datetime.datetime(2026, 11, 2, 9)  # when the document was made
     assert read_preview(one(tmp_path)) is None
+
+
+def test_dark_czi_preview_is_made_brighter(tmp_path):
+    write_czi(tmp_path / "scan.czi", brightness=(20, 10, 40))
+    picture = read_preview(one(tmp_path))
+    assert picture.shape == (50, 100) and picture[:, 60:].min() > 230 and picture[:, :40].max() < 30
+    write_czi(tmp_path / "scan.czi", brightness=0)
+    assert not read_preview(one(tmp_path)).any()
 
 
 def test_tiff(tmp_path):
