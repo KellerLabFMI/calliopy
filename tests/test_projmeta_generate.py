@@ -146,7 +146,8 @@ def test_two_photon(tmp_path, fakes):
     assert rd.fnames.tolist() == [["S1-T800_ch525.bin", "S1-T801_ch525.bin"]]
     assert rd.act.shape == (2, 12) and "spks" not in rd
     cur = np.arange(12.0) + 1 + 10
-    np.testing.assert_allclose(rd.act[0], cur / np.median(cur))
+    np.testing.assert_allclose(rd.act[0], cur / np.median(cur), rtol=6e-8)
+    assert rd.act.dtype == np.float32
     assert rd.ROIinfo[0, 0].F0 == np.median(cur)
     np.testing.assert_array_equal(rd.nbr_frames, [[6, 6]])
     ft = rd.frame_times
@@ -157,6 +158,33 @@ def test_two_photon(tmp_path, fakes):
     assert rd.session == ["fb", "fb"] and site.rd[0, 1].timepoint == 2
     with pytest.raises(ValueError, match="raw_data_dir"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
+
+
+def test_two_photon_activity_is_calculated_in_double_and_stored_in_single_precision(tmp_path, fakes, monkeypatch):
+    seen = []
+    monkeypatch.setattr(calliopy.analysis, "act2spks", lambda act: seen.append(act.dtype) or act * 2, raising=False)
+    raw, adir = tmp_path / "raw", tmp_path / "adata"
+    for folder in (raw, adir):
+        (folder / PI / MOUSE).mkdir(parents=True)
+    g = galvo(6)
+    write_lvd(raw / PI / MOUSE / "S1-T800.lvd", np.vstack((np.arange(g.size) * 0.01, g)))
+    write_ach(raw / PI / MOUSE / "S1-T800.ach", ["Running", "FrameGalvo"])
+    with open(raw / PI / MOUSE / "S1-T800_ch525.bin", "wb") as fh:
+        fh.write(np.array([4, 3], "<i2").tobytes() + np.zeros(6 * 12, "<i2").tobytes())
+    (raw / PI / MOUSE / "S1-T800_ch525.ini").write_text("[main]\npiezo.nbrlayers = 1\n")
+    trace = np.array([[100.1, 200.7, 300.3, 100.9, 150.5, 120.3]]).T
+    rois = struct_array([MatStruct(indices=np.array([[1.0]]), activity=trace, activity_fissa_corrected=trace) for _ in range(2)])
+    save_mat(adir / PI / MOUSE / "Adata-S1-T800.mat",
+             {"ROIs": _cell(rois), "template": _cell(np.ones((4, 3))), "act_map": _cell(np.zeros((4, 3))),
+              "dx": _cell(np.zeros((1, 6))), "dy": _cell(np.zeros((1, 6))), "nbr_frames": np.full((1, 1), 6.0),
+              "fnames": _cell("S1-T800_ch525.bin")})
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log([800], [800]), adata_dir=adir, raw_data_dir=raw, raw_act=True,
+                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0])
+    rd = pm[0, 0].rd[0, 0]
+    assert [rd[k].dtype for k in ("act", "act_raw", "act_fissa", "spks")] == [np.float32] * 4
+    assert seen == [np.float64]
+    np.testing.assert_allclose(rd.act_raw[0], trace[:, 0], rtol=6e-8)
+    np.testing.assert_allclose(rd.spks, (rd.act.astype(float) - 1) * 2, atol=1e-6)
 
 
 def test_owl_and_one_roi(tmp_path, fakes):
@@ -184,7 +212,7 @@ def test_owl_and_one_roi(tmp_path, fakes):
     first, second = pm[0, 0].rd[0]
     assert first.owl.x == 1 and np.size(second.owl) == 0  # MATLAB: the values of the first one
     cur = np.arange(6.0) + 10
-    np.testing.assert_allclose(first.act, [cur / np.median(cur)])  # MATLAB: "No ROIs selected"
+    np.testing.assert_allclose(first.act, [cur / np.median(cur)], rtol=6e-8)  # MATLAB: "No ROIs selected"
     assert np.size(second.act) == 0
 
 

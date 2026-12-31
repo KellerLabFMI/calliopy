@@ -830,6 +830,9 @@ def generate_proj_meta(
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
     - The MetaInfo sheet and the project defaults are arguments (MATLAB reads
       ``MetaInfo-<proj>.xlsx`` and ``ProjectDefaults_<proj>``).
+    - Two-photon ``act``, ``act_raw``, ``act_fissa`` and ``spks`` are in single precision, as widefield
+      activity is in MATLAB too (MATLAB: double, more than twice the space). They are calculated in
+      double precision and rounded at the end, by at most 6e-8 of the value.
     - ``act2spks`` (spike estimation) is used when :mod:`calliopy.analysis` provides it;
       otherwise ``spks`` is left out with a log message, as MATLAB does when it fails.
     - Without an adata file for the first experiment the project is not treated as spine
@@ -1024,13 +1027,13 @@ def generate_proj_meta(
                                                dtype=object).reshape(1, -1)
                         if no_rois[zl] == 0:
                             res = get_smoothed_rois(orig["ROIs"][zl])
-                            r["act"], r["ROIinfo"] = res.act, res.roi_info
+                            r["act"], r["ROIinfo"] = res.act.astype(np.float32), res.roi_info
                             if res.act_fissa.size:
-                                r["act_fissa"] = res.act_fissa
+                                r["act_fissa"] = res.act_fissa.astype(np.float32)
                             if raw_act:
-                                r["act_raw"] = np.vstack([np.ravel(x["activity"]) for x in elements(orig["ROIs"][zl])])
+                                r["act_raw"] = np.vstack([np.ravel(x["activity"]) for x in elements(orig["ROIs"][zl])]).astype(np.float32)
                             try:
-                                r["spks"] = analysis("act2spks")(res.act - 1)
+                                r["spks"] = np.asarray(analysis("act2spks")(res.act - 1)).astype(np.float32)
                             except Exception as err:  # noqa: BLE001 - MATLAB: try/catch with a message
                                 log.info("Spike estimation failed - see act2spks for documentation (%s)", err)
                         r["dx"] = orig["dx"][zl]
