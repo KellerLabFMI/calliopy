@@ -38,7 +38,7 @@ def make_exp_log() -> MatStruct:
         datadeleted=np.array([0, 0, 0, 0, 0, 1]),
         paradigm=obj("", "", "", "", "", ""),
         siteid=np.array([100, 100, 100, 103, 104, 103]),
-        analysiscode=obj("1", "1", "1", "2", "1", "1"),
+        expgroupcode=obj("1", "1", "1", "2", "1", "1"),
         rawdatastatus=np.array([3, 3, 2, 1, 0, 0]),
         animalid=obj("AA_240101_001", "AA_240101_001", "AA_240101_001", "AA_240101_002", "AA_240101_003",
                      "AA_240101_002"),

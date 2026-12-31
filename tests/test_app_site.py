@@ -24,7 +24,7 @@ def _exp_log():
         "datadeleted": np.zeros(5, dtype=int),
         "paradigm": _obj([""] * 5),
         "siteid": np.array([10, 10, 20, 30, 40]),
-        "analysiscode": _obj(["1", "1", "", "", ""]),
+        "expgroupcode": _obj(["1", "1", "", "", ""]),
         "rawdatastatus": np.array([2.0, 2.0, np.nan, np.nan, np.nan]),
         "animalid": _obj(["AA_1", "AA_1", "AA_1", "BB_2", "BB_2"]),
         "project": _obj(["PRA", "PRA", "PRB", "PRA", "PRA"]),

@@ -334,7 +334,7 @@ def exp_log_to_sqlite(
     - Dates (text ``dd.MM.yyyy`` with an optional `` HH:mm:ss``, as MATLAB receives them,
       or datetime values) are stored as ISO 8601 text.
     - NULL stands for NaN and for empty text (``getExpLog.m`` turns NULL comments and
-      analysis codes into empty text).
+      exp group codes into empty text).
     - Without ``tables``, the PI table lists every PI of the ExpLog as active, and the
       project table lists every project with the PIs that have a site in it. All other
       columns of these tables, and the metadata-file table, are empty. The information

@@ -1,6 +1,6 @@
 # The files that calliopy writes
 
-New adata files (`Adata-S1-T<ExpID>.h5`) and metafiles (`<project>_<codes>_meta.h5`) are plain HDF5.
+New adata files (`Adata-S1-T<ExpID>.h5`) and metafiles (`<project>_M<number>.h5`, in the window called merged datasets; older ones `<project>_<codes>_meta.h5`) are plain HDF5.
 Files made before that are MATLAB v7.3 MAT-files (`.mat`). calliopy reads both and returns the same
 values for both. It never converts a MAT-file, and an adata file that exists as `.mat` stays `.mat`
 when something is saved into it. If an experiment has both, the `.h5` file is used.

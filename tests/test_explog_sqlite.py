@@ -20,9 +20,10 @@ from calliopy.explog import (
     get_exp_log_projects,
     get_mice_exp_log,
     load_exp_log_file,
+    qexp,
 )
 from calliopy.explog._sqlite import _main
-from calliopy.io import save_mat
+from calliopy.io import MatStruct, save_mat
 
 
 def _obj(values):
@@ -41,7 +42,7 @@ def _exp_log(extended=False):
         "datadeleted": np.array([0, 0, 1, 0, 0, 0]),
         "paradigm": _obj(["fb", "fb", "", "dark", "dark", ""]),
         "siteid": np.array([10, 10, 10, 20, 20, 30]),
-        "analysiscode": _obj(["1", "1", "", "2", "2", ""]),
+        "expgroupcode": _obj(["1", "1", "", "2", "2", ""]),
         "rawdatastatus": np.array([2.0, 2.0, np.nan, 0.0, 0.0, np.nan]),
         "animalid": _obj(["AA_1", "AA_1", "AA_1", "AA_1", "AA_1", "BB_2"]),
         "project": _obj(["PRA", "PRA", "PRA", "PRB", "PRB", "PRA"]),
@@ -56,7 +57,7 @@ def _exp_log(extended=False):
         el["dob"] = _obj(["01.01.2019"] * 5 + ["05.05.2019"])
         el["dod"] = _obj([""] * 5 + ["01.01.2022"])
         el["vivariumid"] = np.array([7, 7, 7, 7, 7, 8])
-        order = ["stackid", "expid", "comment", "stackdate", "datadeleted", "stacktime", "paradigm", "siteid", "analysiscode", "rawdatastatus", "animalid", "project", "location", "depth", "pi", "gender", "dob", "dod", "strain", "vivariumid"]
+        order = ["stackid", "expid", "comment", "stackdate", "datadeleted", "stacktime", "paradigm", "siteid", "expgroupcode", "rawdatastatus", "animalid", "project", "location", "depth", "pi", "gender", "dob", "dod", "strain", "vivariumid"]
         el = {k: el[k] for k in order}  # column order of the extended query
     return el
 
@@ -158,12 +159,12 @@ def test_read_only_and_writable(tmp_path):
     db = exp_log_to_sqlite(_exp_log(), tmp_path / "explog.sqlite")
     con = connect_exp_log_sqlite(db)
     with pytest.raises(sqlite3.OperationalError):
-        con.execute("UPDATE Experiments SET analysiscode = '9' WHERE expid = 10")
+        con.execute("UPDATE Experiments SET expgroupcode = '9' WHERE expid = 10")
     con.close()
     con = connect_exp_log_sqlite(db, read_only=False)
-    con.execute("UPDATE Experiments SET analysiscode = '9' WHERE expid = 10")
+    con.execute("UPDATE Experiments SET expgroupcode = '9' WHERE expid = 10")
     con.commit()
-    assert list(get_exp_log(connection=con)["analysiscode"][:3]) == ["9", "9", ""]
+    assert list(get_exp_log(connection=con)["expgroupcode"][:3]) == ["9", "9", ""]
     con.close()
     with pytest.raises(FileNotFoundError):
         connect_exp_log_sqlite(tmp_path / "missing.sqlite")
@@ -261,3 +262,25 @@ def test_command_line(tmp_path):
     with pytest.raises(FileExistsError):
         _main([str(path), str(db)])
     assert _main([str(path), str(db), "--overwrite"]) == 0
+
+
+def test_databases_and_files_with_the_old_name_of_the_code(tmp_path):
+    """``analysiscode`` is what the column was called before; it is read as ``expgroupcode``, in the same place."""
+    db = exp_log_to_sqlite(_exp_log(), tmp_path / "explog.sqlite")
+    con = connect_exp_log_sqlite(db, read_only=False)
+    new = get_exp_log(connection=con)
+    con.execute("ALTER TABLE Experiments RENAME COLUMN expgroupcode TO analysiscode")
+    con.commit()
+    _same(get_exp_log(connection=con), new)
+    con.execute("ALTER TABLE Experiments RENAME COLUMN analysiscode TO something")
+    with pytest.raises(sqlite3.OperationalError, match="expgroupcode"):
+        get_exp_log(connection=con)
+    con.close()
+    old = {("analysiscode" if k == "expgroupcode" else k): v for k, v in _exp_log().items()}
+    _same(as_exp_log(old), as_exp_log(_exp_log()))
+    both = as_exp_log({**_exp_log(), "analysiscode": old["analysiscode"]})
+    assert "analysiscode" not in both and list(both["expgroupcode"]) == ["1", "1", "", "2", "2", ""]
+    save_mat(tmp_path / "ExpLog.mat", {"ExpLog": MatStruct(old)})
+    assert list(load_exp_log_file(tmp_path / "ExpLog.mat")["expgroupcode"]) == ["1", "1", "", "2", "2", ""]
+    for name in ("analysiscode", "acode", "expgroupcode"):
+        assert qexp(name, "2", "stackid", exp_log=old).exp_log_matched.tolist() == [20, 21]

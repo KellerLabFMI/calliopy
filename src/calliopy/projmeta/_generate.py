@@ -76,7 +76,7 @@ _DEFERRED_LFT = ("vid", "vid3")
 # selection of stacks
 # --------------------------------------------------------------------------------------
 def _str2num(s) -> list[float]:
-    """MATLAB ``str2num`` for analysis codes ('3', '3 4', '' -> [])."""
+    """MATLAB ``str2num`` for exp group codes ('3', '3 4', '' -> [])."""
     if not isinstance(s, str):
         try:
             v = float(s)
@@ -110,7 +110,7 @@ def _project_rows(el, proj_id) -> np.ndarray:
 
 
 def project_acodes(exp_log, proj_id: str) -> dict:
-    """Analysis codes of a project with their ExpIDs (the list ``generate_proj_meta`` shows).
+    """Exp group codes (MATLAB: analysis codes) of a project with their ExpIDs (the list ``generate_proj_meta`` shows).
 
     Returns
     -------
@@ -120,7 +120,7 @@ def project_acodes(exp_log, proj_id: str) -> dict:
     """
     el = as_exp_log(exp_log)
     rows = _project_rows(el, proj_id)
-    ac = np.asarray(el["analysiscode"], dtype=object)
+    ac = np.asarray(el["expgroupcode"], dtype=object)
     expid = np.asarray(el["expid"])
     codes = sorted({c for i in np.flatnonzero(rows) for c in _str2num(ac[i])})
     out = {}
@@ -155,7 +155,7 @@ def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
     exp_log : ExpLog
     proj_id : str
     acodes : number or sequence of numbers
-        Analysis codes; each must occur in the project (:func:`project_acodes`).
+        Exp group codes; each must occur in the project (:func:`project_acodes`).
 
     Returns
     -------
@@ -180,7 +180,7 @@ def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
     if len(set(have) & set(acodes)) != len(acodes):
         raise ValueError(f"Acodes {acodes} are not all codes of project {proj_id}: {sorted(have)}")
     proj = np.asarray(el["project"], dtype=object)
-    ac = np.asarray(el["analysiscode"], dtype=object)
+    ac = np.asarray(el["expgroupcode"], dtype=object)
     sel = np.zeros(len(proj), dtype=bool)
     for a in acodes:
         sel |= np.array([p == proj_id for p in proj], dtype=bool) & np.array([c == _num2str(a) for c in ac])
@@ -506,7 +506,7 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
     Differences from MATLAB
     -----------------------
     The table is returned; writing the Excel file is left to the caller. Kept from
-    MATLAB: the 'comment' column holds the analysis code.
+    MATLAB: the 'comment' column holds the exp group code.
     """
     el = as_exp_log(exp_log)
     proj = np.asarray(el["project"], dtype=object)
@@ -523,9 +523,9 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
     if not inds:
         return None
     header = ["ExpID", "SiteID", "AnimalID", "Date", "timepoint", "Acode", None, None, "comment"]
-    cols = {k: np.asarray(el[k], dtype=object) for k in ("expid", "siteid", "animalid", "stackdate", "analysiscode")}
+    cols = {k: np.asarray(el[k], dtype=object) for k in ("expid", "siteid", "animalid", "stackdate", "expgroupcode")}
     body = [[cols["expid"][i], cols["siteid"][i], cols["animalid"][i], cols["stackdate"][i], 0,
-             cols["analysiscode"][i], None, None, cols["analysiscode"][i]] for i in inds]
+             cols["expgroupcode"][i], None, None, cols["expgroupcode"][i]] for i in inds]
     if existing is None:
         return [header, *body]
     existing = [list(r) for r in existing]
@@ -760,7 +760,7 @@ def generate_proj_meta(
     proj_id : str
         Project ID.
     acodes : number or sequence of numbers
-        Analysis codes to include (MATLAB asks; see :func:`project_acodes`).
+        Exp group codes to include (MATLAB asks; see :func:`project_acodes`).
     exp_log : ExpLog
         The ExpLog, or a filtered one (:func:`calliopy.explog.qexp` +
         :func:`calliopy.explog.format_qexp_output`).

@@ -1,4 +1,4 @@
-"""The Metafile tab of the calliopy window: describe, load, browse and make metafiles.
+"""The page "Merged datasets" of the calliopy window: describe, load, browse and make metafiles.
 
 Port of the "Meta files" tab of calliope ``kalliope.mlapp`` (``updateMetaFilesList``, ``updateMetaFileInfo``,
 ``LoadMetaButtonPushed``, ``CellBrowserMetaButtonPushed``, ``NewMetafileButtonPushed``, ``MetaDocButtonPushed``,
@@ -10,8 +10,11 @@ Differences from MATLAB
 -----------------------
 - The text of a new entry is there as soon as the metafile is selected (MATLAB has the button "Doc." for it).
 - "Cell browser" shows the selected metafile and loads it if needed; MATLAB shows the one in the workspace.
-- A new metafile is made for the project of the Data tab. The questions come in two windows, and before an
-  existing file is replaced the window asks.
+- A new metafile is called a merged dataset, and is made for the project of the Data tab. People choose exp group
+  codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
+- Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
+  function ``create_merged_dataset`` of ``Site.saves`` gives the number and saves the description.
+- The list says when experiments got one of the codes of a merged dataset after it was made.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from .. import _qt as qt
 from ..labstyle import SIZE, Panel
-from ..protect import ProtectedError, check_write
+from ._code_dialogs import ask_experiments
 from ._metafiles import (
     DESCRIBED,
     NO_FILE,
@@ -41,9 +44,10 @@ from ._metafiles import (
     Metafile,
     MetafileList,
     NewMetafile,
+    count_new,
     first_description,
     list_metafiles,
-    metafile_dir,
+    projects_to_read,
     read_metafile,
     without_video,
 )
@@ -58,7 +62,7 @@ log = logging.getLogger(__name__)
 
 _STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_FILE: ("no file", "idle")}
 _TITLES = dict(zip(PLACES, ("Recording location", "Stimulation location", "Paradigm", "Marker")))
-_REPLACE, _CANCEL, _AGAIN, _NEW_CHANNEL = "Replace", "Cancel", "Try again", "A new channel"
+_CANCEL, _AGAIN, _NEW_CHANNEL = "Cancel", "Try again", "A new channel"
 
 
 class Choice:
@@ -70,7 +74,10 @@ class Choice:
 
 def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choice], check: str = "",
                 entry: str = "") -> tuple[list[list[str]], bool, str] | None:
-    """Ask with one window: lists with several choices, a check box and a line of text. None if it was closed."""
+    """Ask with one window: lists with several choices, a check box and a line of text, which cannot stay empty.
+
+    None if it was closed.
+    """
     top = QDialog(win)
     top.setWindowTitle(title)
     layout = QVBoxLayout(top)
@@ -103,7 +110,10 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
         return [[c.items[i] for i in b.chosen()] for c, b in zip(lists, boxes)]
 
     def update():
-        ok.setEnabled(not any(c.needed and c.items and not picked for c, picked in zip(lists, chosen())))
+        ok.setEnabled(not any(c.needed and c.items and not picked for c, picked in zip(lists, chosen()))
+                      and (not entry or bool(typed.text().strip())))
+
+    typed.textChanged.connect(update)
 
     for box in boxes:
         box.itemSelectionChanged.connect(update)
@@ -123,13 +133,14 @@ class MetafileTab(QWidget):
         self.loaded: tuple[str, Any] | None = None  # name and proj_meta of the last one
         self._begun = ""  # description that a new entry began with
         self.ask: Callable[..., Any] = ask_choices
+        self.ask_experiments: Callable[..., Any] = ask_experiments
         gap = SIZE["gap"]
-        left = Panel("Metafiles")
+        left = Panel("Merged datasets and metafiles")
         self.list = qt.TextList()
         self.list.changed.connect(self.on_select)
         self.load_button = qt.button("Load", self.on_load)
         self.browse_button = qt.button("Cell browser", self.on_browse)
-        self.new_button = qt.button("New metafile", self.on_new)
+        self.new_button = qt.button("New merged dataset", self.on_new)
         left.body.addWidget(self.list, 1)
         left.body.addLayout(qt.row(self.load_button, self.browse_button))
         left.body.addLayout(qt.row(self.new_button))
@@ -172,7 +183,8 @@ class MetafileTab(QWidget):
         self.user = user  # also after an error: not again by itself
         self.found = self.win._guard(lambda: list_metafiles(session, user), "Metafiles") or MetafileList()
         files = self.found.files
-        self.list.fill([f.name for f in files], [_STATES[f.state] for f in files])
+        count_new(self.site, files)
+        self._fill()
         for key, box in self.boxes.items():
             box.set_items(self.found.projects if key == "projectid" else self.found.menus.get(key, []))
         count = sum(f.state == NOT_DESCRIBED for f in files)
@@ -181,6 +193,35 @@ class MetafileTab(QWidget):
         first = [i for i, f in enumerate(files) if f.name == select] or [i for i, f in enumerate(files) if f.state == NOT_DESCRIBED]
         self.list.choose([first[0] if first else 0])
         self.on_select()
+        self._look_for_new()
+
+    def _fill(self) -> None:
+        def state(f: Metafile) -> tuple[str, str]:
+            return (f"{f.new} new experiment{'s' * (f.new != 1)}", "text_secondary") if f.new and f.state == DESCRIBED else _STATES[f.state]
+
+        files = self.found.files
+        self.list.fill([f.text for f in files], [state(f) for f in files])
+
+    def _look_for_new(self) -> None:
+        """Read the projects that are not known yet, to say which merged datasets have new experiments with their codes."""
+        found, projects = self.found, projects_to_read(self.site, self.found.files)
+        if not projects:
+            return
+
+        def read():
+            return {p: self.site.fetch_project(p, False) for p in projects}
+
+        def done(tables):
+            self.win.status.setText("")
+            for project, table in tables.items():
+                self.site.keep_project(project, False, table)
+            if self.found is found:
+                count_new(self.site, found.files)
+                chosen = self.list.chosen()
+                self._fill()
+                self.list.choose(chosen)
+
+        self.win.run_job("Look for new experiments", read, done, note=False)
 
     @property
     def selected(self) -> Metafile | None:
@@ -216,7 +257,7 @@ class MetafileTab(QWidget):
         project = win.session.project
         has_project = bool(project) and project != "none"
         self.new_button.setEnabled(usable and has_project)
-        self.new_button.setText(f"New metafile of {project}" if has_project else "New metafile")
+        self.new_button.setText(f"New merged dataset of {project}" if has_project else "New merged dataset")
 
     def on_save(self) -> None:
         """MATLAB ``MetaSaveButtonPushed``."""
@@ -269,19 +310,33 @@ class MetafileTab(QWidget):
 
     # ------------------------------------------------------------------ new
     def on_new(self) -> None:
-        """MATLAB ``NewMetafileButtonPushed``: its questions, then the metafile."""
-        project, title = self.win.session.project, "New metafile"
+        """MATLAB ``NewMetafileButtonPushed``: its questions, then the merged dataset."""
+        project, title = self.win.session.project, "New merged dataset"
 
         def ask_codes(new: NewMetafile):
             self.win.status.setText("")
             if not new.codes:
-                self.win.dialogs.msgbox(title, f"No experiment of {project} has an analysis code. Set one in the Data tab first.", "warn")
+                self.win.dialogs.msgbox(title, f"No experiment of {project} has an exp group code. Set one in the Data tab first.", "warn")
                 return
-            items = {f"{code:g}   ({len(ids)} experiment{'s' * (len(ids) != 1)})": code for code, ids in new.codes.items()}
-            answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Analysis codes", list(items))])
-            if answer:
-                codes = [items[i] for i in answer[0][0]]
-                self.win.run_job("Look at the raw files", lambda: (new.read(codes), new)[1], ask_files, note=False)
+            items = {}
+            for code, ids in new.codes.items():
+                about = " ".join(new.descriptions.get(f"{code:g}", "").split())
+                items[f"{code:g}   ({len(ids)} experiment{'s' * (len(ids) != 1)})" + (f"   {about}" if about else "")] = code
+            answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Exp group codes", list(items))])
+            if not answer:
+                return
+            codes, chosen = [items[i] for i in answer[0][0]], None
+            while True:
+                chosen = self.ask_experiments(self.win, title, "Which of these experiments should be in the merged dataset? "
+                                              "All are selected, take out what does not belong.", new.experiments(codes), chosen)
+                if not chosen:
+                    return
+                without = new.codes_without(codes, chosen)
+                if not without:
+                    break
+                text = f"None of the chosen experiments has the code {' or '.join(without)}. Choose one, or start again without this code."
+                self.win.dialogs.msgbox(title, text, "warn")
+            self.win.run_job("Look at the raw files", lambda: (new.read(codes, chosen), new)[1], ask_files, note=False)
 
         def ask_channel(name, known):
             i = self.win.dialogs.listdlg(title, f'Channel "{name}" is not in all experiments. Which one is it?', [_NEW_CHANNEL, *known])
@@ -298,51 +353,56 @@ class MetafileTab(QWidget):
             except _Stopped:
                 return
             files, channels = new.suggested()
-            text = "What should be in the metafile? The images themselves (.bin, .wid) are usually left out."
+            text = "What should be in the merged dataset? The images themselves (.bin, .wid) are usually left out."
             if new.not_read:
-                text += f"\n\nLeft out, because nothing from them goes into a metafile yet: {', '.join(new.not_read)}"
+                text += f"\n\nLeft out, because nothing from them goes into a merged dataset yet: {', '.join(new.not_read)}"
             lists = [Choice("Types of files", new.file_types, files)]
             if new.channels:
                 lists.append(Choice("Aux channels", new.channels, channels, needed=False))
             answer = self.ask(self.win, title, text, lists, "Without images: keep only every 10th sample of the aux channels",
-                              f"Name: {new.filename()}, with this addition:")
-            if not answer:
+                              "What is this file for?")
+            if not answer or not answer[2].strip():
                 return
-            (files, *rest), downsample, addition = answer
-            name = new.filename(addition)
-            path = metafile_dir(self.site) / name
-            if path.exists():
-                try:
-                    check_write(path)
-                except ProtectedError as err:
-                    self.win.dialogs.msgbox(title, f"{name} exists already and cannot be replaced: {err}", "warn")
-                    return
-                if self.win.dialogs.questdlg(title, f"{name} exists already.", [_REPLACE, _CANCEL], _CANCEL) != _REPLACE:
-                    return
-            self.loaded = None
-            self.win.run_job(f"Make {name}", lambda: new.generate(files, rest[0] if rest else [], downsample),
-                             lambda proj_meta: save(new, name, proj_meta))
+            (files, *rest), downsample, purpose = answer
 
-        def save(new, name, proj_meta):
+            def make():
+                report = new.register(purpose)  # a check, so that a long calculation does not end with a refusal
+                if report.errors:
+                    raise RuntimeError("; ".join(report.errors))
+                return new.generate(files, rest[0] if rest else [], downsample)
+
+            self.loaded = None
+            self.win.run_job(f"Make a merged dataset of {project}", make, lambda proj_meta: save(new, purpose, proj_meta))
+
+        def save(new, purpose, proj_meta):
+            def work():
+                if not new.name:  # kept when only the file could not be written
+                    report = new.register(purpose, proj_meta)
+                    if report.errors or not report.saved:
+                        raise RuntimeError("; ".join(report.errors) or "it got no name")
+                    for line in report.warnings:
+                        log.warning(line)
+                new.save(proj_meta)
+
             def saved(_):
                 self.win.status.setText("")
-                self.loaded = name, proj_meta
-                log.info("Saved metafile: %s", name)
-                self.reload(name)
+                self.loaded = new.name, proj_meta
+                log.info("Saved merged dataset: %s", new.name)
+                self.reload(new.name)
                 missing = without_video(proj_meta)
                 if missing:
-                    text = f"{name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
+                    text = f"{new.name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
                     self.win.dialogs.msgbox(title, "\n".join([text, *missing]), "warn")
 
             def failed(err):  # making it took long: do not lose it
-                text = f"{name} was not saved: {err}"
+                text = f"The merged dataset was not saved{f' as {new.name}' if new.name else ''}: {err}"
                 if self.win.dialogs.questdlg(title, text, [_AGAIN, _CANCEL], _CANCEL) == _AGAIN:
-                    save(new, name, proj_meta)
+                    save(new, purpose, proj_meta)
                 else:
                     self.win.status.setText("")
                     log.warning(text)
 
-            self.win.run_job(f"Save {name}", lambda: new.save(name, proj_meta), saved, failed)
+            self.win.run_job(f"Save the merged dataset of {project}", work, saved, failed)
 
         self.win.run_job(f"Read the experiments of {project}", lambda: NewMetafile(self.site, project), ask_codes, note=False)
 

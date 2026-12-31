@@ -211,15 +211,15 @@ class WidefieldWindow(qt.Window):
 
     ``open_site()`` gives the :class:`WidefieldSite`. ``may_save(ExpIDs)``: whether the files can be
     written now; it tells the person why not. ``seen``: where it is kept that the person knows the walkthrough.
-    ``eeg``: opens the window for EEG electrodes instead, when their template is chosen.
+    ``saved(text)`` is told what was saved; then the window closes. ``eeg``: opens the window for EEG electrodes instead, when their template is chosen.
     """
 
     def __init__(self, open_site: Callable[[], WidefieldSite], *, dialogs: Any = None,
                  may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None,
-                 eeg: Callable[[], Any] | None = None):
+                 eeg: Callable[[], Any] | None = None, saved: Callable[[str], None] = lambda _: None):
         super().__init__("RoiQuest")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
-        self.may_save, self.seen, self.eeg = may_save, seen, eeg
+        self.may_save, self.seen, self.eeg, self.saved = may_save, seen, eeg, saved
         self.walkthrough: Walkthrough | None = None
         self.backups: dict[Path, Path] = {}
         self.settings = qt.settings("roiquest")
@@ -385,8 +385,8 @@ class WidefieldWindow(qt.Window):
             if self.site.template == Path(name):
                 self.settings.setValue("template", str(name))
 
-    def save(self) -> None:
-        """Ask what has to be asked, and write the files."""
+    def save(self, *, close: bool = True) -> None:
+        """Ask what has to be asked, and write the files. Then the window closes."""
         site = self.site
         todo = site.to_save() if site is not None else []
         if not todo or not self.may_save(todo):
@@ -403,6 +403,10 @@ class WidefieldWindow(qt.Window):
         except Exception as err:  # noqa: BLE001 - shown
             self.problem("The ROIs are not saved", err)
         self.draw()
+        if not site.to_save():
+            self.saved(f"ROIs saved for exp {', '.join(map(str, todo))}.")
+            if close:
+                self.close()
 
     def walk(self) -> None:
         """Lead through the steps in the window."""
@@ -427,7 +431,7 @@ class WidefieldWindow(qt.Window):
         if self.site is not None and self.site.changed and self.site.to_save():
             answer = self.dialogs.questdlg("RoiQuest", "The changes are not saved.", ("Save", "Do not save", "Cancel"), "Save")
             if answer == "Save":
-                self.save()
+                self.save(close=False)
             if answer not in ("Save", "Do not save") or (answer == "Save" and self.site.to_save()):
                 event.ignore()
                 return

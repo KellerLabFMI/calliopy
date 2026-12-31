@@ -54,7 +54,7 @@ MOST_STEP = 0.1
 ODD_SHIFT, NEIGHBOURS = 0.3, 8
 """A movement since the first day that differs by more than this many diameters from that of this many nearest cells is shown as unusual."""
 GONE = 0.15
-"""With less than this part of its contrast, a cell is proposed as not there."""
+"""With less than this part of its contrast, a cell is marked as perhaps gone. Only a person says that it is not there."""
 LIKELY = 0.3
 """Suggested cells that are at least this likely are taken when nobody chooses."""
 USUAL_DIAMETER = 0.033
@@ -78,6 +78,8 @@ class Cell:
     """Per experiment whether the cell can be seen there."""
     match: tuple[float, ...]
     """Per experiment how surely it is the same cell: below 1 a person should look. Infinite where a person or a file says so."""
+    faint: tuple[bool, ...]
+    """Per experiment whether it can hardly be seen there: perhaps it is gone. Not in the files."""
     checked: bool = False
     """A person has looked at all days."""
     tag: float = 0.0
@@ -277,7 +279,7 @@ class SiteCells:
         n, channel = len(self.experiments), self.channel if channel is None else channel
         targets = [e for e in range(n) if e != ref] if to is None else [e for e in to if e != ref]
         out = list(base) if base is not None else [
-            Cell((px,) * n, (True,) * n, (np.inf,) * n, channel=channel) for px in outlines]
+            Cell((px,) * n, (True,) * n, (np.inf,) * n, (False,) * n, channel=channel) for px in outlines]
         if not out:
             return out
         centers = np.array([px.mean(0) for px in outlines])
@@ -291,7 +293,7 @@ class SiteCells:
                 if len(self.visible(moved, e, z)) < max(0.5 * len(px), 1):  # it left the image: no question
                     out[k] = out[k].changed(e, pixels=moved, here=False, match=np.inf)
                 else:
-                    out[k] = out[k].changed(e, pixels=moved, here=bool(contrast[k] >= GONE), match=float(match[k]))
+                    out[k] = out[k].changed(e, pixels=moved, faint=bool(contrast[k] < GONE), match=float(match[k]))
         return out
 
     def add(self, z: int, cells: Sequence[Cell]) -> list[int]:
@@ -575,7 +577,7 @@ def build_site(experiments: list[Experiment], diameter: float = 0.0) -> SiteCell
                 at.append(px if len(px) else own)
                 here.append(bool(len(px)) and _number(s.get("present"), 1.0) != 0)
                 match.append(0.0 if _number(s.get("doubtful"), 0.0) else np.inf)
-            layer.append(Cell(tuple(at), tuple(here), tuple(match), tag=_number(roi.get("type"), 0.0),
+            layer.append(Cell(tuple(at), tuple(here), tuple(match), (False,) * len(at), tag=_number(roi.get("type"), 0.0),
                               channel=int(_number(roi.get("channel"), 1.0) == 2)))
         cells.append(layer)
     for exp in experiments:

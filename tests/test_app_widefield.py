@@ -57,7 +57,7 @@ def _exp_log(rows):
         "datadeleted": np.zeros(n, dtype=int),
         "paradigm": _obj([""] * n),
         "siteid": np.array([r[2] for r in rows]),
-        "analysiscode": _obj([""] * n),
+        "expgroupcode": _obj([""] * n),
         "rawdatastatus": np.full(n, np.nan),
         "animalid": _obj(["AA_1"] * n),
         "project": _obj(["PRW"] * n),

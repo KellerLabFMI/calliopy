@@ -170,8 +170,8 @@ def cell_of(site, k: int, day: int) -> int | None:
 def test_automatic_selection_keeps_cells_that_are_there_on_some_days(selected):
     site = selected
     gone, new = site.cells[0][cell_of(site, GONE_AFTER, 0)], site.cells[0][cell_of(site, NEW_FROM, 2)]
-    assert gone.here == (True, False, False) and gone.doubts() == (False, True, True)
-    assert new.here[1:] == (True, True) and not new.here[0]
+    assert gone.here == (True, True, True) and gone.faint == (False, True, True) and gone.doubts() == (False, True, True)  # a person decides
+    assert all(new.here) and new.faint == (True, False, False)
     usual = site.cells[0][cell_of(site, 0, 0)]
     assert usual.everywhere and not any(usual.doubts())
     every, some = site.counts()
@@ -258,7 +258,7 @@ def test_a_cell_that_leaves_the_image_is_not_there(files):
     site = read_site(files, 2 * RADIUS)
     edge = np.argwhere(np.hypot(*np.meshgrid(np.arange(H) - 60, (np.arange(W) - 6) * PIXEL, indexing="ij")) <= 5)
     c, = site.placed(0, 0, [edge])
-    assert c.here == (True, False, False) or c.center(2)[1] > 3
+    assert not c.here[2] or c.center(2)[1] > 3  # nothing to see there: no question
     far = c.changed(2, pixels=edge - (0, 200))
     assert not len(site.visible(far.pixels[2], 2, 0))
 

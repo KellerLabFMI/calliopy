@@ -27,7 +27,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..io import MatStruct, load_mat
-from ._client import EXPLOG_FIELDS, NUMERIC_FIELDS, client_table, is_client
+from ._client import EXPLOG_FIELDS, NUMERIC_FIELDS, client_table, is_client, new_names
 
 __all__ = [
     "EXPLOG_SQL",
@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 
 EXPLOG_SQL = (
     "SELECT Stacks.stackid, Stacks.expid, Stacks.comment, Stacks.stackdate, Stacks.DataDeleted, "
-    "Stacks.Paradigm, Experiments.siteid, Experiments.analysiscode, Experiments.RawDataStatus, "
+    "Stacks.Paradigm, Experiments.siteid, Experiments.expgroupcode, Experiments.RawDataStatus, "
     "Sites.animalid, Sites.project, Sites.location, Animals.pi, Animals.strain FROM Stacks "
     "INNER JOIN Experiments ON Stacks.expid=Experiments.expid "
     "INNER JOIN Sites ON Experiments.siteid=Sites.siteid "
@@ -55,7 +55,7 @@ EXPLOG_SQL = (
 
 EXPLOG_SQL_EXTENDED = (
     "SELECT Stacks.stackid, Stacks.expid, Stacks.comment, Stacks.stackdate, Stacks.DataDeleted, "
-    "Stacks.StackTime, Stacks.Paradigm, Experiments.siteid, Experiments.analysiscode, "
+    "Stacks.StackTime, Stacks.Paradigm, Experiments.siteid, Experiments.expgroupcode, "
     "Experiments.RawDataStatus, Sites.animalid, Sites.project, Sites.location,Sites.depth, "
     "Animals.pi, Animals.gender, Animals.DoB, Animals.DoD, Animals.strain, Animals.VivariumID "
     "FROM Stacks INNER JOIN Experiments ON Stacks.expid=Experiments.expid "
@@ -102,7 +102,7 @@ def as_exp_log(exp_log) -> MatStruct:
 
     Accepts an ExpLog already in that layout, a mapping of columns, or the struct MATLAB
     saves in ``ExpLog.mat`` as :func:`calliopy.io.load_mat` returns it (cell columns, shape
-    (n, 1)). Field names are lower-cased. The ``suppresswarning`` marker field MATLAB
+    (n, 1)). Field names are lower-cased, and the old name ``analysiscode`` becomes ``expgroupcode``. The ``suppresswarning`` marker field MATLAB
     recognises is dropped.
     """
     if exp_log is None:
@@ -110,8 +110,7 @@ def as_exp_log(exp_log) -> MatStruct:
     if isinstance(exp_log, _ExpLogTable):  # already in the calliopy layout
         return exp_log
     out = _ExpLogTable()
-    for name, col in dict(exp_log).items():
-        key = str(name).lower()
+    for key, col in new_names({str(name).lower(): col for name, col in dict(exp_log).items()}).items():
         if "suppresswarning" in key:
             continue
         arr = np.asarray(col, dtype=object if isinstance(col, (list, tuple)) else None)
@@ -143,16 +142,27 @@ def _query(connection, sql: str) -> MatStruct:
         raise NotImplementedError("an ExpLog client cannot run this query: pass a database connection")
     cur = connection.cursor()
     try:
-        cur.execute(sql)
+        try:
+            cur.execute(sql)
+        except Exception:
+            old = sql.replace("Experiments.expgroupcode", "Experiments.analysiscode")
+            if old == sql:
+                raise
+            try:  # a database made before the column got its present name
+                cur.execute(old)
+            except Exception:  # noqa: BLE001 - the first error says what is wrong
+                old = ""
+            if not old:
+                raise
         rows = cur.fetchall()
         names = [d[0].lower() for d in cur.description]
     finally:
         with contextlib.suppress(Exception):  # closing is best effort, as MATLAB's release
             cur.close()
     out = _ExpLogTable()
-    for j, name in enumerate(names):
+    for name, j in new_names({name: j for j, name in enumerate(names)}).items():
         out[name] = _column([r[j] for r in rows])
-    for name in ("comment", "analysiscode"):
+    for name in ("comment", "expgroupcode"):
         if name in out and out[name].dtype != object:
             out[name] = _column([None] * len(out[name]))
     return out

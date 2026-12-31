@@ -43,7 +43,7 @@ def exp_log(stacks, exps, acode="1", comments=None):
     return MatStruct(stackid=np.array(stacks), expid=np.array(exps),
                      comment=obj(comments or ["fb day1"] * n), stackdate=obj(["05-Jan-2024"] * n),
                      datadeleted=np.zeros(n, int), paradigm=obj([""] * n), siteid=np.full(n, exps[0]),
-                     analysiscode=obj([acode] * n), animalid=obj([MOUSE] * n), project=obj(["PRJ"] * n),
+                     expgroupcode=obj([acode] * n), animalid=obj([MOUSE] * n), project=obj(["PRJ"] * n),
                      location=obj(["L2/3"] * n), pi=obj([PI] * n), strain=obj(["C57"] * n))
 
 

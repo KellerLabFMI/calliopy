@@ -135,7 +135,7 @@ def test_checks_before_deletion_are_apart_from_the_processing(open_window):
     delete = ("check_adata", "list_failed", "inspect_failed", "set_status", "reset_status", "mark_deletion")
     assert len({panel(n) for n in delete}) == 1
     assert "Raw data delete pipeline" in [label.text() for label in panel("mark_deletion").findChildren(QLabel)]
-    assert panel("set_acode") not in (panel("mark_deletion"), panel("calc_act"))
+    assert panel("set_code") not in (panel("mark_deletion"), panel("calc_act"))
 
 
 def test_the_list_of_users_opens_with_everybody(open_window):
@@ -356,6 +356,8 @@ def test_roi_data_shows_all_days_of_a_two_photon_site(open_window, monkeypatch, 
     assert made[0].files == files and made[0].shown == 30 and made[0].kwargs["may_save"]([10])
     win.on_roi_data()
     assert len(made) == 1 and made[0].raised == 1
+    made[0].kwargs["saved"]("7 cells saved")
+    assert "RoiQuest: 7 cells saved" in win.info.toPlainText()
     files = files[1:]
     made[0].may_close = False  # it has changes that the person wants to keep
     win.on_roi_data()
@@ -512,7 +514,7 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
@@ -532,7 +534,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 def test_bar_with_the_pages(open_window):
     win = open_window()
     bar = win.tabs.list
-    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
     bar.setCurrentRow(1)
     assert win.tabs.currentWidget() is win.mice_tab
