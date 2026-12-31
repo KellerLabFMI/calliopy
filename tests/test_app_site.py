@@ -26,7 +26,7 @@ def _exp_log():
         "paradigm": _obj([""] * 5),
         "siteid": np.array([10, 10, 20, 30, 40]),
         "expgroupcode": _obj(["1", "1", "", "", ""]),
-        "rawdatastatus": np.array([2.0, 2.0, np.nan, np.nan, np.nan]),
+        "rawdatastatus": np.array([1.0, 1.0, np.nan, np.nan, np.nan]),
         "animalid": _obj(["AA_1", "AA_1", "AA_1", "BB_2", "BB_2"]),
         "project": _obj(["PRA", "PRA", "PRB", "PRA", "PRA"]),
         "location": _obj(["V1"] * 5),

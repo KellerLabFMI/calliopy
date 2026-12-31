@@ -28,6 +28,7 @@ from typing import Any
 import h5py
 import numpy as np
 
+from ..protect import check_write
 from ._guard import changing
 from ._mat import _H5_VERSION, _NEW, _NUMERIC, MatlabObject, _h5_format
 from ._whole import whole
@@ -293,6 +294,7 @@ def save_h5(path: str | PathLike, variables: Mapping[str, Any], *, oned_as: str 
     path = Path(path)
     if path.suffix == "":
         path = path.with_name(path.name + ".h5")
+    check_write(path)
     fd, tmp_name = tempfile.mkstemp(suffix=".tmp", prefix=f".{path.stem}_", dir=path.parent)
     os.close(fd)
     tmp = Path(tmp_name)

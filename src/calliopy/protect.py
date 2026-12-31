@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable
 from functools import wraps
 
-__all__ = ["ProtectedError", "check_write", "keep_changeable", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
+__all__ = ["ProtectedError", "check_write", "keep_changeable", "lock_files", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
 
 log = logging.getLogger(__name__)
 
@@ -190,6 +190,7 @@ def _who() -> str:
 # ---------------------------------------------------------------------------------- the check
 _raw: list[str] = []
 _existing: list[_Existing] = []
+_locks: dict[str, Callable[[str], str]] = {}  # by folder: why a file in it is locked, "" if it is not
 _lock = threading.RLock()
 _marking = threading.local()  # .names: the one rename that mark_for_deletion is doing in this thread
 _installed = False
@@ -358,9 +359,25 @@ def protect_existing(folder: str | os.PathLike, *, only: str | os.PathLike | Non
             _existing.append(new)
 
 
+def lock_files(folder: str | os.PathLike, why: Callable[[str], str]) -> None:
+    """Existing files in ``folder`` for which ``why(path)`` gives a reason cannot be changed by the functions of calliopy.
+
+    Unlike the two rules above, only :func:`check_write` asks for it, which all functions of calliopy that change adata files
+    call: ``why`` may have to look into the ExpLog. A later ``why`` for the same folder replaces the earlier one.
+    """
+    with _lock:
+        _locks.update(dict.fromkeys(_roots(folder), why))
+
+
 def check_write(path: str | os.PathLike) -> None:
     """Raise :class:`ProtectedError` if ``path`` cannot be written, before a long calculation for it."""
-    _check(os.fspath(path), note=False)
+    path = os.path.abspath(os.fspath(path))
+    _check(path, note=False)
+    if _locks and os.path.lexists(path):
+        keys = _keys(path)
+        for why in {w for root, w in list(_locks.items()) if any(_below(k, root) is not None for k in keys)}:
+            if reason := why(path):
+                raise ProtectedError(reason)
 
 
 def keep_changeable(path: str | os.PathLike) -> None:

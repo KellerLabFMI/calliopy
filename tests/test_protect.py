@@ -196,7 +196,7 @@ def test_files_of_another_calliopy(file):
 def test_site(tmp_path, file):
     raw = tmp_path / "raw"
     raw.mkdir()
-    site = Site(raw, file.parent.parent, tmp_path / "x.sqlite")
+    site = Site(raw, file.parent.parent)
     with pytest.raises(ProtectedError):
         (raw / "x").write_text("x")
     update_mat(file, {"b": 1})
