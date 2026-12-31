@@ -13,7 +13,7 @@ from test_projmeta_generate import fakes, write_ach, write_lvd  # noqa: F401  (f
 from calliopy.app import SaveReport, Site
 from calliopy.app import _window as window_module
 from calliopy.app._metafile_tab import Choice, ask_choices
-from calliopy.app._metafiles import NewMetafile
+from calliopy.app._metafiles import NewMetafile, contents, next_dataset_name
 from calliopy.io import MatStruct, load_metafile, save_mat
 from calliopy.projmeta import pm_info
 
@@ -33,7 +33,7 @@ class Client(FakeClient):
 
 class Saves:
     def __init__(self, client):
-        self.client, self.forms, self.error = client, [], ""
+        self.client, self.forms, self.error, self.names = client, [], "", {}
 
     def describe_metafile(self, form, *, dry_run=True):
         self.forms.append((form, dry_run))
@@ -42,6 +42,18 @@ class Saves:
         if not dry_run:
             self.client.meta = [r for r in self.client.meta if r["metadataname"] != form["metadataname"]] + [dict(form)]
         return SaveReport([form["metadataname"]], saved=not dry_run)
+
+    def create_merged_dataset(self, form, *, dry_run=True):
+        self.forms.append((form, dry_run))
+        if self.error:
+            return SaveReport(errors=[self.error])
+        name = self.names.get(form["uuid"]) or next_dataset_name(form["projectid"], [r["metadataname"] for r in self.client.meta])
+        if dry_run:
+            return SaveReport(["a new merged dataset"])  # no name yet
+        if form["uuid"] not in self.names:
+            self.names[form["uuid"]] = name
+            self.client.meta.append({**dict.fromkeys(ROW), "metadataname": name, "projectid": form["projectid"], "description": form["description"]})
+        return SaveReport([name], saved=not dry_run, name=name)
 
 
 def small_proj_meta():
@@ -172,7 +184,7 @@ def raw_site(tmp_path, fakes):  # noqa: F811
     table = _exp_log()
     keep = [int(np.flatnonzero(table["expid"] == e)[0]) for e in (10, 30)]
     table = {k: v[keep] for k, v in table.items()}
-    table["analysiscode"][:] = "3"
+    table["expgroupcode"][:] = "3"
     for stack, names in zip(table["stackid"], (["Running", "Shutter", "Lick"], ["Running", "Shutter", "Licks"])):
         write_lvd(folder / f"S1-T{stack}.lvd", np.vstack([np.linspace(0, 4, 400)] * 3))
         write_ach(folder / f"S1-T{stack}.ach", names)
@@ -182,64 +194,164 @@ def raw_site(tmp_path, fakes):  # noqa: F811
     return Site(tmp_path / "raw", tmp_path / "adata", connection=client, saves=Saves(client))
 
 
-def test_new_metafile(open_tab, raw_site):
-    tab = open_tab(raw_site)
+def answer_all(tab, purpose="a test", experiments=None):
+    """Answers the questions for a new file, and keeps what was asked."""
     asked = []
 
     def ask(win, title, text, lists, check="", entry=""):
         asked.append((text, lists, check, entry))
-        return [c.chosen or c.items for c in lists], False, "first"
+        return [c.chosen or c.items for c in lists], False, purpose
 
-    tab.ask = ask
+    def ask_experiments(win, title, text, rows, chosen=None):
+        asked.append(rows)
+        return [r.exp_id for r in rows] if experiments is None else experiments
+
+    tab.ask, tab.ask_experiments = ask, ask_experiments
     tab.win.dialogs.listdlg = lambda title, prompt, items: items.index("Lick")
-    assert tab.new_button.text() == "New metafile of PRA"
+    return asked
+
+
+def test_new_merged_dataset(open_tab, raw_site):
+    tab = open_tab(raw_site)
+    asked = answer_all(tab, "Do they run?")
+    assert tab.new_button.text() == "New merged dataset of PRA"
     tab.on_new()
     assert not errors(tab.win), tab.win.dialogs.calls
     assert asked[0][1][0].items == ["3   (2 experiments)"]
-    text, (types, channels), _, entry = asked[1]
+    assert [(r.exp_id, r.mouse, r.code, r.comment) for r in asked[1]] == [(10, "AA_1", "3", "c10"), (30, "AA_1", "3", "c30")]
+    text, (types, channels), _, entry = asked[2]
     assert ".vid" in text and ".vid" not in types.items and types.items == [".ach", ".bin", ".eye", ".lvd"]
-    assert types.chosen == [".ach", ".eye", ".lvd"]
+    assert types.chosen == [".ach", ".eye", ".lvd"] and entry == "What is this file for?"
     assert channels.items == ["Running", "Shutter", "Lick"] and channels.chosen == ["Running", "Lick"]
-    assert "PRA_3_meta.h5" in entry
-    name = "PRA_3_first_meta.h5"
     folder = raw_site.adata_dir / "_metaData"
-    made = load_metafile(folder / name)
-    assert [str(s.projID) for s in made.ravel()] and "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0]
-    assert (folder / "pm_info" / "PRA_3_first_meta.txt").is_file()
-    assert tab.selected.name == name and tab.selected.state == "not described" and "animals" in tab._text()
+    made = load_metafile(folder / "PRA_M0001.h5")
+    assert raw_site.saves.names == {str(made[0, 0].uuid): "PRA_M0001.h5"}
+    assert "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0] and "ExpLog" not in made[0, 0]
+    assert (folder / "pm_info" / "PRA_M0001.txt").is_file()
+    assert (tab.selected.name, tab.selected.state) == ("PRA_M0001.h5", "described")
+    assert tab.selected.text == "PRA_M0001.h5 - code 3, 1 mouse, 2 experiments - Do they run?" and tab.selected.text in tab.list.texts()
+    assert tab._text().startswith("Do they run?\n\nExp group codes: 3\nMice: 1 (AA_1)\nExperiments: 2 (10, 30)\n\n---")
+    assert [dry_run for _, dry_run in raw_site.saves.forms] == [True, False]  # checked before the long calculation
 
     (_, _, text, kind), = [c for c in tab.win.dialogs.calls if c[0] == "msgbox"]  # the .eye file is empty
     assert kind == "warn" and ".eye: ExpID 10, 30" in text and ".ton" not in text
 
-    before = (folder / name).stat().st_mtime_ns  # the same again: asked, and not replaced
+    before = (folder / "PRA_M0001.h5").stat().st_mtime_ns  # the same again is another file
     tab.on_new()
-    assert tab.win.dialogs.kinds("questdlg")[-1][2] == ("Replace", "Cancel")
-    assert (folder / name).stat().st_mtime_ns == before
+    assert (folder / "PRA_M0002.h5").is_file() and (folder / "PRA_M0001.h5").stat().st_mtime_ns == before
 
 
-def test_a_metafile_that_cannot_be_saved_is_not_lost(open_tab, raw_site, monkeypatch):
-    tab = open_tab(raw_site, q={"New metafile": "Try again"})
-    tab.ask = lambda win, title, text, lists, check="", entry="": ([c.chosen or c.items for c in lists], False, "")
-    tab.win.dialogs.listdlg = lambda title, prompt, items: 0
+def test_only_the_chosen_experiments(open_tab, tmp_path, fakes):  # noqa: F811
+    """One mouse with three experiments and one code, two of them chosen; later another one gets the code."""
+    folder = tmp_path / "raw" / "usera" / "AA_1"
+    folder.mkdir(parents=True)
+    (tmp_path / "adata").mkdir()
+    table = _exp_log()
+    keep = [int(np.flatnonzero(table["expid"] == e)[0]) for e in (10, 30, 32, 20)]
+    table = {k: v[keep] for k, v in table.items()}
+    table["expgroupcode"][:] = ["3", "3", "3", ""]
+    for stack, exp in zip(table["stackid"], table["expid"]):
+        write_lvd(folder / f"S1-T{stack}.lvd", np.vstack([np.linspace(0, 4, 400)] * 2))
+        write_ach(folder / f"S1-T{stack}.ach", ["Running", "Lick" if exp != 30 else "Only30"])
+    client = Client(table)
+    site = Site(tmp_path / "raw", tmp_path / "adata", connection=client, saves=Saves(client))
+    tab = open_tab(site)
+    asked = answer_all(tab, experiments=[10, 32])
+    tab.on_new()
+    assert not errors(tab.win), tab.win.dialogs.calls
+    assert len(asked[1]) == 3 and asked[2][1][1].items == ["Running", "Lick"]  # nothing of the one that was left out
+    made = load_metafile(site.adata_dir / "_metaData" / "PRA_M0001.h5")
+    assert sorted(int(e) for s in made.ravel() for e in np.ravel(s.ExpGroup)) == [10, 32]
+    assert sorted(set(np.ravel(made[0, 0].ExpLog.expid).tolist())) == [10, 32]
+    assert "Experiments: 2 (10, 32)\nLeft out: 1 (30)" in tab._text()
+    row = [f.name for f in tab.found.files].index("PRA_M0001.h5")
+    assert tab.list.words()[row] == ""  # what was left out on purpose is not new
+
+    next(r for r in client.rows if r["expid"] == 20)["expgroupcode"] = "3"
+    again = open_tab(site)
+    again.win.session.site.forget()
+    again.reload("PRA_M0001.h5")
+    assert again.list.words()[row] == "1 new experiment" and again.selected.new == 1
+
+
+def test_a_code_without_a_chosen_experiment(open_tab, raw_site):
+    raw_site.connection.rows[0]["expgroupcode"] = "4"
+    tab = open_tab(raw_site)
+    asked = answer_all(tab)
+    choices = [[30], None]
+    tab.ask_experiments = lambda *args: (asked.append(args), choices.pop(0))[1]
+    tab.on_new()
+    codes = {r.exp_id: r.code for r in asked[1][3]}
+    assert set(codes) == {10, 30} and f"has the code {codes[10]}" in tab.win.dialogs.kinds("msgbox")[-1][2]
+    assert asked[2][4] == [30] and not (raw_site.adata_dir / "_metaData").exists()  # asked again with the same choice
+    new = NewMetafile(raw_site, "PRA")
+    with pytest.raises(ValueError, match="none of the chosen"):
+        new.read([3, 4], [30])
+
+
+def test_no_file_without_saying_what_for(open_tab, raw_site):
+    tab = open_tab(raw_site)
+    answer_all(tab, "  ")
+    tab.on_new()
+    assert raw_site.saves.forms == [] and not (raw_site.adata_dir / "_metaData").exists()
+
+
+def test_a_refusal_comes_before_the_calculation(open_tab, raw_site, monkeypatch):
+    raw_site.saves.error = "no such project"
+    monkeypatch.setattr(NewMetafile, "generate", lambda *args: pytest.fail("calculated"))
+    tab = open_tab(raw_site)
+    answer_all(tab)
+    tab.on_new()
+    assert "no such project" in errors(tab.win)[-1]
+
+
+def test_a_merged_dataset_that_cannot_be_saved_is_not_lost(open_tab, raw_site, monkeypatch):
+    tab = open_tab(raw_site, q={"New merged dataset": "Try again"})
+    answer_all(tab)
     real, tries = NewMetafile.save, []
 
-    def save(self, name, proj_meta):
-        tries.append(proj_meta)
+    def save(self, proj_meta):
+        tries.append((self.name, proj_meta))
         if len(tries) == 1:
             raise OSError("the server is away")
-        real(self, name, proj_meta)
+        real(self, proj_meta)
 
     monkeypatch.setattr(NewMetafile, "save", save)
     tab.on_new()
-    assert len(tries) == 2 and tries[0] is tries[1] and (raw_site.adata_dir / "_metaData" / "PRA_3_meta.h5").is_file()
+    assert len(tries) == 2 and tries[0][1] is tries[1][1] and [t[0] for t in tries] == ["PRA_M0001.h5"] * 2  # the same number
+    assert (raw_site.adata_dir / "_metaData" / "PRA_M0001.h5").is_file()
+    assert sum(r["metadataname"].startswith("PRA_M") for r in raw_site.connection.meta) == 1
 
 
-def test_name_of_a_new_metafile(raw_site):
+def test_never_replaces_a_file(raw_site):
+    new = NewMetafile(raw_site, "PRA")
+    folder = raw_site.adata_dir / "_metaData"
+    folder.mkdir()
+    (folder / "PRA_M0007.h5").write_bytes(b"old")
+    new.name = "PRA_M0007.h5"
+    with pytest.raises(FileExistsError):
+        new.save(small_proj_meta())
+    assert (folder / "PRA_M0007.h5").read_bytes() == b"old"
+    raw_site.saves = None  # an installation without the function: the number comes from the folder
+    new.read([3])
+    assert new.register("x", small_proj_meta()).name == new.name == "PRA_M0008.h5"
+
+
+def test_names_and_contents():
+    assert next_dataset_name("PR", ["PR_M0009.h5", "pr_m0011.mat", "PRA_M0050.h5", "PR_1_meta.h5", "PR_M12.h5"]) == "PR_M0012.h5"
+    assert next_dataset_name("PR", []) == "PR_M0001.h5"
+    c = contents("why\n\nExp group codes: 1, 12\r\nMice: 2 (A_1, A_2)\nExperiments: 4 (3, 7-9)\nLeft out: 1 (4)\n\n--")
+    assert (c.codes, c.mice, c.experiments, c.known) == (("1", "12"), 2, 4, {3, 4, 7, 8, 9})
+    assert contents("why\n\nExp group codes: 1\nMice: 1\nExperiments: 900").known == set()  # too many to list
+    assert contents("why\n\nExp group codes: 1\nMice: 1\nExperiments: 3 (1, 2)").known == set()  # changed by hand
+    assert contents("Description of experiment: \n\n3 mice") is None
+
+
+def test_a_long_description_is_cut_where_it_can_be(raw_site):
     new = NewMetafile(raw_site, "PRA")
     new.read([3])
-    assert (new.filename(), new.filename(" _drug ")) == ("PRA_3_meta.h5", "PRA_3_drug_meta.h5")
-    with pytest.raises(ValueError, match="letters"):
-        new.filename("a/b")
+    assert new.description("why\nso", "-" * 6000).endswith("Experiments: 2 (10, 30)")
+    assert new.description("why\nso", "summary").startswith("why so\n\n")
 
 
 def test_ask_choices(open_tab, site):

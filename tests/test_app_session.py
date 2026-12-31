@@ -52,7 +52,7 @@ def _exp_log():
     n = len(ROWS)
     return {
         "stackid": np.array(cols[0]), "expid": np.array(cols[1]), "siteid": np.array(cols[2]),
-        "analysiscode": _obj(cols[3]), "rawdatastatus": np.array(cols[4], dtype=float),
+        "expgroupcode": _obj(cols[3]), "rawdatastatus": np.array(cols[4], dtype=float),
         "animalid": _obj(cols[5]), "project": _obj(cols[6]), "pi": _obj(cols[7]),
         "comment": _obj(cols[8]), "stackdate": _obj(["01.02.2020"] * n),
         "datadeleted": np.zeros(n, dtype=int), "paradigm": _obj([""] * n),

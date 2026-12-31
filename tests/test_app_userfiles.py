@@ -158,19 +158,19 @@ def test_folder_names():
 
 # ---------------------------------------------------------------- window
 class Saves:
-    def set_analysis_code(self, form, *, dry_run):
+    def set_exp_group_code(self, form, *, dry_run):
         return kpkg.SaveReport(changes=[f"ExpID {e}: {form['code']}" for e in form["exp_ids"]], saved=not dry_run)
 
 
 def test_what_was_saved_is_in_the_log(open_window, person, site, tmp_path):  # noqa: F811
     site.saves = Saves()
-    win = open_window(q={"Set acode": "Save"})
+    win = open_window(q={"Set exp group code": "Save"})
     choose(win, exp=30)
-    win.acode_box.set_text("5")
-    win.on_set_acode()
+    win.ask_code = lambda *args: ("1", False)
+    win.on_set_code()
     win.close()
-    (entry,) = (e for e in entries(tmp_path / "server") if e["text"].startswith("Set acode"))
-    assert (entry["exp_ids"], entry["state"], entry["details"]) == ([30], "saved", ["ExpID 30: 5"])
+    (entry,) = (e for e in entries(tmp_path / "server") if e["text"].startswith("Set exp group code"))
+    assert (entry["exp_ids"], entry["state"], entry["details"]) == ([30], "saved", ["ExpID 30: 1"])
 
 
 @pytest.fixture

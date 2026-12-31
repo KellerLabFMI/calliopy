@@ -165,7 +165,7 @@ class CellBrowserSession:
       plugins are not in calliope r2003 (MATLAB fails); ``m`` runs ``cb_plugin_M1`` (see
       :func:`plot_cb_plugin_m1`).
     - The proj_meta is passed in (no fetching from the base workspace); the ExpLog lookups
-      (project, analysis code, comment, annotations folder) are replaced by
+      (project, exp group code, comment, annotations folder) are replaced by
       ``annotations_file`` and ``comments``.
 
     The annotations file is unchanged: same variable, fields, classes and 1-based values as
