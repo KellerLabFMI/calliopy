@@ -70,10 +70,9 @@ def run(site=None, *, raw_data_dir=None, adata_dir=None, explog=None, missing="e
 
     ``site`` is a :class:`Site`; without it the locations come from ``raw_data_dir``,
     ``adata_dir`` and ``explog`` or, for those not given, from the environment variables
-    ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``. ``missing='skip'``
-    starts with "process present stacks only" checked; ``block=False`` returns without
-    running the event loop (:meth:`CalliopyWindow.mainloop` does it). Returns the
-    :class:`CalliopyWindow`. PySide6 is imported only when this is called.
+    ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``. ``missing`` has
+    no effect any more; ``block=False`` returns without running the event loop
+    (:meth:`CalliopyWindow.mainloop` does it). Returns the :class:`CalliopyWindow`. PySide6 is imported only when this is called.
     ``animation=False`` leaves out the wings that open before the window is there and fold after it.
     """
     if site is None:

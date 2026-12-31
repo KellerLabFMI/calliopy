@@ -90,8 +90,7 @@ def _present(paths: Sequence[str], exp_id: int, what: str, missing: str) -> list
     absent = [Path(paths[i]).name for i in range(len(paths)) if i not in keep]
     if absent and missing == "error":
         raise FileNotFoundError(
-            f"experiment {exp_id}: {what} file(s) absent: {', '.join(absent)} "
-            "(missing='skip' processes the stacks that are present)")
+            f"experiment {exp_id}: {what} file(s) absent: {', '.join(absent)}")
     if not keep:
         raise FileNotFoundError(f"experiment {exp_id}: no {what} file of any stack is present")
     if absent:
@@ -524,6 +523,8 @@ def register_wid_exp(
                      "either SUCCESS or ORIGIN", exp_id)
             return adata_path
 
+    if missing == "error":
+        site.check_raw_files(exp_id)
     before = file_state(adata_path)
     stacks = site.stack_ids(exp_id)
     chans = _wid_channels(info)
@@ -722,6 +723,8 @@ def calc_widefield_act_exp(
     else:
         raise ValueError("ROIs have neither 'indices' nor 'indices_ch525'")
 
+    if missing == "error":
+        site.check_raw_files(exp_id)
     kwargs: dict[str, Any] = {}
     if "roi_fnames" in info:
         roi = _as_list(info["roi_fnames"])
@@ -874,6 +877,8 @@ def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=N
     if not is_cell:
         raise LookupError(f"experiment {exp_id}: this is an old data type (ROIs is not a cell)")
     is_2ch = "first_frame_ch525" in got
+    if missing == "error":
+        site.check_raw_files(exp_id)
     info = site.exp_info(exp_id)
     site_id = int(info["site_id"])
     is_site = exp_id == site_id

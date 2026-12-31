@@ -225,17 +225,17 @@ def test_someone_else_sees_their_own_log_and_choices(open_window, person, tmp_pa
     by_other(tmp_path / "server", "of b", user="userb")
     win = open_window()
     until(win, lambda: "of a" in info_text(win))
-    win.continue_box.setChecked(True)
+    win.files.remember(continue_after_errors=False, present_only=True)  # of an earlier version, without effect
+    win.tabs.show_names(True)
     win.session.update_info("said to a")
     person[0] = "userb@lab"
     win.on_sign_in()
     until(win, lambda: "of b" in info_text(win))
     assert "of a" not in info_text(win) and "said to a" not in info_text(win)
-    assert not win.continue_box.isChecked() and win.session.stop_on_error
     person[0] = "usera@lab"
     win.on_sign_in()
     until(win, lambda: "said to a" in info_text(win))
-    assert win.continue_box.isChecked() and not win.session.stop_on_error
+    assert win.session.missing == "error"
     win.close()
     assert "said to a" in [e["text"] for e in entries(tmp_path / "server")]
     assert "said to a" not in [e["text"] for e in entries(tmp_path / "server", "userb")]

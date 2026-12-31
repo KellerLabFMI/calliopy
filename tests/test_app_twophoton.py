@@ -395,7 +395,7 @@ def test_calc_act_exp_on_the_second_channel(site):
             _write_bin(Path(name), _frames(rng, NF, np.zeros((NF, 2), dtype=int)))
     info = site.exp_info(10)
     info["sec_fnames"] = names
-    two = MatStruct(adata_path=site.adata_path, exp_info=lambda _: info)
+    two = MatStruct(adata_path=site.adata_path, exp_info=lambda _: info, check_raw_files=site.check_raw_files)
     calc_act_exp(two, 10, calc_on_ch=2)
     ad = load_mat(path)
     sec = []
