@@ -35,6 +35,7 @@ __all__ = [
     "TAB_FUNCTIONS",
     "CalliopySession",
     "WidCheckFrames",
+    "code_name",
 ]
 
 log = logging.getLogger("calliopy.app")
@@ -63,7 +64,7 @@ FIX_REG_METHODS = (
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
-    "Project": ("create_project", "update_project"),
+    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code"),
     "Metafile": ("describe_metafile", "create_merged_dataset"),
 }
 """Tabs beside Data, with the functions of ``Site.saves`` that they call."""
@@ -77,8 +78,9 @@ DATA_FUNCTIONS = {
 }
 """Buttons of the Data tab that save, with the functions of ``Site.saves`` that they call.
 
-``set_exp_group_code``: form ``exp_ids`` and ``code`` (text, empty for none). A code has to be defined first, with
-``define_exp_group_code``: form ``projectid``, ``code`` and ``description``. ``set_raw_data_status``: form
+``set_exp_group_code``: form ``projectid``, ``exp_ids`` and ``code`` (text, empty for none). A code has to be defined
+first, with ``define_exp_group_code``: form ``projectid``, ``code`` and ``description``; ``reword_exp_group_code`` changes
+the description of a defined one, with the same form. ``set_raw_data_status``: form
 ``status``, ``{exp_id: 0 | 1 | None}`` (not passed, passed, not checked). ``mark_for_deletion``: form
 ``exp_ids``; it adds ``-DELETE`` to the names of the raw files (:func:`calliopy.protect.mark_for_deletion`)
 of experiments with status 1 and sets status 2 where every file has it. "Check adata" saves its result with
@@ -107,6 +109,20 @@ class ExpGroupCode(NamedTuple):
     description: str
     defined: bool
     experiments: int
+
+
+def code_name(project: str, code: str) -> str:
+    """How people read a code: ``PRA-003``, with the project because each has its own codes, and three digits so that they sort.
+
+    Empty without a code. The ExpLog keeps project and number (``3``) apart.
+    """
+    return f"{project}-{code.zfill(3) if code.isdecimal() else code}" if code else ""
+
+
+def code_number(name: str) -> str:
+    """The code as the ExpLog has it, ``3``, from ``PRA-003``, ``PRA-3`` or ``3``."""
+    code = name.rpartition("-")[2].strip()
+    return str(int(code)) if code.isascii() and code.isdecimal() else code
 
 
 def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
@@ -506,7 +522,7 @@ class CalliopySession:
 
         Rows are ``contains(project) & contains(animalid)`` (see ``match``); ExpIDs are
         ``unique(..., 'stable')``; site ID, comment and exp group code come from each ExpID's
-        first row. Text: ``'<expid> - <siteid> - <acode> - <comment>'`` with ``'*'`` for an
+        first row. Text: ``'<expid> - <siteid> - <project>-<acode> - <comment>'`` with ``'*'`` for an
         empty exp group code. Colour from the raw-data status of the ExpID's first ExpLog row
         (status + 1: 3 green, 2 magenta, 1 red), otherwise blue when an adata file exists,
         otherwise black.
@@ -516,7 +532,7 @@ class CalliopySession:
 
         Differences from MATLAB
         -----------------------
-        An empty list empties the StackIDs and Files lists (MATLAB fails in
+        The code is shown with its project, and with three digits. An empty list empties the StackIDs and Files lists (MATLAB fails in
         ``updateStackIDs``).
         """
         old = [self.exp_items[i] for i in self.exp_selection if i < len(self.exp_items)]
@@ -528,9 +544,10 @@ class CalliopySession:
         self.site_ids_of_mouse = self._col("siteid")[first_rows].astype(np.int64)
         comments = np.asarray(self._text_col("comment"), dtype=object)[first_rows]
         acodes = np.asarray(self._text_col("expgroupcode"), dtype=object)[first_rows]
+        projects = np.asarray(self._text_col("project"), dtype=object)[first_rows]
         self.exp_items = [
-            f"{_num2str(e)} - {_num2str(s)} - {a if a else '*'} - {c}"
-            for e, s, a, c in zip(self.exp_ids, self.site_ids_of_mouse, acodes, comments)
+            f"{_num2str(e)} - {_num2str(s)} - {code_name(p, a) or '*'} - {c}"
+            for e, s, p, a, c in zip(self.exp_ids, self.site_ids_of_mouse, projects, acodes, comments)
         ]
         self.exp_colours = self._exp_colours(self.exp_ids)
         keep = [i for i, t in enumerate(self.exp_items) if t in old]

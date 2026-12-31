@@ -217,8 +217,8 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert tab.new_button.text() == "New merged dataset of PRA"
     tab.on_new()
     assert not errors(tab.win), tab.win.dialogs.calls
-    assert asked[0][1][0].items == ["3   (2 experiments)"]
-    assert [(r.exp_id, r.mouse, r.code, r.comment) for r in asked[1]] == [(10, "AA_1", "3", "c10"), (30, "AA_1", "3", "c30")]
+    assert asked[0][1][0].items == ["PRA-003   (2 experiments)"]
+    assert [(r.exp_id, r.mouse, r.code, r.comment) for r in asked[1]] == [(10, "AA_1", "PRA-003", "c10"), (30, "AA_1", "PRA-003", "c30")]
     text, (types, channels), _, entry = asked[2]
     assert ".vid" in text and ".vid" not in types.items and types.items == [".ach", ".bin", ".eye", ".lvd"]
     assert types.chosen == [".ach", ".eye", ".lvd"] and entry == "What is this file for?"
@@ -229,8 +229,8 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0] and "ExpLog" not in made[0, 0]
     assert (folder / "pm_info" / "PRA_M0001.txt").is_file()
     assert (tab.selected.name, tab.selected.state) == ("PRA_M0001.h5", "described")
-    assert tab.selected.text == "PRA_M0001.h5 - code 3, 1 mouse, 2 experiments - Do they run?" and tab.selected.text in tab.list.texts()
-    assert tab._text().startswith("Do they run?\n\nExp group codes: 3\nMice: 1 (AA_1)\nExperiments: 2 (10, 30)\n\n---")
+    assert tab.selected.text == "PRA_M0001.h5 - code PRA-003, 1 mouse, 2 experiments - Do they run?" and tab.selected.text in tab.list.texts()
+    assert tab._text().startswith("Do they run?\n\nExp group codes: PRA-003\nMice: 1 (AA_1)\nExperiments: 2 (10, 30)\n\n---")
     assert [dry_run for _, dry_run in raw_site.saves.forms] == [True, False]  # checked before the long calculation
 
     (_, _, text, kind), = [c for c in tab.win.dialogs.calls if c[0] == "msgbox"]  # the .eye file is empty
@@ -342,6 +342,7 @@ def test_names_and_contents():
     assert next_dataset_name("PR", []) == "PR_M0001.h5"
     c = contents("why\n\nExp group codes: 1, 12\r\nMice: 2 (A_1, A_2)\nExperiments: 4 (3, 7-9)\nLeft out: 1 (4)\n\n--")
     assert (c.codes, c.mice, c.experiments, c.known) == (("1", "12"), 2, 4, {3, 4, 7, 8, 9})
+    assert contents("why\n\nExp group codes: PRA-001, PRA-12\nMice: 2\nExperiments: 1 (3)").codes == ("1", "12")
     assert contents("why\n\nExp group codes: 1\nMice: 1\nExperiments: 900").known == set()  # too many to list
     assert contents("why\n\nExp group codes: 1\nMice: 1\nExperiments: 3 (1, 2)").known == set()  # changed by hand
     assert contents("Description of experiment: \n\n3 mice") is None
