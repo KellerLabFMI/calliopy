@@ -1,6 +1,7 @@
 """No thread is stopped in the middle of changing a file.
 
-A program that ends while HDF5 changes a file in place can leave a file that nobody can read. All functions
+A program that ends while it writes a file loses what it was about to save, and leaves the unfinished copy beside the file
+(:func:`calliopy.io._whole.whole`). All functions
 of :mod:`calliopy.io` that write a MAT-file or an HDF5 file do it within :func:`changing`. To end a thread that may write,
 call :func:`stop_writing`, wait while :func:`is_writing`, and end the program: what the thread has begun to
 write is finished then, and it begins nothing new.
