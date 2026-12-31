@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from unprotected import raw_data_open
 
+from calliopy._rates import adata_rates, aux_rates
 from calliopy.app import Site
 from calliopy.app._twophoton import (
     _checked_frame_count,
@@ -251,6 +252,26 @@ def test_register_bin_exp_equals_core(site):
     assert ad["mouse_id"] == "AA_1" and ad["userID"] == "usera"
     assert all(len(r) == 0 for r in _cells(ad["ROIs"]))
     assert np.size(ad["template_sec"]) == 0 and np.size(ad["act_map_sec"]) == 0
+    np.testing.assert_array_equal(ad["aux_rate_hz"], [[1000, 1000]])
+    np.testing.assert_allclose(ad["frame_rate_hz"], [[12.5, 12.5]])  # an image every 40 samples, two layers
+
+
+def test_rates_of_new_adata(site):
+    """The .ini file says the frame rate; without a header of the .lvd file the .ach file says the other one."""
+    bins = [Path(f) for f in _raw(site, 10, 11)]
+    with raw_data_open():
+        bins[0].with_suffix(".ini").write_text(INI + "pyris.framerate_per_layer_hz = 15.5\n")
+        lvd = bins[1].with_name("S1-T11.lvd")
+        lvd.write_bytes(b"")
+    images = [*bins, None]
+    with pytest.warns(UserWarning, match="stack 2.*not saved") as caught:
+        rates = adata_rates([bins[0].with_name("S1-T10.lvd"), lvd], images=images, n_layers=2)
+    assert len(caught) == 2  # nothing about the absent one
+    np.testing.assert_array_equal(rates["aux_rate_hz"], [[1000, np.nan, np.nan]])
+    np.testing.assert_array_equal(rates["frame_rate_hz"], [[15.5, np.nan, np.nan]])
+    with raw_data_open():
+        lvd.with_suffix(".ach").write_text('[main]\nauxrec.scanrate = "10000"\n')
+    assert aux_rates(lvd) == {"S1-T11.ach": 10_000}
 
 
 def test_register_bin_exp_existing_file_is_skipped(site, logs):

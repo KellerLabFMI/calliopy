@@ -104,6 +104,7 @@ def save_register_wid_results(
     adata_path: str | PathLike,
     result: Mapping[str, Any],
     *,
+    rates: Mapping[str, Any] | None = None,
     overwrite: bool = False,
     create_dir: bool = True,
     adata_root: str | PathLike | None = None,
@@ -122,6 +123,8 @@ def save_register_wid_results(
         The new file (MATLAB: :func:`calliopy.io.adata_file_path`).
     result
         :func:`calliopy.widefield.register_wid` output.
+    rates
+        ``aux_rate_hz`` and ``frame_rate_hz`` of the stacks, ``1 x nStacks`` in Hz, saved as they are (not in MATLAB).
     overwrite
         Replace an existing file (MATLAB ``overwrite_flag`` 1, or 2 after the caller found
         the stored status ``'FAILED'``). False raises ``FileExistsError``, MATLAB's
@@ -152,7 +155,7 @@ def save_register_wid_results(
         elif name == "meta_info":
             value = _meta_info_value(value)
         values[name] = value
-    ad.add_variable(values)
+    ad.add_variable(values | dict(rates or {}))
     ad.save_changes(caller="Register widefield data")
     logger.info("Saved Adata (%s)", ad.path.name)
     return ad.path

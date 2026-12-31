@@ -21,7 +21,6 @@ import logging
 import math
 import os
 import re
-import struct as _struct
 import uuid as _uuid
 import warnings
 from collections.abc import Callable, Mapping
@@ -30,6 +29,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._rates import joined_aux_rate, read_frame_rate, stated_layer_rate
 from ..behavior import (
     find_saccades,
     get_lick_times,
@@ -46,7 +46,6 @@ from ..io import (
     load_ach_chans,
     load_heeg,
     load_heyetracking,
-    parse_ach,
     parse_vrd,
     read_ini,
 )
@@ -81,10 +80,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFERRED_LFT = ("vid", "vid3")
-_SAME_RATE = 1e-3
-"""Two sampling rates count as the same if they differ by less than this part."""
-
-
 # --------------------------------------------------------------------------------------
 # selection of stacks
 # --------------------------------------------------------------------------------------
@@ -432,40 +427,6 @@ def _nbr_frames_widefield(meta_info_wid) -> np.ndarray:
     return np.array([[int(np.sum(ids == i)) for i in u]])
 
 
-def read_frame_rate(filename: str | os.PathLike) -> float | None:
-    """Camera frame rate of a ``.wii`` file (``readFrameRate`` in ``generate_proj_meta.m``).
-
-    Tries a text line ``FrameRate = <value>``, then the platform format: a 4-byte
-    little-endian length followed by a ``label=value;...`` string holding
-    ``param.cameraFrameRate``.
-
-    Returns
-    -------
-    float or None
-        None when neither format gives a frame rate.
-    """
-    raw = Path(filename).read_bytes()
-    for line in raw.decode("latin-1").split("\n"):
-        m = re.match(r"^\s*FrameRate\s*=\s*(\S+)", line.rstrip("\r"))
-        if m:
-            try:
-                return float(m.group(1))
-            except ValueError:
-                return float("nan")
-    if len(raw) < 4:
-        return None
-    n = _struct.unpack("<I", raw[:4])[0]
-    n = min(n, len(raw) - 4)
-    cfg = raw[4 : 4 + n].decode("latin-1")
-    m = re.search(r"(?:^|;)\s*param\.cameraFrameRate\s*=\s*([^;]+)", cfg)
-    if m:
-        try:
-            return float(m.group(1).strip())
-        except ValueError:
-            return float("nan")
-    return None
-
-
 def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     """Contents of the lab note pages of an animal (``24_ProjMeta/lab_note_page_get.m``).
 
@@ -736,31 +697,6 @@ def _eye_values(ws: dict, side: str, frame_times: np.ndarray, exp_id: int) -> di
     return values._asdict()
 
 
-def _aux_rate(folder: Path, stack_ids) -> float:
-    """Samples/s of the auxiliary recording of an experiment, from the header of the .lvd file of every stack and its .ach file.
-
-    ValueError if a stack has a rate in neither file, or if two rates differ: the stacks of an experiment are joined to one trace.
-    """
-    rates: dict[str, float] = {}
-    for stack in stack_ids:
-        name = f"S1-T{int(stack)}"
-        with (folder / f"{name}.lvd").open("rb") as fh:
-            first = fh.read(8)
-        in_header = _struct.unpack(">d", first)[0] if len(first) == 8 else math.nan
-        try:
-            in_ach = float(parse_ach(folder / f"{name}.ach")["auxrec"]["scanrate"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            in_ach = math.nan
-        found = {k: v for k, v in ((f"{name}.lvd", in_header), (f"{name}.ach", in_ach)) if math.isfinite(v) and v > 0}
-        if not found:
-            raise ValueError(f"neither {name}.lvd nor {name}.ach says the sampling rate of the auxiliary recording")
-        rates |= found
-    if max(rates.values()) > min(rates.values()) * (1 + _SAME_RATE):
-        raise ValueError("different sampling rates of the auxiliary recording in one experiment: "
-                         + ", ".join(f"{k}: {v:g} samples/s" for k, v in rates.items()))
-    return next(iter(rates.values()))
-
-
 def _frame_rate(frame_times: np.ndarray, nbr_frames, aux_rate: float, stated: float | None, what: str) -> float | np.ndarray:
     """Frames/s of one layer, from the median step of its frame times within the stacks. Empty if there are fewer than two frames.
 
@@ -775,14 +711,6 @@ def _frame_rate(frame_times: np.ndarray, nbr_frames, aux_rate: float, stated: fl
     if stated and math.isfinite(stated) and abs(rate - stated) > 0.02 * stated:
         warnings.warn(f"{what}: {rate:.4g} frames/s from the frame times, but {stated:.4g} in the file of the images", stacklevel=3)
     return rate
-
-
-def _stated_layer_rate(ini_file: Path) -> float | None:
-    """Frames/s of one layer that the ``.ini`` file of a two-photon recording states, if it does."""
-    try:
-        return float(np.ravel(read_ini(ini_file)["pyris"]["framerate_per_layer_hz"])[0])
-    except (OSError, KeyError, IndexError, TypeError, ValueError):
-        return None
 
 
 def generate_proj_meta(
@@ -1047,7 +975,7 @@ def generate_proj_meta(
             else:
                 session = paradigms[stack_sel]
 
-            aux_rate = _aux_rate(folder, sel.stack_ids[stack_sel, 2]) if has_aux else None
+            aux_rate = joined_aux_rate(folder, sel.stack_ids[stack_sel, 2]) if has_aux else None
             analysed: list = []
             if "aux_data" in ws and has_aux:
                 aux_data = np.asarray(ws["aux_data"], dtype=np.float64)
@@ -1124,7 +1052,7 @@ def generate_proj_meta(
                         r.update(widefield_rois_for_proj_meta(layer, frs, raw_act=raw_act, exp_id=e))
                     r["frame_times"] = ft_index.reshape(1, -1)
                     if aux_rate is not None:
-                        stated = frs[0] if exp_type == 4 else _stated_layer_rate(folder / f"S1-T{e}_ch525.ini")
+                        stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_ch525.ini")
                         r["frame_rate_hz"] = r["trace_rate_hz"] = _frame_rate(ft_index, r.get("nbr_frames", 0), aux_rate, stated, f"ExpID {e}")
                     if sec_template is not None and not is_empty(sec_template):
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template
