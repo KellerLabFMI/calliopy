@@ -398,6 +398,24 @@ def test_update_write_failure_is_logged_and_next_sheet_written(tmp_path, monkeyp
     assert not list(tmp_path.glob(".*calliopy-tmp"))
 
 
+def test_update_keeps_what_another_program_saved_meanwhile(tmp_path):
+    p = make_sheet(tmp_path / "a.xlsx", obs=daily_obs(2))
+    late = {**OBS, "Date": datetime.date(2024, 3, 25)}
+    other = []
+
+    def while_it_asks(_):
+        update_score_sheet(p, {**OBS, "Date": datetime.date(2024, 3, 4)}, allow_late=True)
+        other.append(p.read_bytes())
+        return True
+
+    with pytest.raises(RuntimeError, match="changed by another program"):
+        update_score_sheet(p, late, allow_late=while_it_asks)
+    assert p.read_bytes() == other[0] and [f.name for f in tmp_path.iterdir()] == ["a.xlsx"]
+    first = update_score_sheet(p, late, allow_late=True).updated[0][1]
+    assert "25.03.2024" in first.values()  # in the next column
+    assert read_score_sheet(p).txt[0][-3:].tolist().count("04.03.2024") == 1
+
+
 def test_update_nan_weight_raises(tmp_path):
     p = make_sheet(tmp_path / "n.xlsx", obs=daily_obs(1))
     with pytest.raises(ValueError):
