@@ -52,7 +52,7 @@ def _exp_log():
     n = len(ROWS)
     return {
         "stackid": np.array(cols[0]), "expid": np.array(cols[1]), "siteid": np.array(cols[2]),
-        "analysiscode": _obj(cols[3]), "rawdatastatus": np.array(cols[4], dtype=float),
+        "expgroupcode": _obj(cols[3]), "rawdatastatus": np.array(cols[4], dtype=float),
         "animalid": _obj(cols[5]), "project": _obj(cols[6]), "pi": _obj(cols[7]),
         "comment": _obj(cols[8]), "stackdate": _obj(["01.02.2020"] * n),
         "datadeleted": np.zeros(n, dtype=int), "paradigm": _obj([""] * n),
@@ -135,7 +135,7 @@ def test_exp_ids_contains_like_matlab(session):
     # contains(): project PRA also matches PRAX (no AA_1 there), mouse AA_1 also matches AA_10
     assert session.exp_ids.tolist() == [20, 30, 32, 10, 40, 50]  # unique 'stable', ExpLog order
     assert session.site_ids_of_mouse.tolist() == [20, 10, 10, 10, 40, 50]
-    assert session.exp_items[:4] == ["20 - 20 - 2 - c20", "30 - 10 - 1 - c30", "32 - 10 - * - c32",
+    assert session.exp_items[:4] == ["20 - 20 - PRA-002 - c20", "30 - 10 - PRA-001 - c30", "32 - 10 - * - c32",
                                      "10 - 10 - * - c10"]
     assert session.exp_colours == ["magenta", "blue", "black", "green", "red", "blue"]
     assert session.info_lines == ["09:05 14.12.26 - AA_1"]

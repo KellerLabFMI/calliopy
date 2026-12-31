@@ -10,7 +10,9 @@ import threading
 import numpy as np
 import pytest
 from explog_client import FakeClient
-from qt_helpers import FakeDialogs, errors, info_text, process
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QPlainTextEdit, QTreeWidget
+from qt_helpers import FakeDialogs, errors, info_text, process, qt
 from test_app_session import _exp_log
 from test_app_window import choose, state
 
@@ -23,8 +25,13 @@ from calliopy.viewers import AlignmentDecision
 class Client(FakeClient):
     def __init__(self):
         super().__init__(_exp_log())
+        self.codes = {c: {"projectid": "PRA", "code": c, "description": d, "defined": int(d != "TBD"), "experiments": n}
+                      for c, d, n in (("10", "dark", 0), ("1", "TBD", 1), ("2", "treated and their controls", 1))}
         self.table = {p["projectid"]: {**p, "name": f"name of {p['projectid']}", "description": "Hypothesis: x ---  --- Paradigm: y"}
                       for p in super().projects()}
+
+    def exp_group_codes(self, project=None):
+        return [c for c in self.codes.values() if c["projectid"] == project]
 
     def projects(self):
         return list(self.table.values())
@@ -57,8 +64,15 @@ class Saves:
             if row["expid"] in values:
                 row[field] = values[row["expid"]]
 
-    def set_analysis_code(self, form, *, dry_run=True):
-        return self._save("acode", form, dry_run, lambda: self._set("analysiscode", dict.fromkeys(form["exp_ids"], form["code"])))
+    def set_exp_group_code(self, form, *, dry_run=True):
+        return self._save("acode", form, dry_run, lambda: self._set("expgroupcode", dict.fromkeys(form["exp_ids"], form["code"])))
+
+    def define_exp_group_code(self, form, *, dry_run=True):
+        row = {"projectid": form["projectid"], "code": form["code"], "description": form["description"], "defined": 1, "experiments": 1}
+        return self._save("define", form, dry_run, lambda: self.client.codes.update({form["code"]: row}))
+
+    def reword_exp_group_code(self, form, *, dry_run=True):
+        return self._save("reword", form, dry_run, lambda: self.client.codes[form["code"]].update(description=form["description"]))
 
     def mark_for_deletion(self, form, *, dry_run=True):
         return self._save("mark", form, dry_run, lambda: self._set("rawdatastatus", dict.fromkeys(form["exp_ids"], 2)))
@@ -146,20 +160,104 @@ def test_project_of_another_user_and_without_functions(open_window, site):
 
 
 # ---------------------------------------------------------------- codes and status
-def test_set_acode(open_window, site):
-    win = open_window(q={"Set acode": "Save"})
+def answers(*values):
+    """A question of the window: gives the values one after the other, and keeps what it was asked."""
+    left = list(values)
+
+    def ask(*args):
+        ask.calls.append(args)
+        return left.pop(0)
+
+    ask.calls = []
+    return ask
+
+
+def test_set_code(open_window, site):
+    win = open_window(q={"Set exp group code": "Save"})
     choose(win, exp=30)
-    win.acode_box.set_text("7")
-    win.on_set_acode()
-    assert [c[1:] for c in site.saves.calls] == [({"exp_ids": [30], "code": "7"}, True), ({"exp_ids": [30], "code": "7"}, False)]
-    assert "30 - 10 - 7 - c30" in win.exp_list.texts()
+    win.ask_code = answers(("2", False))
+    win.on_set_code()
+    _, project, count, codes, _ = win.ask_code.calls[0]
+    assert (project, count) == ("PRA", 1) and [(c.code, c.description, c.defined) for c in codes] == [
+        ("1", "", False), ("2", "treated and their controls", True), ("10", "dark", True)]
+    form = {"projectid": "PRA", "exp_ids": [30], "code": "2"}
+    assert [c[1:] for c in site.saves.calls] == [(form, True), (form, False)]
+    assert "30 - 10 - PRA-002 - c30" in win.exp_list.texts()
+    choose(win, exp=30)
+    win.ask_code = answers(("", False))  # no code any more
+    win.on_set_code()
+    assert "30 - 10 - * - c30" in win.exp_list.texts()
+
+
+@pytest.mark.parametrize("picked", [("1", False), ("", True)])
+def test_a_code_is_defined_before_it_is_set(open_window, site, picked):
+    win = open_window(q={"Set exp group code": "Save", "Define exp group code": "Save"})
+    choose(win, exp=20)
+    code = picked[0] or "11"
+    form = {"projectid": "PRA", "code": code, "description": "in my words"}
+    win.ask_code, win.ask_definition = answers(picked, (code, False)), answers(form)
+    win.on_set_code()
+    assert win.ask_definition.calls[0][1] == "PRA" and win.ask_definition.calls[0][3] == picked[0]
+    assert [c[0] for c in site.saves.calls] == ["define", "define", "acode", "acode"]
+    assert win.ask_code.calls[1][4] == code  # it is selected when the list comes again
+    assert f"20 - 20 - PRA-{code:0>3} - c20" in win.exp_list.texts()
+
+
+def test_the_description_of_a_code_is_changed(open_window, site):
+    win = open_window(q={"Change exp group code": "Save"})
+    choose(win, exp=30)
+    form = {"projectid": "PRA", "code": "2", "description": "better words"}
+    win.ask_code, win.ask_definition = answers(("2", True), None), answers(form)
+    win.on_set_code()
+    assert site.saves.calls == [("reword", form, True), ("reword", form, False)]
+    assert win.ask_code.calls[1][3][1].description == "better words"
+
+
+def test_codes_of_a_project(open_window, site):
+    win = open_window(q={"Define exp group code": "Save", "Change exp group code": "Save"})
+    tab = project_tab(win)
+
+    def shown():
+        rows = map(tab.codes.topLevelItem, range(tab.codes.topLevelItemCount()))
+        return [tuple(row.text(i) for i in range(3)) for row in rows]
+
+    assert shown() == [("PRA-001", "TBD", "1"), ("PRA-002", "treated and their controls", "1"), ("PRA-010", "dark", "0")]
+    assert tab.new_code_button.isEnabled() and not tab.edit_code_button.isEnabled()
+    tab.codes.choose("1")
+    assert tab.edit_code_button.text() == "Define" and tab.edit_code_button.isEnabled()
+    win.ask_definition = answers({"projectid": "PRA", "code": "1", "description": "first"},
+                                 {"projectid": "PRA", "code": "1", "description": "the first"},
+                                 {"projectid": "PRA", "code": "11", "description": "last"}, None)
+    tab.edit_code_button.click()
+    assert shown()[0] == ("PRA-001", "first", "1") and tab.codes.chosen.code == "1"
+    assert tab.edit_code_button.text() == "Change description"
+    tab.edit_code_button.click()
+    tab.new_code_button.click()
+    assert [c[0] for c in site.saves.calls] == ["define", "define", "reword", "reword", "define", "define"]
+    assert shown()[0][1] == "the first" and shown()[-1] == ("PRA-011", "last", "1") and tab.codes.chosen.code == "11"
+    tab.new_code_button.click()  # given up
+    assert len(site.saves.calls) == 6
+    tab.list.choose([1])
+    tab.on_select()
+    assert shown() == [] and tab.new_code_button.isEnabled()
+    tab.on_new()
+    assert not tab.new_code_button.isEnabled()
+
+
+def test_no_code_without_a_definition(open_window, site):
+    win = open_window()
+    choose(win, exp=20)
+    win.ask_code, win.ask_definition = answers(("1", False), None), answers(None)
+    win.on_set_code()
+    assert site.saves.calls == [] and len(win.ask_code.calls) == 2
 
 
 def test_nothing_is_saved_without_a_yes(open_window, site):
     win = open_window()
     choose(win, exp=30)
-    win.on_set_acode()
-    assert [c[2] for c in site.saves.calls] == [True] and "30 - 10 - 1 - c30" in win.exp_list.texts()
+    win.ask_code = answers(("2", False))
+    win.on_set_code()
+    assert [c[2] for c in site.saves.calls] == [True] and "30 - 10 - PRA-001 - c30" in win.exp_list.texts()
 
 
 def test_set_and_reset_status(open_window, site):
@@ -176,7 +274,7 @@ def test_buttons_without_their_function_are_gray(open_window, site):
     site.saves = None
     win = open_window()
     choose(win, exp=30)
-    assert {state(win, n) for n in ("set_acode", "set_status", "reset_status", "inspect_failed", "mark_deletion")} == {"disabled"}
+    assert {state(win, n) for n in ("set_code", "set_status", "reset_status", "inspect_failed", "mark_deletion")} == {"disabled"}
     assert state(win, "check_adata") == "normal"
 
 
@@ -195,14 +293,15 @@ def test_nothing_is_marked_in_the_testing_version(open_window, site):
     site.testing = True
     win = open_window()
     choose(win, exp=20)
-    assert state(win, "mark_deletion") == "disabled" and state(win, "set_acode") == "normal"
+    assert state(win, "mark_deletion") == "disabled" and state(win, "set_code") == "normal"
 
 
 def test_saving_that_stops_is_not_called_saved(open_window, site):
-    win = open_window(q={"Set acode": "Save"})
+    win = open_window(q={"Set exp group code": "Save"})
     choose(win, exp=30)
     site.saves.refuse = {False: "the network is away"}
-    win.on_set_acode()
+    win.ask_code = answers(("2", False))
+    win.on_set_code()
     assert "Not everything was saved" in errors(win)[-1] and "network" in errors(win)[-1]
 
 
@@ -369,3 +468,106 @@ def test_explog_that_cannot_be_read_again(open_window, site, monkeypatch, caplog
     win.mouse_box.set_text("AA_1")
     win.on_mouse()
     assert win.session.exp_items == shown
+
+
+# ---------------------------------------------------------------- the questions themselves
+def in_dialog(do):
+    """Run ``do(dialog)`` when the next dialog is open."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    QTimer.singleShot(50, lambda: do(QApplication.activeModalWidget()))
+
+
+def press(top, text):
+    from PySide6.QtWidgets import QPushButton
+
+    button = next(b for b in top.findChildren(QPushButton) if b.text() == text)
+    enabled = button.isEnabled()
+    button.click()
+    return enabled
+
+
+def test_ask_code_and_definition(open_window):
+    from calliopy.app._code_dialogs import CodeTable, ask_code, ask_definition
+    from calliopy.app._session import ExpGroupCode
+
+    win = open_window()
+    codes = [ExpGroupCode("1", "", False, 1), ExpGroupCode("2", "dark", True, 3)]
+    seen = []
+
+    def pick(top):
+        table = top.findChild(CodeTable)
+        rows = [table.topLevelItem(i) for i in range(table.topLevelItemCount())]
+        seen.extend([[tuple(r.text(i) for i in range(3)) for r in rows], press(top, "Continue"), press(top, "Change description")])
+        rows[1].setSelected(True)
+        press(top, "Continue")
+
+    in_dialog(pick)
+    assert ask_code(win, "PRA", 2, codes) == ("2", False)
+    assert seen == [[("PRA-001", "TBD", "1"), ("PRA-002", "dark", "3")], False, False]
+    for chosen, text, answer in (("", "New code", ("", True)), ("", "No code", ("", False)), ("1", "Define", ("1", True)),
+                                 ("2", "Change description", ("2", True)), ("2", "Cancel", None)):
+        in_dialog(lambda top, text=text: press(top, text))
+        assert ask_code(win, "PRA", 2, codes, chosen) == answer
+
+    def define(top):
+        number, words = top.findChild(qt.Line), top.findChild(QPlainTextEdit)
+        first = (number.text(), press(top, "Continue"))
+        words.setPlainText("  mine ")
+        refused = []
+        for text in ("2", "PRA-2", "PRA-002", "a", "PRB-012"):
+            number.set_text(text)
+            refused.append(press(top, "Continue"))
+        seen[:] = [first, refused]
+        number.set_text("PRA-12")
+        press(top, "Continue")
+
+    in_dialog(define)
+    assert ask_definition(win, "PRA", codes) == {"projectid": "PRA", "code": "12", "description": "mine"}
+    assert seen == [("PRA-003", False), [False] * 5]
+
+    def reword(top):
+        words = top.findChild(QPlainTextEdit)
+        seen[:] = [top.findChild(qt.Line).isEnabled(), words.toPlainText(), press(top, "Continue")]
+        words.setPlainText("darkness")
+        press(top, "Continue")
+
+    in_dialog(reword)
+    assert ask_definition(win, "PRA", codes, "2") == {"projectid": "PRA", "code": "2", "description": "darkness"}
+    assert seen == [False, "dark", False]
+
+
+def test_ask_experiments(open_window):
+    from calliopy.app._code_dialogs import ask_experiments
+    from calliopy.app._metafiles import Experiment
+
+    win = open_window()
+    rows = [Experiment(9, "A_1", 5, "03.02.2026", "1", "b"), Experiment(10, "A_1", 5, "01.03.2025", "1", "a"), Experiment(11, "B_1", 6, "", "2", "")]
+    seen = []
+
+    def shown(table):
+        items = [table.topLevelItem(i) for i in range(table.topLevelItemCount())]
+        return [int(i.text(0)) for i in items if not i.isHidden()]
+
+    def choose_some(top):
+        table, mice = top.findChild(QTreeWidget), top.findChild(qt.Choice)
+        seen.append(shown(table))
+        table.sortByColumn(3, Qt.SortOrder.AscendingOrder)
+        seen.append(shown(table))
+        mice.setCurrentIndex(mice.findText("B_1"))
+        seen.append(shown(table))
+        press(top, "Take out all shown")
+        press(top, "Continue")
+
+    in_dialog(choose_some)
+    assert ask_experiments(win, "t", "which", rows) == [9, 10]  # the mouse that is not shown keeps its ticks
+    assert seen == [[9, 10, 11], [10, 9, 11], [11]]
+
+    def none_left(top):
+        press(top, "Take out all shown")
+        seen.append(press(top, "Continue"))
+        press(top, "Cancel")
+
+    in_dialog(none_left)
+    assert ask_experiments(win, "t", "which", rows, [9]) is None and seen[-1] is False

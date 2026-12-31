@@ -211,15 +211,15 @@ class WidefieldWindow(qt.Window):
 
     ``open_site()`` gives the :class:`WidefieldSite`. ``may_save(ExpIDs)``: whether the files can be
     written now; it tells the person why not. ``seen``: where it is kept that the person knows the walkthrough.
-    ``eeg``: opens the window for EEG electrodes instead, when their template is chosen.
+    ``saved(text)`` is told what was saved; then the window closes. ``eeg``: opens the window for EEG electrodes instead, when their template is chosen.
     """
 
     def __init__(self, open_site: Callable[[], WidefieldSite], *, dialogs: Any = None,
                  may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None,
-                 eeg: Callable[[], Any] | None = None):
+                 eeg: Callable[[], Any] | None = None, saved: Callable[[str], None] = lambda _: None):
         super().__init__("RoiQuest")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
-        self.may_save, self.seen, self.eeg = may_save, seen, eeg
+        self.may_save, self.seen, self.eeg, self.saved = may_save, seen, eeg, saved
         self.walkthrough: Walkthrough | None = None
         self.backups: dict[Path, Path] = {}
         self.settings = qt.settings("roiquest")
@@ -385,8 +385,12 @@ class WidefieldWindow(qt.Window):
             if self.site.template == Path(name):
                 self.settings.setValue("template", str(name))
 
-    def save(self) -> None:
-        """Ask what has to be asked, and write the files."""
+    def _write(self, path: Path, variables: Any) -> None:
+        with _persist.backups_until_saved(self):
+            _persist.write(self, path, variables)
+
+    def save(self, *, close: bool = True) -> None:
+        """Ask what has to be asked, and write the files. Then the window closes."""
         site = self.site
         todo = site.to_save() if site is not None else []
         if not todo or not self.may_save(todo):
@@ -399,10 +403,14 @@ class WidefieldWindow(qt.Window):
         self.state.set_status("active", "Saving")
         self.repaint()
         try:
-            log.info("ROIs saved in %d adata files", len(site.save(lambda path, variables: _persist.write(self, path, variables))))
+            log.info("ROIs saved in %d adata files", len(site.save(self._write)))
         except Exception as err:  # noqa: BLE001 - shown
             self.problem("The ROIs are not saved", err)
         self.draw()
+        if not site.to_save():
+            self.saved(f"ROIs saved for exp {', '.join(map(str, todo))}.")
+            if close:
+                self.close()
 
     def walk(self) -> None:
         """Lead through the steps in the window."""
@@ -413,12 +421,12 @@ class WidefieldWindow(qt.Window):
             self.walkthrough = None
 
         self.walkthrough = Walkthrough(self, [
-            Step(self.template_button, "1. Choose a template", "It has the ROIs. The one that you used last is chosen already."),
-            Step(self.picture, "2. Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
+            Step(self.template_button, "Choose a template", "It has the ROIs. The one that you used last is chosen already."),
+            Step(self.picture, "Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
                  "The ROIs are placed by them. Another click corrects the nearer point."),
-            Step(self.days_panel, "3. Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
+            Step(self.days_panel, "Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
                  "day, correct its registration in Check registration."),
-            Step(self.save_button, "4. Save", "This writes the ROIs into the files of all days. Then calculate the activity in calliopy. "
+            Step(self.save_button, "Save", "This writes the ROIs into the files of all days. Then calculate the activity in calliopy. "
                  "You can see this again with \"Walk me through this\"."),
         ])
         self.walkthrough.finished.connect(over)
@@ -427,7 +435,7 @@ class WidefieldWindow(qt.Window):
         if self.site is not None and self.site.changed and self.site.to_save():
             answer = self.dialogs.questdlg("RoiQuest", "The changes are not saved.", ("Save", "Do not save", "Cancel"), "Save")
             if answer == "Save":
-                self.save()
+                self.save(close=False)
             if answer not in ("Save", "Do not save") or (answer == "Save" and self.site.to_save()):
                 event.ignore()
                 return

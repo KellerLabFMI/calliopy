@@ -33,6 +33,7 @@ from ._session import (
     TAB_FUNCTIONS,
     CalliopySession,
     WidCheckFrames,
+    code_name,
 )
 from ._site import (
     ENV_ADATA_DIR,
@@ -65,6 +66,7 @@ __all__ = [
     "WidCheckFrames",
     "adata_check",
     "calc_act",
+    "code_name",
     "confirm_registration",
     "fix_registration",
     "inspect_adata",

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QDate, QEventLoop, QPoint, QSettings, Qt, Signal, qInstallMessageHandler
-from PySide6.QtGui import QColor, QIcon, QPalette, QTextCharFormat
+from PySide6.QtGui import QBrush, QColor, QIcon, QPalette, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -134,6 +134,15 @@ class _RowPainter(QStyledItemDelegate):
             option.palette.setBrush(QPalette.ColorRole.HighlightedText, color)
 
 
+def quiet_selection(box: QTreeWidget) -> None:
+    """The chosen rows stand out without the accent, which is for the main action."""
+    colors = box.palette()
+    colors.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["border"]))
+    colors.setColor(QPalette.ColorRole.HighlightedText, QColor(COLOR["text"]))
+    box.setPalette(colors)
+    box.setItemDelegate(_RowPainter(box))
+
+
 class TextList(QTreeWidget):
     """A list of lines, each with a state at its right end: a word in the colour of its role.
 
@@ -151,12 +160,7 @@ class TextList(QTreeWidget):
         self.setColumnCount(2)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if several
                               else QAbstractItemView.SelectionMode.SingleSelection)
-        # The chosen rows stand out without the accent, which is for the main action
-        colors = self.palette()
-        colors.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["border"]))
-        colors.setColor(QPalette.ColorRole.HighlightedText, QColor(COLOR["text"]))
-        self.setPalette(colors)
-        self.setItemDelegate(_RowPainter(self))
+        quiet_selection(self)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(False)
@@ -187,6 +191,15 @@ class TextList(QTreeWidget):
                 item.setForeground(1, QColor(COLOR[role]))
             self.addTopLevelItem(item)
         self._shown, self._known, self._quiet = rows, [], False
+
+    def say(self, states: Sequence[tuple[str, str]]) -> None:
+        """Other states for the lines that are shown. The list stays where it is."""
+        for i, ((text, *old), (word, role)) in enumerate(zip(self._shown, states)):
+            if old != [word, role]:
+                item = self.topLevelItem(i)
+                item.setText(1, word)
+                item.setForeground(1, QColor(COLOR[role]) if role else QBrush())
+                self._shown[i] = text, word, role
 
     def texts(self) -> list[str]:
         return [text for text, *_ in self._shown]

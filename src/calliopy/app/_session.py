@@ -35,6 +35,7 @@ __all__ = [
     "TAB_FUNCTIONS",
     "CalliopySession",
     "WidCheckFrames",
+    "code_name",
 ]
 
 log = logging.getLogger("calliopy.app")
@@ -63,13 +64,13 @@ FIX_REG_METHODS = (
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
-    "Project": ("create_project", "update_project"),
-    "Metafile": ("describe_metafile",),
+    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code"),
+    "Metafile": ("describe_metafile", "create_merged_dataset"),
 }
 """Tabs beside Data, with the functions of ``Site.saves`` that they call."""
 
 DATA_FUNCTIONS = {
-    "set_acode": ("set_analysis_code",),
+    "set_code": ("set_exp_group_code",),
     "set_status": ("set_raw_data_status",),
     "reset_status": ("set_raw_data_status",),
     "inspect_failed": ("set_raw_data_status",),
@@ -77,15 +78,14 @@ DATA_FUNCTIONS = {
 }
 """Buttons of the Data tab that save, with the functions of ``Site.saves`` that they call.
 
-``set_analysis_code``: form ``exp_ids`` and ``code`` (text). ``set_raw_data_status``: form
+``set_exp_group_code``: form ``projectid``, ``exp_ids`` and ``code`` (text, empty for none). A code has to be defined
+first, with ``define_exp_group_code``: form ``projectid``, ``code`` and ``description``; ``reword_exp_group_code`` changes
+the description of a defined one, with the same form. ``set_raw_data_status``: form
 ``status``, ``{exp_id: 0 | 1 | None}`` (not passed, passed, not checked). ``mark_for_deletion``: form
 ``exp_ids``; it adds ``-DELETE`` to the names of the raw files (:func:`calliopy.protect.mark_for_deletion`)
 of experiments with status 1 and sets status 2 where every file has it. "Check adata" saves its result with
 ``set_raw_data_status`` too, when there is one.
 """
-
-ACODES = tuple(str(k) for k in range(30))
-"""Analysis codes offered by the window (MATLAB ``AcodeDropDown``); others can be typed."""
 
 WID_FIELDS = ("wid_fnames", "roi_fnames", "wid_fnames_ch525", "wid_fnames_ch610")
 """Fields of the ExpID info that mark widefield data (MATLAB ``CheckregButtonPushed``)."""
@@ -99,6 +99,49 @@ class Fetched(NamedTuple):
     table: Any
     projects: list[str] | None
     users: list[str] | None
+
+
+class ExpGroupCode(NamedTuple):
+    """An exp group code of a project (MATLAB: analysis code). Experiments with the same code are analyzed together,
+    including their controls. ``defined``: somebody has said what it stands for, so that it can be given to experiments."""
+
+    code: str
+    description: str
+    defined: bool
+    experiments: int
+
+
+def code_name(project: str, code: str) -> str:
+    """How people read a code: ``PRA-003``, with the project because each has its own codes, and three digits so that they sort.
+
+    Empty without a code. The ExpLog keeps project and number (``3``) apart.
+    """
+    return f"{project}-{code.zfill(3) if code.isdecimal() else code}" if code else ""
+
+
+def code_number(name: str) -> str:
+    """The code as the ExpLog has it, ``3``, from ``PRA-003``, ``PRA-3`` or ``3``."""
+    code = name.rpartition("-")[2].strip()
+    return str(int(code)) if code.isascii() and code.isdecimal() else code
+
+
+def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
+    """The codes of a project, by number.
+
+    From the ExpLogClient if it has ``exp_group_codes``; otherwise the codes in use, without a description, all as defined.
+    """
+    read = getattr(site.connection, "exp_group_codes", None)
+    if read is not None:
+        codes = [ExpGroupCode(str(r["code"]), str(r["description"]) if r["defined"] else "", bool(r["defined"]), int(r["experiments"]))
+                 for r in read(project)]
+    else:
+        table = site.exp_log_of_project(project)
+        used: dict[str, set[int]] = {}
+        for p, code, exp in zip(table["project"], table["expgroupcode"], table["expid"]):
+            if p == project and (code := text_of(code)):
+                used.setdefault(code, set()).add(int(exp))
+        codes = [ExpGroupCode(code, "", True, len(ids)) for code, ids in used.items()]
+    return sorted(codes, key=lambda c: (not c.code.isdecimal(), int(c.code) if c.code.isdecimal() else 0, c.code))
 
 
 class WidCheckFrames(NamedTuple):
@@ -254,6 +297,7 @@ class CalliopySession:
         self.site_ids_of_mouse = np.empty(0, dtype=np.int64)
         self.exp_items: list[str] = []
         self.exp_colours: list[str] = []
+        self.exp_folders: dict[int, tuple[str, str]] = {}  # (user, animal) of each ExpID, for its adata file
         self.exp_selection: list[int] = []
         self.site_id: int | None = None
         self.exp_group = np.empty(0, dtype=np.int64)
@@ -478,9 +522,9 @@ class CalliopySession:
         """MATLAB ``updateExpIDs``: the ExpIDs list of the selected project and mouse.
 
         Rows are ``contains(project) & contains(animalid)`` (see ``match``); ExpIDs are
-        ``unique(..., 'stable')``; site ID, comment and analysis code come from each ExpID's
-        first row. Text: ``'<expid> - <siteid> - <acode> - <comment>'`` with ``'*'`` for an
-        empty analysis code. Colour from the raw-data status of the ExpID's first ExpLog row
+        ``unique(..., 'stable')``; site ID, comment and exp group code come from each ExpID's
+        first row. Text: ``'<expid> - <siteid> - <project>-<acode> - <comment>'`` with ``'*'`` for an
+        empty exp group code. Colour from the raw-data status of the ExpID's first ExpLog row
         (status + 1: 3 green, 2 magenta, 1 red), otherwise blue when an adata file exists,
         otherwise black.
 
@@ -489,7 +533,7 @@ class CalliopySession:
 
         Differences from MATLAB
         -----------------------
-        An empty list empties the StackIDs and Files lists (MATLAB fails in
+        The code is shown with its project, and with three digits. An empty list empties the StackIDs and Files lists (MATLAB fails in
         ``updateStackIDs``).
         """
         old = [self.exp_items[i] for i in self.exp_selection if i < len(self.exp_items)]
@@ -500,10 +544,11 @@ class CalliopySession:
         self.exp_ids = np.asarray(ids, dtype=np.int64)
         self.site_ids_of_mouse = self._col("siteid")[first_rows].astype(np.int64)
         comments = np.asarray(self._text_col("comment"), dtype=object)[first_rows]
-        acodes = np.asarray(self._text_col("analysiscode"), dtype=object)[first_rows]
+        acodes = np.asarray(self._text_col("expgroupcode"), dtype=object)[first_rows]
+        projects = np.asarray(self._text_col("project"), dtype=object)[first_rows]
         self.exp_items = [
-            f"{_num2str(e)} - {_num2str(s)} - {a if a else '*'} - {c}"
-            for e, s, a, c in zip(self.exp_ids, self.site_ids_of_mouse, acodes, comments)
+            f"{_num2str(e)} - {_num2str(s)} - {code_name(p, a) or '*'} - {c}"
+            for e, s, p, a, c in zip(self.exp_ids, self.site_ids_of_mouse, projects, acodes, comments)
         ]
         self.exp_colours = self._exp_colours(self.exp_ids)
         keep = [i for i, t in enumerate(self.exp_items) if t in old]
@@ -521,7 +566,8 @@ class CalliopySession:
             first_row.setdefault(int(e), i)
         pi, animal = self._text_col("pi"), self._text_col("animalid")
         rows = [first_row[e] for e in exp_ids.tolist()]
-        has_adata = np.isin(exp_ids, self.site.adata_exp_ids((pi[i], animal[i]) for i in rows))
+        self.exp_folders = {int(e): (pi[i], animal[i]) for e, i in zip(exp_ids, rows)}
+        has_adata = np.isin(exp_ids, self.site.adata_exp_ids(self.exp_folders.values()))
         out = []
         for k, e in enumerate(exp_ids.tolist()):
             flag = status[first_row[int(e)]] + 1

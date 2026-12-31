@@ -1,6 +1,6 @@
 # The files that calliopy writes
 
-New adata files (`Adata-S1-T<ExpID>.h5`) and metafiles (`<project>_<codes>_meta.h5`) are plain HDF5.
+New adata files (`Adata-S1-T<ExpID>.h5`) and metafiles (`<project>_M<number>.h5`, in the window called merged datasets; older ones `<project>_<codes>_meta.h5`) are plain HDF5.
 Files made before that are MATLAB v7.3 MAT-files (`.mat`). calliopy reads both and returns the same
 values for both. It never converts a MAT-file, and an adata file that exists as `.mat` stays `.mat`
 when something is saved into it. If an experiment has both, the `.h5` file is used.
@@ -66,3 +66,5 @@ calliopy; a file without them is read as `present` = 1 and `doubtful` = 0.
   would be. In metafiles `ROIinfo` has this field, and `calliopy.projmeta.rois_on_all_days(rd, layer)`
   says which cells are there at all time points.
 - `doubtful`: 1 if nobody has checked yet that it is the same cell in this recording.
+- `channel`: only in recordings with two channels: 1 or 2, the channel on whose images the ROI was selected. The pixels are for
+  both channels. A file without it is read as 1.

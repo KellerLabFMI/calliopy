@@ -20,11 +20,23 @@ from ..io import MatStruct
 __all__ = ["ExpLogClient"]
 
 EXPLOG_FIELDS = ("stackid", "expid", "comment", "stackdate", "datadeleted", "paradigm", "siteid",
-                 "analysiscode", "rawdatastatus", "animalid", "project", "location", "pi", "strain")
+                 "expgroupcode", "rawdatastatus", "animalid", "project", "location", "pi", "strain")
 """Columns of the plain ExpLog table, which a client must return."""
 
 NUMERIC_FIELDS = frozenset({"stackid", "expid", "siteid", "datadeleted", "rawdatastatus", "depth", "vivariumid", "active"})
 _DATES = frozenset({"stackdate", "dob", "dod", "startdate"})
+
+
+_OLD_NAMES = {"analysiscode": "expgroupcode"}
+
+
+def new_names(columns: Mapping[str, Any]) -> dict[str, Any]:
+    """Columns with their present names. ``analysiscode`` is the old name of ``expgroupcode``, in older files and databases."""
+    out = {k: v for k, v in columns.items() if k not in _OLD_NAMES}
+    for old, new in _OLD_NAMES.items():
+        if old in columns and new not in out:  # in its place, so that the order of the columns stays
+            out = {_OLD_NAMES.get(k, k): v for k, v in columns.items()}
+    return out
 
 
 class ExpLogClient(Protocol):
@@ -47,6 +59,9 @@ class ExpLogClient(Protocol):
 
     def projects(self) -> Any:
         """Columns ``projectid``, ``name``, ``pis``, ``description``, ``startdate``, ``status``."""
+
+    # Optional. ``exp_group_codes(project)``: rows with ``projectid``, ``code``, ``description`` and ``defined`` (false
+    # for a code that is in use but has no definition yet). Without it, the codes in use are offered.
 
     def animals(self, pi: str | None = None) -> Any:
         """Columns of the Animals table (see :func:`calliopy.explog.get_mice_exp_log`)."""
@@ -99,6 +114,7 @@ def client_table(data: Mapping | Sequence[Mapping], fields: Sequence[str]) -> Ma
     else:
         rows = list(data)
         columns = {str(k).lower(): [r[k] for r in rows] for k in (rows[0] if rows else ())}
+    columns = new_names(columns)
     if not any(columns.values()):
         columns = {**{f: [] for f in fields}, **columns}
     missing = [f for f in fields if f not in columns]

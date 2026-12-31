@@ -241,7 +241,7 @@ def test_save_and_revert_dialogs(open_window, two_p):
     assert ("questdlg", "Save ROIs to AData?") in w.dialogs.calls and not s.backups
     w.dialogs.answers["Save ROIs to AData?"] = "Save"
     key(w, "ctrl+s")
-    assert s.backups
+    assert not s.backups and not list(two_p.parent.glob("*backup*"))  # deleted after saving
     saved = load_mat(two_p)["ROIs"][0, 0][0, 0]
     assert float(saved["type"]) == 3.0
     s.rois[0] = []

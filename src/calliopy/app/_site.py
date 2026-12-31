@@ -92,12 +92,14 @@ class SaveReport:
     ``changes``: one line for each thing that is (or would be) saved. ``errors``: why nothing
     can be saved, or what went wrong while saving. ``warnings``: what the person should know,
     for example what is left out. ``saved``: everything in ``changes`` has been saved.
+    ``name``: the name that was given to what was saved, where the function chooses it.
     """
 
     changes: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     saved: bool = False
+    name: str = ""
 
     def __post_init__(self) -> None:
         for name in ("changes", "errors", "warnings"):

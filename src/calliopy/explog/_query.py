@@ -286,7 +286,7 @@ class QexpResult(NamedTuple):
 
 
 _SHORTHANDS = (
-    (r"acode$", "analysiscode"),
+    (r"acode$|^analysiscode$", "expgroupcode"),
     (r"proj$", "project"),
     (r"loc$", "location"),
     (r"^mouse(id|ids|s)*$", "animalid"),
@@ -355,7 +355,7 @@ def qexp(
     Filters on ExpLog columns: a callable (applied to every value, must return a bool),
     ``'/regex/'`` (``'/~regex/'`` negates), numbers (``ismember`` on numeric columns),
     regular expressions on ``animalid``/``strain``/``pi``, exact codes on
-    ``analysiscode``, the project (falling back to the metadata-file and project
+    ``expgroupcode``, the project (falling back to the metadata-file and project
     descriptions, see ``metadata_files``/``projects``), several texts (any equal,
     ignoring case), else equality ignoring case. Other filters: ``age``/``dateafter``/
     ``newerthan``/``bornafter``/``after`` (days or a date), ``datebefore``/``bornbefore``/
@@ -410,7 +410,7 @@ def qexp(
     - No clipboard (``'v'``) and no base workspace: the ExpLog is an argument.
     - Fixed crashes: ``datebefore`` with a number of days (MATLAB uses an undefined
       variable); ``add`` (MATLAB reads a field named after the function text and fails;
-      here the column holds the function's result per ExpID); an ``analysiscode`` text
+      here the column holds the function's result per ExpID); an ``expgroupcode`` text
       value (MATLAB splits it into characters or fails without an output selector; here
       the text, split at ``|``, gives the codes).
     - Text columns searched with a regular expression are converted with ``num2str``
@@ -490,7 +490,7 @@ def qexp(
                 idx[:, ind] = np.isin(col, np.asarray(v, dtype=np.float64))
             elif f in ("animalid", "strain", "pi"):
                 idx[:, ind] = _regex_hits(col, _num2str(v))
-            elif f == "analysiscode":
+            elif f == "expgroupcode":
                 if isinstance(v, str):
                     codes = [c for c in v.split("|")]
                 else:
@@ -510,7 +510,7 @@ def qexp(
                         tmp = _regex_hits(col, "|".join(ids))
                         acodes = [_first_digits_after_word(str(x))
                                   for x in np.asarray(mf["metadataname"], dtype=object)[found]]
-                        ac = np.array([str(x).strip() for x in np.asarray(el["analysiscode"], dtype=object)])
+                        ac = np.array([str(x).strip() for x in np.asarray(el["expgroupcode"], dtype=object)])
                         tmp = tmp & np.isin(ac, acodes)
                         if not tmp.any() and projects is not None:
                             pj = as_exp_log(projects)

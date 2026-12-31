@@ -94,7 +94,8 @@ the MATLAB wrappers around them are `not_ported` by user decision.
    - writing into adata files is done only by separate, explicit save functions that take the
      adata path and the core's result and write MATLAB's variable names and layout through
      `calliopy.io` (`WritableAdata`, `write_adata`), which add an entry to the history of the file;
-     interactive tools (RoiQuest, viewers) back the file up before their first write;
+     interactive tools (RoiQuest, viewers) back the file up before they write, and delete the backup when the
+     file is written and checked;
    - plots are separate functions that take the computed result and return a matplotlib
      `Figure`. Interactive input (`ginput`, `input`, dialogs) becomes an argument.
 4. **Collapse copy-paste.** When MATLAB repeats a block per channel or per mode, write it once.

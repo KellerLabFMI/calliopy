@@ -68,6 +68,7 @@ def choose(win, user="usera", project="PRA", mouse="AA_1", exp=None):
         k = win.session.exp_ids.tolist().index(exp)
         win.exp_list.choose([k])
         win.on_exp_ids()
+    win.wait()
 
 
 def lamp(win):
@@ -87,14 +88,54 @@ def test_selection_chain_fills_widgets(open_window):
     assert sorted(win.project_box.items()) == ["PRA", "PRB"]
     assert win.mouse_box.items() == ["AA_1", "AA_10"]
     items = win.exp_list.texts()
-    assert items[:2] == ["20 - 20 - 2 - c20", "30 - 10 - 1 - c30"] and len(items) == 6
-    assert win.exp_list.words() == ["passed", "has adata", "", "to be deleted", "not passed", "has adata"]
+    assert items[:2] == ["20 - 20 - PRA-002 - c20", "30 - 10 - PRA-001 - c30"] and len(items) == 6
+    assert win.exp_list.words() == ["check passed", "registered", "not registered", "to be deleted", "check failed", "has adata"]
     assert win.windowTitle() == "AA_1 - calliopy" and "AA_1" in info_text(win)
     win.exp_list.choose([1])
     win.on_exp_ids()
     assert win.stack_list.texts() == ["30 - c30", "31 - c31"]
     assert win.files_list.texts() == [".lvd", "525.bin"]
     assert state(win, "load") == "normal" and lamp(win) == "Ready"
+
+
+def test_stage_of_the_experiments_is_read_beside_the_window(open_window, site, monkeypatch):  # noqa: F811
+    from calliopy.app import _stage
+    from calliopy.io import write_adata
+
+    gate, real = threading.Event(), _stage.stage_of
+    monkeypatch.setattr(_stage, "stage_of", lambda path: gate.wait(30) and real(path))
+    win = open_window(threaded=True)
+    win.user_box.set_text("usera")
+    win.on_user()
+    for _ in range(500):
+        process()
+        win.drain()
+        if not win.busy:
+            break
+        time.sleep(0.01)
+    assert not win.busy and "..." in win.exp_list.words()  # the list is there and can be used
+    gate.set()
+    win.wait()
+    assert "..." not in win.exp_list.words()
+    choose(win, exp=30)
+    assert win.exp_list.words()[1] == "registered"
+
+    win.exp_list.verticalScrollBar().setValue(1)
+    item = win.exp_list.topLevelItem(1)
+    write_adata(site.adata_path(30), {"mean_data": 1.0}, "x")
+    win.read_stages()
+    win.wait()
+    assert win.exp_list.words()[1] == "z stack" and win.exp_list.topLevelItem(1) is item  # the list was not made again
+    assert win.exp_list.chosen() == [1]
+
+
+def test_checks_before_deletion_are_apart_from_the_processing(open_window):
+    win = open_window()
+    panel = lambda name: win.buttons[name].parentWidget()
+    delete = ("check_adata", "list_failed", "inspect_failed", "set_status", "reset_status", "mark_deletion")
+    assert len({panel(n) for n in delete}) == 1
+    assert "Raw data delete pipeline" in [label.text() for label in panel("mark_deletion").findChildren(QLabel)]
+    assert panel("set_code") not in (panel("mark_deletion"), panel("calc_act"))
 
 
 def test_the_list_of_users_opens_with_everybody(open_window):
@@ -230,7 +271,7 @@ def test_load_list_failed_reload(open_window, monkeypatch):
     win.on_list_failed()
     assert win.exp_list.texts()[1] == "30 - 10 - FAILED"
     win.on_reload_adata()
-    assert win.exp_list.texts()[1] == "30 - 10 - 1 - c30"
+    assert win.exp_list.texts()[1] == "30 - 10 - PRA-001 - c30"
     viewer = win.viewers[0]
     assert not viewer.stdin.closed
     win.close()
@@ -315,6 +356,8 @@ def test_roi_data_shows_all_days_of_a_two_photon_site(open_window, monkeypatch, 
     assert made[0].files == files and made[0].shown == 30 and made[0].kwargs["may_save"]([10])
     win.on_roi_data()
     assert len(made) == 1 and made[0].raised == 1
+    made[0].kwargs["saved"]("7 cells saved")
+    assert "RoiQuest: 7 cells saved" in win.info.toPlainText()
     files = files[1:]
     made[0].may_close = False  # it has changes that the person wants to keep
     win.on_roi_data()
@@ -471,7 +514,7 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
@@ -491,7 +534,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 def test_bar_with_the_pages(open_window):
     win = open_window()
     bar = win.tabs.list
-    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
     bar.setCurrentRow(1)
     assert win.tabs.currentWidget() is win.mice_tab
