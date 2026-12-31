@@ -27,6 +27,7 @@ from calliopy.rois import Roi, RoiSaveError, make_cross, plot_rois_to_add
 
 from .. import _qt as qt
 from ..labstyle import SIZE, SliderWithBox
+from ._persist import backups_until_saved
 from ._prefs import load_prefs, save_prefs
 from ._qt_actiquest import ActiQuestWindow
 from ._render import HistogramView, RoiQuestView
@@ -260,7 +261,8 @@ class RoiQuestWindow(qt.Window):
     def _do(self, fn: Callable[[], Redraw | None]) -> None:
         """Run a session action, show refusals and errors, redraw."""
         try:
-            r = fn()
+            with backups_until_saved(self.session):
+                r = fn()
         except RoiQuestRefused as err:
             log.info("%s", err)
             return
@@ -496,9 +498,12 @@ class RoiQuestWindow(qt.Window):
     # File menu
     # ---------------------------------------------------------------------------------
     def _save_call(self, **kw):
-        s = self.session
+        def save(**more):
+            with backups_until_saved(self.session):
+                return self.session.save(**kw, **more)
+
         try:
-            return s.save(**kw)
+            return save()
         except RoiSaveError as err:
             if "activity traces" not in str(err):
                 raise
@@ -510,7 +515,7 @@ class RoiQuestWindow(qt.Window):
             if ans != "Yes":
                 log.info("ROI saving aborted.")
                 return None
-            return s.save(overwrite_activity=True, **kw)
+            return save(overwrite_activity=True)
 
     def ask_add_new_rois(self, res) -> bool:
         """Show the alignment of new ROIs on all timepoints, then ask (``saveRoisChronic``)."""
