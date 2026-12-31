@@ -29,7 +29,7 @@ from .explog import get_exp_log, get_exp_log_part
 from .explog._client import is_client
 from .protect import DELETE, new_raw_file
 
-__all__ = ["check_backup", "files_of_stacks", "primary_backup", "stack_of"]
+__all__ = ["add_raw_file", "check_backup", "files_of_stacks", "primary_backup", "stack_of"]
 
 CHUNK = 4 << 20
 SAME_TIME_S = 2.0  # some file servers keep the time of a file only to 2 s
@@ -330,3 +330,26 @@ def check_backup(data_paths: str | os.PathLike | Iterable[str | os.PathLike], st
             w.log("OK", f"Stack {s}, {w.places[s].folder.as_posix()}: {len(w.files[s])} files, all in the backup")
     _sum_up(w)
     return w.good
+
+
+# ---------------------------------------------------------------------------------- a single file under another name
+def add_raw_file(source: str | os.PathLike, target: str | os.PathLike) -> bool:
+    """Copy one file into the raw data as ``target``, compare the copy with ``source``, and only then give it its name (new in Python).
+
+    For files that come from elsewhere and have to be renamed. True: it was copied. False: the same file was there already, for example
+    from an attempt that was interrupted later. ``source`` is only read.
+
+    Raises
+    ------
+    FileExistsError
+        There is another file with this name. It is not changed.
+    ValueError
+        ``source`` was written to meanwhile, or the copy is not the same. There is no ``target`` then.
+    """
+    file, target = _look(Path(source)), Path(target)
+    if (there := _in_backup(target)) is not None:
+        if why := _unlike(file, there, False, lambda n: None):
+            raise FileExistsError(f"{there} is another file ({why.replace('in the backup', 'there')}). It was not replaced")
+        return False
+    _copy(file, target, True, lambda n: None)
+    return True

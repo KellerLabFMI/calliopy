@@ -567,8 +567,8 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
-    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
+    assert [win.tabs.name(i) for i in range(5)] == ["Data", "Mice", "Project", "Merged datasets", "Import images"]
+    assert [not win.tabs.problem(i) for i in range(5)] == [True, True, False, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
     class Saves:
@@ -577,7 +577,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 
     site.saves = Saves()
     win = open_window()
-    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, True, False]
+    assert [not win.tabs.problem(i) for i in range(5)] == [True, True, True, False, False]
     win.tabs.setCurrentIndex(2)
     win.explog_problem = "gone"
     win._update_buttons()
@@ -587,7 +587,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 def test_bar_with_the_pages(open_window):
     win = open_window()
     bar = win.tabs.list
-    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
+    assert [bar.item(i).text() for i in range(5)] == ["Data", "Mice", "Project", "Merged datasets", "Import images"]
     assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
     bar.setCurrentRow(1)
     assert win.tabs.currentWidget() is win.mice_tab

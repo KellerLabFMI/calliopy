@@ -60,6 +60,7 @@ from . import _report as report
 from . import _stage
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._dispatch import ExpResult, inspect_adata
+from ._images_tab import ImagesTab
 from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
@@ -87,8 +88,8 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
-TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table"}
-TAB_NAMES = {"Metafile": "Merged datasets"}
+TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table", "Images": "microscope"}
+TAB_NAMES = {"Metafile": "Merged datasets", "Images": "Import images"}
 """What the bar calls a page of ``TAB_FUNCTIONS``, where that is not its key."""
 STATES = {"red": (_stage.FAILED, "error"), "magenta": (_stage.CHECKED, "ok"), "green": ("to be deleted", "idle"),
           "blue": ("...", "text_secondary"), "black": ("", "")}
@@ -257,9 +258,11 @@ class CalliopyWindow(qt.Window):
         self.project_tab = ProjectTab(self)
         self.ask_code, self.ask_definition = ask_code, ask_definition
         self.metafile_tab = MetafileTab(self)
+        self.images_tab = ImagesTab(self)
         self.tab_frames: dict[str, QWidget] = {}
         for name in TAB_FUNCTIONS:
-            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
+            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab,
+                                     "Images": self.images_tab}[name]
             self.tabs.add(self.tab_frames[name], TAB_NAMES.get(name, name), TAB_ICONS[name])
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
         self.tabs.names_changed.connect(lambda shown: self._remember(page_names=shown))
@@ -485,7 +488,7 @@ class CalliopyWindow(qt.Window):
             work()
 
     def _show_tabs(self) -> None:
-        for tab in (self.mice_tab, self.project_tab, self.metafile_tab):
+        for tab in (self.mice_tab, self.project_tab, self.metafile_tab, self.images_tab):
             tab.show_user()
 
     def _show_info(self) -> None:
@@ -515,6 +518,7 @@ class CalliopyWindow(qt.Window):
         self.mice_tab.update_state()
         self.project_tab.update_state()
         self.metafile_tab.update_state()
+        self.images_tab.update_state()
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box, self.alumni_box):
             box.setEnabled(usable)
