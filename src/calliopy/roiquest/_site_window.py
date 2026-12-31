@@ -2,7 +2,7 @@
 
 Two pages. "Select cells": the mean image and the activity map with the cells and the suggested ones; a click takes a suggestion, or
 finds the cell at that place. "Check days": each doubtful cell as a row of small images, one per day; a click puts the cell to another place, and
-the two answers below each image say whether it is there. The row stays until the person says that it is right. What is
+the two answers below each image say whether it is there. The row stays until the person accepts the cell. What is
 done with the cells is in :class:`calliopy.roiquest._site.SiteCells`.
 """
 
@@ -311,12 +311,13 @@ class Tile(QWidget):
         self._image: QImage | None = None
         self._path = QPainterPath()
         self._to_screen = QTransform()
-        self._here, self._doubtful = True, False
+        self._here, self._doubtful, self._faint = True, False, False
 
     def show_cell(self, cell: int, day: int, image: np.ndarray, levels: tuple[float, float], center: np.ndarray, half: float, pixel: float,
-                  outline: np.ndarray, others: Sequence[np.ndarray], here: bool, doubtful: bool, size: int = TILE) -> None:
+                  outline: np.ndarray, others: Sequence[np.ndarray], here: bool, doubtful: bool, faint: bool = False,
+                  size: int = TILE) -> None:
         """``center``: what is in the middle; ``half``: how many rows are shown to each side of it; ``size``: of the image on the screen."""
-        self.cell, self.day, self._here, self._doubtful, self.size_ = cell, day, here, doubtful, size
+        self.cell, self.day, self._here, self._doubtful, self._faint, self.size_ = cell, day, here, doubtful, faint, size
         self.setFixedSize(size, size + STRIP)
         rows = np.round(center[0] + np.linspace(-half, half, size)).astype(int)
         columns = np.round(center[1] + np.linspace(-half, half, size) / pixel).astype(int)
@@ -344,16 +345,24 @@ class Tile(QWidget):
         color = QColor(COLOR["warning" if self._doubtful else "accent" if self._here else "text_secondary"])
         p.drawImage(0, 0, self._image)
         p.setClipRect(0, 0, self.size_, self.size_)
+        if not self._here:
+            p.setOpacity(0.6)
+            p.fillRect(QRectF(0, 0, self.size_, self.size_), QColor(COLOR["image_background"]))
+            p.setOpacity(1)
         p.setPen(QPen(QColor(COLOR["idle"]), 1))
         p.drawPath(self._others)
         p.setPen(QPen(color, 1.5))
         p.drawPath(self._path)
+        if self._doubtful:  # what the program thinks is above, what is concluded below
+            place = QRectF(0, 0, self.size_, STRIP)
+            p.fillRect(place, QColor(COLOR["panel"]))
+            p.drawText(place, Qt.AlignmentFlag.AlignCenter, "Perhaps gone" if self._faint else "Same cell?")
         p.setClipping(False)
         for here, text in ((True, "Here"), (False, "Not here")):
             place, holds = self._answer(here), here == self._here
-            p.fillRect(place, QColor(COLOR["warning" if self._doubtful else "accent"]) if holds else QColor(COLOR["control"]))
+            p.fillRect(place, QColor(COLOR["accent"]) if holds else QColor(COLOR["control"]))
             p.setPen(QColor(COLOR["on_accent" if holds else "text"]))
-            p.drawText(place, Qt.AlignmentFlag.AlignCenter, f"{text}?" if holds and self._doubtful else text)
+            p.drawText(place, Qt.AlignmentFlag.AlignCenter, f"✓ {text}" if holds else text)
         if self._doubtful:
             p.setPen(QPen(QColor(COLOR["warning"]), 3))
             p.drawRect(self.rect().adjusted(1, 1, -2, -2))
@@ -394,18 +403,19 @@ class SiteWindow(qt.Window):
 
     ``files``: ``(ExpID, path)`` of the site's adata files in the order of time. ``shown``: the ExpID to start with.
     ``may_save(ExpIDs)``: whether the files can be written now; it tells the person why not. ``seen``: where it is kept that the person
-    knows the walkthrough. ``threaded`` = False calculates before it returns (tests).
+    knows the walkthrough. ``saved(text)`` is told what was saved; then the window closes. ``threaded`` = False calculates before it returns (tests).
     """
 
     def __init__(self, files: Sequence[tuple[int, Path]], shown: int | None = None, *, dialogs: Any = None, threaded: bool = True,
                  write: Callable[[Path, Any, str], Any] | None = None,
-                 may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None):
+                 may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None,
+                 saved: Callable[[str], None] = lambda _: None):
         super().__init__("RoiQuest")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
         self.backups: dict[Path, Path] = {}  # RoiQuest's: a copy of each file before it is written first
         self.write = write if write is not None else lambda path, variables, step: _persist.write(self, path, variables, step=step)
-        self.may_save, self.seen = may_save, seen
+        self.may_save, self.seen, self.saved = may_save, seen, saved
         self.walkthrough: Walkthrough | None = None
         self.actiquest = None
         self.pending: list[tuple[int, int, np.ndarray]] = []  # layer, day and pixels of cells that are being followed
@@ -417,7 +427,8 @@ class SiteWindow(qt.Window):
         self.suggested: dict[int, CellCandidates] = {}
         self.row = 0
         self.rows: list[int] = []
-        self._corrected: set[int] = set()  # keys of cells that stay in the list until the person says that the row is right
+        self._now: int | None = None  # key of the cell in the row with the box
+        self._corrected: set[int] = set()  # keys of cells that stay in the list until the person accepts the cell
         self._middles: dict[tuple[int, int], np.ndarray] = {}  # key and day: what the small image shows stays, only the outline moves
         self._images: dict[tuple[int, int, int, str], np.ndarray] = {}
         self._levels: dict[tuple[int, int, int, str], tuple[float, float]] = {}
@@ -611,15 +622,15 @@ class SiteWindow(qt.Window):
         panel = Panel("The same cell on every day")
         self.which = qt.Choice((DOUBTFUL, ALL, PARTIAL))
         self.which.picked.connect(lambda _: self.list_rows())
-        self.right_button = qt.button("Row is right, next (Enter)", self.row_right, "primary")
-        self.drop_button = qt.button("Delete this cell (Del)", self.delete, "danger")
+        self.right_button = qt.button("Accept cell, next (Enter)", self.row_right, "primary")
+        self.drop_button = qt.button("Delete cell (Del)", self.delete, "danger")
         self.wide_box = QCheckBox("Show more around")
         self.wide_box.toggled.connect(lambda _: self.draw_rows())
-        self.rest_button = qt.button("All others are right", self.rest_right)
+        self.rest_button = qt.button("Accept all others", self.rest_right)
         self.row_text = qt.label("", "")
         panel.body.addLayout(qt.row(qt.label("Show"), self.which, self.right_button, self.rest_button, self.drop_button, self.wide_box, self.row_text))
         panel.body.addWidget(qt.label("Is the outline at the wrong place? Click the cell in that image, and the outline moves there. Is the cell not "
-                                      "there on that day? Press Not here. \"Row is right\" takes the row as it is shown."))
+                                      "there on that day? Press Not here. \"Accept cell\" means that it is there on all days on which you did not press Not here."))
         self.did = qt.label("", "")
         panel.body.addWidget(self.did)
         self.map_grid = QGridLayout()
@@ -643,6 +654,8 @@ class SiteWindow(qt.Window):
         self.heads: list[QLabel] = []
         self.names: list[QLabel] = []
         self.right_buttons: list[QPushButton] = []
+        self.drop_buttons: list[QPushButton] = []
+        self._order: list[int] = []  # keys of the cells to check as they were listed, so that rows keep their place
         panel.body.addWidget(self.scroll, 1)
         return panel
 
@@ -753,8 +766,8 @@ class SiteWindow(qt.Window):
             Step(self.picture, "Click the cells that are missing", "Click a cell that has no outline, here or in the activity map. Click an outline to "
                  "choose the cell; the Delete key deletes it on all days. The wheel zooms, dragging moves the image.", page(0)),
             Step(self.scroll, "Check the days", "Each row is one cell on all days. Only those that need a look are listed. "
-                 "If all outlines are on the same cell, press Row is right. If one is not, click the cell in that image, and the outline moves there. "
-                 "If the cell is not there on that day, press Not here below the image.", page(1)),
+                 "If all outlines are on the same cell, press Accept cell. If one is not, click the cell in that image, and the outline moves there. "
+                 "If the cell is not there on that day, press Not here below the image. Delete cell removes it on all days.", page(1)),
             Step(self.save_button, "Save", "This writes the cells into the files of all days. Then calculate the activity in calliopy. "
                  "You can see this again with \"Walk me through this\"."),
         ]
@@ -800,7 +813,7 @@ class SiteWindow(qt.Window):
         text, then = "", ""
         if self.pages.currentIndex() == 1:
             if self.rows and self.which.text() == DOUBTFUL:
-                text = "Step 3 of 4: Is it the same cell on all days? If not, click where it is, or press Not here. When the row is right, press Enter."
+                text = "Step 3 of 4: Is it the same cell on all days? If not, click where it is, or press Not here. Then accept the cell (Enter)."
             elif doubts:
                 text = "Step 3 of 4: Other layers have cells to check." if self.which.text() == DOUBTFUL else ""
             elif empty:
@@ -1149,10 +1162,15 @@ class SiteWindow(qt.Window):
         self.refresh()
 
     def undo(self) -> None:
+        before = {c.key for c in self.site.cells[self.layer]} if self.site is not None else set()
         if self.site is not None and self.site.undo():
             for part in (self.did, self.reply):
                 part.setText("The last change was taken back.")
             self.refresh()
+            cells = self.site.cells[self.layer]
+            back = [i for i, k in enumerate(self.rows) if cells[k].key not in before]
+            if back:
+                self.go_to_row(back[0])
 
     def redo(self) -> None:
         if self.site is not None and self.site.redo():
@@ -1177,13 +1195,16 @@ class SiteWindow(qt.Window):
         for r in range(TILES):
             name = qt.label("", "")
             name.setFixedWidth(LEFT)
-            right = qt.button("Row is right", lambda r=r: self.row_right(r))
+            right = qt.button("Accept cell", lambda r=r: self.row_right(r))
+            drop = qt.button("Delete cell", lambda r=r: self.drop_row(r), "danger")
             self.names.append(name)
             self.right_buttons.append(right)
+            self.drop_buttons.append(drop)
             left = QVBoxLayout()
             left.addStretch(1)
             left.addWidget(name)
             left.addWidget(right)
+            left.addWidget(drop)
             left.addStretch(1)
             self.grid.addLayout(left, r + 1, 0)
             row = []
@@ -1199,12 +1220,15 @@ class SiteWindow(qt.Window):
     def list_rows(self) -> None:
         """The cells that the choice names, the most doubtful first."""
         cells, what = self.site.cells[self.layer], self.which.text()
-        keep = self.rows[self.row] if self.row < len(self.rows) else None
+        at = {c.key: k for k, c in enumerate(cells)}
+        keep = at.get(self._now)
         if what == DOUBTFUL:
             worst = {k: min(c.match) for k, c in enumerate(cells) if any(c.doubts())}
             worst |= {k: min(c.match) for k, c in enumerate(cells) if c.key in self._corrected}
-            stay = [k for k in self.rows if k in worst]  # what is on the screen keeps its place
-            self.rows = stay + sorted(set(worst) - set(stay), key=worst.get)
+            stay = [at[key] for key in self._order if at.get(key) in worst]  # what was listed keeps its place, also after Undo
+            new = sorted(set(worst) - set(stay), key=worst.get)
+            self._order += [cells[k].key for k in new]
+            self.rows = stay + new
         else:
             self.rows = [k for k, c in enumerate(cells) if what == ALL or not c.everywhere]
         self.row = self.rows.index(keep) if keep in self.rows else min(self.row, max(len(self.rows) - 1, 0))
@@ -1220,6 +1244,7 @@ class SiteWindow(qt.Window):
         gap = self.grid.spacing()
         size = int(np.clip((self.scroll.viewport().width() - LEFT - 2 * EDGE) // len(site.experiments) - gap, TILE, WIDEST))
         now = cells[self.rows[self.row]] if self.row < len(self.rows) else None
+        self._now = None if now is None else now.key
         for e, day in enumerate(self.maps):
             self.map_grid.setColumnMinimumWidth(e + 1, size)
             im = self.image_of(e, z, EVEN)
@@ -1230,6 +1255,7 @@ class SiteWindow(qt.Window):
             k = self.rows[start + r] if start + r < len(self.rows) else None
             self.names[r].setText("" if k is None else f"Cell {k + 1}")
             self.right_buttons[r].setVisible(k is not None)
+            self.drop_buttons[r].setVisible(k is not None)
             for e, tile in enumerate(self.tiles[r]):
                 if k is None:
                     tile.clear()
@@ -1238,7 +1264,7 @@ class SiteWindow(qt.Window):
                 im = self.image_of(e, z, EVEN)
                 middle = self._middles.setdefault((c.key, e), c.center(e))
                 near = [o.pixels[e] for i, o in enumerate(cells) if i != k and np.abs((o.center(e) - middle) * (1, site.pixel)).max() < 2 * half]
-                tile.show_cell(k, e, im, self.levels_of(e, z, EVEN), middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e], size)
+                tile.show_cell(k, e, im, self.levels_of(e, z, EVEN), middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e], c.faint[e], size)
         self.right_button.setEnabled(bool(self.rows))
         self.drop_button.setEnabled(bool(self.rows))
         self.rest_button.setEnabled(self.which.text() == DOUBTFUL and bool(self.rows))
@@ -1251,7 +1277,7 @@ class SiteWindow(qt.Window):
             self.scroll.ensureWidgetVisible(self.tiles[k % TILES][0])
 
     def row_right(self, r: int | None = None) -> None:
-        """The cell is right on all days; go on with the next. ``r``: the row on the screen, else the one with the arrow."""
+        """Accept the cell as it is shown on all days; go on with the next. ``r``: the row on the screen, else the one with the arrow."""
         if r is not None:
             self.row = self.row // TILES * TILES + r
         if self.pages.currentIndex() != 1 or self.row >= len(self.rows):
@@ -1264,12 +1290,18 @@ class SiteWindow(qt.Window):
         else:
             self.go_to_row(self.row + 1)
 
+    def drop_row(self, r: int) -> None:
+        """Delete the cell of this row on the screen on all days."""
+        self.row = self.row // TILES * TILES + r
+        if self.row < len(self.rows):
+            self.delete()
+
     def _done_with(self, which: list[int]) -> None:
         gone = {self.site.cells[self.layer][k].key for k in which}
         self._corrected -= gone
         self._middles = {k: v for k, v in self._middles.items() if k[0] not in gone}
         self.site.set_checked(self.layer, which)
-        self.did.setText(f"Cell {which[0] + 1} is right on all days." if len(which) == 1 else f"{len(which)} cells are right on all days.")
+        self.did.setText(f"Cell {which[0] + 1} accepted." if len(which) == 1 else f"{len(which)} cells accepted.")
 
     def rest_right(self) -> None:
         self._done_with(self.rows)
@@ -1293,7 +1325,7 @@ class SiteWindow(qt.Window):
         self.go_to_row(self.rows.index(cell))
 
     def _correct(self, cell: int) -> None:
-        """This row is being corrected: it has the arrow, and stays where it is until the person says that it is right."""
+        """This row is being corrected: it has the arrow, and stays where it is until the person accepts it."""
         if cell in self.rows:
             self.row = self.rows.index(cell)
         self._corrected.add(self.site.cells[self.layer][cell].key)
@@ -1302,7 +1334,7 @@ class SiteWindow(qt.Window):
         """The cell is at this place on this day."""
         self._correct(cell)
         self.site.move(self.layer, cell, day, row, column)
-        self.did.setText(f"Cell {cell + 1} moved on day {day + 1}. Look at the row, then press Row is right.")
+        self.did.setText(f"Cell {cell + 1} moved on day {day + 1}. Look at the row, then press Accept cell.")
         self.refresh()
 
     def say_here(self, cell: int, day: int, here: bool) -> None:
@@ -1315,7 +1347,7 @@ class SiteWindow(qt.Window):
 
     # ------------------------------------------------------------------ saving
     def save(self, *, wait: bool = False) -> None:
-        """Ask what has to be asked, and write the files beside the window. ``wait``: return when they are written."""
+        """Ask what has to be asked, and write the files beside the window, which closes when all are written. ``wait``: return when they are."""
         site = self.site
         if site is None or self._waiting:
             return
@@ -1344,11 +1376,19 @@ class SiteWindow(qt.Window):
                 return err
             return None
 
+        ids = [site.experiments[e].exp_id for e in site.to_save()]
+        n = sum(map(len, site.cells))
+
         def done(err: Exception | None) -> None:
             self.setEnabled(True)
             if err is not None:
                 self.problem("The ROIs are not saved", err)
             self.refresh()
+            if err is None and not site.unsaved and not site.to_save():
+                left = "" if self.overall.text().startswith("Everything") else f" {self.overall.text()}"
+                self.saved(f"{n} cell{"" if n == 1 else "s"} saved for exp {', '.join(map(str, ids))}.{left}" if ids else "The ROIs were saved already.")
+                if not wait:  # else it is closing
+                    self.close()
 
         self.setEnabled(False)  # the cells must not change meanwhile
         if wait:
