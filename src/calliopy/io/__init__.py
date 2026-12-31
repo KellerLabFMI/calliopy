@@ -47,6 +47,7 @@ from ._h5 import save_h5
 from ._history import (
     HISTORY_VARIABLE,
     history_line,
+    history_text,
     read_history,
     recording,
     set_person,
@@ -112,6 +113,7 @@ __all__ = [
     "adata_file_path_from_fnames",
     "delete_mat_variables",
     "history_line",
+    "history_text",
     "load_ach_chans",
     "load_adata",
     "load_aux_vid_data",
