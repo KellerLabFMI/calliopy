@@ -236,14 +236,15 @@ def pulsed_to_continuous(aux_trace, sample_rate: float = 1000, min_inter_trigger
     return out.reshape(a.shape)
 
 
-def _extend_trig_to_200ms(x: np.ndarray) -> np.ndarray:
+def _extend_trig_to_200ms(x: np.ndarray, sample_rate: float) -> np.ndarray:
+    look, length = max(1, int(mround(0.01 * sample_rate))), int(mround(0.2 * sample_rate))  # 10 and 200 ms
     b = (x > 0.2).astype(np.int8)
     ons = np.flatnonzero(np.diff(b) == 1) + 1  # 1-based
     ext = x.astype(np.float64, copy=True)
     if ons.size == 0:
         return ext
-    med = np.array([np.median(x[o : min(o + 10, x.size)]) for o in ons])  # samples ons+1..ons+10
-    for k in range(1, 201):
+    med = np.array([np.median(x[o : min(o + look, x.size)]) for o in ons])  # samples ons+1..ons+look
+    for k in range(1, length + 1):
         inside = ons + k < ext.size
         ext[(ons + k)[inside]] = med[inside]
     return ext
@@ -256,9 +257,9 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
     Methods and output names: ``do_nothing`` (``ch_name``, the trace), ``pos_to_vel``
     (``ch_name``, filtered velocity), ``pos_to_vel_smoothed`` (``<ch_name>_smoothed``),
     ``VR_pos_to_vel_smoothed`` (``<ch_name>_vel_smoothed``: steps above 2 removed,
-    ``ftfil`` 10 Hz at 1 kHz, ``smooth2`` 1000), ``vis_speed`` (``'vis_speed'``, the
-    trace), ``extend_trig_to_200ms`` (``<ch_name>_extended``: 200 samples after every
-    onset above 0.2 set to the median of the 10 samples after it), ``get_lick_times``
+    ``ftfil`` 10 Hz, ``smooth2`` over one second), ``vis_speed`` (``'vis_speed'``, the
+    trace), ``extend_trig_to_200ms`` (``<ch_name>_extended``: the 200 ms after every
+    onset above 0.2 set to the median of the 10 ms after it), ``get_lick_times``
     (``'lickTimes'``, 1-based onsets), ``pulsed_to_continuous`` (``<ch_name>_cont``),
     ``extract_pulse_envelope`` (``ch_name``).
 
@@ -285,6 +286,8 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
 
     Differences from MATLAB
     -----------------------
+    - ``VR_pos_to_vel_smoothed`` and ``extend_trig_to_200ms`` use the sampling rate they are given.
+      MATLAB always takes 1000 samples/s (an error, corrected).
     - ``extend_trig_to_200ms``: an onset less than 10 samples before the end uses the
       samples left (MATLAB fails). Kept from MATLAB: the trace grows (zeros) when an
       onset is less than 200 samples before the end.
@@ -304,12 +307,12 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
         elif m == "VR_pos_to_vel_smoothed":
             t = np.diff(x, axis=-1)
             t = np.where((t < -2) | (t > 2), 0.0, t)
-            vel = np.asarray(analysis("ftfil")(t, 1000, 0, 10)).reshape(t.shape)
-            out.append((ch_name + "_vel_smoothed", np.asarray(analysis("smooth2")(vel, 1000)).reshape(t.shape)))
+            vel = np.asarray(analysis("ftfil")(t, sample_rate, 0, 10)).reshape(t.shape)
+            out.append((ch_name + "_vel_smoothed", np.asarray(analysis("smooth2")(vel, int(sample_rate))).reshape(t.shape)))
         elif m == "vis_speed":
             out.append(("vis_speed", x))
         elif m == "extend_trig_to_200ms":
-            ext = _extend_trig_to_200ms(x.ravel())
+            ext = _extend_trig_to_200ms(x.ravel(), sample_rate)
             out.append((ch_name + "_extended", ext.reshape(1, -1) if x.ndim == 2 else ext))
         elif m == "get_lick_times":
             out.append(("lickTimes", get_lick_times_thrsh(x).reshape(1, -1)))

@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._rates import adata_rates
 from ..data import correct_line_shift
 from ..explog import exp_log_rows
 from ..io import Adata, MatStruct, load_bin, load_lvd
@@ -380,6 +381,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     - The registration check figure is saved only when ``check_figure_dir`` is given,
       under that folder (MATLAB: a fixed sub-folder of the adata root).
     - ``missing`` and ``max_frames`` are additions.
+    - The sampling rates are saved too (``aux_rate_hz``, ``frame_rate_hz``).
     - Kept from MATLAB: the layer rotation that ``load_bin.m`` applies to stack 231419.
     """
     _check_missing(missing)
@@ -426,7 +428,10 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
         result = register_bin_frames(source, nbr_frames.reshape(1, -1), sec=sec, reg_on_ch=reg_on_ch,
                                      template_frames=_TEMPLATE_FRAMES)
     check_unchanged(path, before)
-    save_register_bin_results(path, result, aux_files=_paths(info, "aux_files"), fnames=fnames,
+    aux_files = _paths(info, "aux_files")
+    rates = None if "mean_data" in result else adata_rates(
+        aux_files, images=[f if i in present else None for i, f in enumerate(fnames)], n_layers=n_layers)
+    save_register_bin_results(path, result, aux_files=aux_files, fnames=fnames, rates=rates,
                               mouse_id=str(info["mouse_id"]), user_id=str(info["userID"]))
     if check_figure_dir is not None and "mean_data" not in result:
         fig = plot_check_registration(result["dx"], result["dy"], result["template"])

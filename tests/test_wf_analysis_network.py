@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import scipy.stats
-from test_wf_analysis import make_rd, make_roiinfo, make_site, make_template
+from test_wf_analysis import LAYOUTS, make_rd, make_roiinfo, make_site, make_template
 
 from calliopy import widefield as wf
 from calliopy.widefield import _network as nw
@@ -158,11 +158,15 @@ def test_wf_corrmat_roi_filter():
     plt.close("all")
 
 
-def test_roi_filter_824_rois():
+@pytest.mark.parametrize("before, after", LAYOUTS.values(), ids=LAYOUTS)
+def test_roi_filter_824_rois(before, after):
     """The mask of the 818 brain ROIs is applied to the right rows, also with a roi_mask."""
     pm = _small_pm(n_roi=824)
+    for site in pm:
+        for rd in site.rd.ravel():
+            rd["ROIinfo"] = make_roiinfo(818, before, after)
     info = pm[0].rd[0, 0].ROIinfo.ravel()
-    brain = np.arange(2, 820)
+    brain = np.arange(818) + len(before)
     keep = np.array([i for i in brain if info[i].Allen_acronym != "VISp"])
     full = wf.wf_corrmat_roi_filter(pm, exclude_rois=["VISp"], tp_list=[0])
     np.testing.assert_array_equal(full.roi_index, keep)
@@ -180,6 +184,22 @@ def test_roi_filter_824_rois():
         wf.corr_distance_histogram(c, pm, roi_index=brain).normalized_data)
     with pytest.raises(ValueError, match="roi_index"):
         wf.corr_distance_histogram(c[:5, :5], pm)
+    # the other functions that need the grid
+    les = wf.wf_lesioning_rois(pm, tp_list=[0])
+    assert les.lesioning_scores.TP1.region_names == ["MOp", "RSP", "SSp", "VISp"] and les.corrmat_all.shape[0] == 818
+    np.testing.assert_allclose(les.corrmat_all[:, :, 0, 0], full.corrmat_all[np.ix_(brain, brain)][:, :, 0, 0], rtol=1e-9)
+    one = full.corrmat_all[:, :, 0, 0]
+    pairs = wf.corr_change_pairs(one, one, pm)
+    assert set(np.unique(pairs.roi_pairs)) == set(brain)
+    same = wf.corr_change_pairs(one[np.ix_(brain, brain)], one[np.ix_(brain, brain)], pm)
+    np.testing.assert_array_equal(same.roi_pairs, pairs.roi_pairs)
+    both = np.stack([full.corrmat_all[:, :, :, 0], full.corrmat_all[:, :, :, 0] * 1.1], axis=3)
+    box = wf.wf_corrmat_boxplot(both, pm)[0]
+    assert box.short_range.size + box.long_range.size == 2 * 818 * 817 // 2
+    mat = wf.wf_corrmat_matrix(pm, tp_list=[0], allen_regions=("RSP",))
+    act = np.concatenate([np.asarray(s.rd[0, 0].act) for s in pm], axis=1)
+    sides = [act[[i for i in brain if info[i].Allen_acronym == "RSP" and info[i].name == f"{x} hemisphere"]].mean(axis=0) for x in ("left", "right")]
+    np.testing.assert_allclose(mat[0][0, 1, 0], np.corrcoef(sides)[0, 1], rtol=1e-9)
 
 
 def test_corrmat_matrix_roi_without_acronym():

@@ -53,8 +53,8 @@ def write_lvd(path, data, scan_rate=1000.0):
         fh.write(data.T.astype(">f8").tobytes())
 
 
-def write_ach(path, names):
-    lines = ["[main]", 'auxrec.scanrate = "1000"'] + [f'auxrec.channel{i} = "{n}"' for i, n in enumerate(names)]
+def write_ach(path, names, scan_rate=1000):
+    lines = ["[main]", *([] if scan_rate is None else [f'auxrec.scanrate = "{scan_rate}"'])] + [f'auxrec.channel{i} = "{n}"' for i, n in enumerate(names)]
     path.write_text("\n".join(lines) + "\n")
 
 
@@ -86,7 +86,7 @@ def test_behaviour_only(tmp_path, fakes):
     np.testing.assert_array_equal(site.ExpGroup, [[700]])
     assert site.lab_notes.tolist() == [["No lab notes found"]]
     rd = site.rd[0, 0]
-    assert list(rd)[:4] == ["timepoint", "piezo_layer", "comments", "Running"]
+    assert list(rd)[:6] == ["timepoint", "piezo_layer", "comments", "aux_rate_hz", "trace_rate_hz", "Running"]
     assert rd.timepoint == 1 and rd.piezo_layer == 1 and rd.session == ["ori", "omission"]
     np.testing.assert_allclose(rd.Running, np.diff(running))  # fake ftfil: identity
     np.testing.assert_allclose(rd.Running_smoothed, 2 * np.diff(running))
@@ -95,8 +95,10 @@ def test_behaviour_only(tmp_path, fakes):
 
     ds = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".ach"],
                             chans_to_include=[1], downsample_behavior=True, filtered_exp_log=True)
+    assert (rd.aux_rate_hz, rd.trace_rate_hz) == (1000, 1000) and "frame_rate_hz" not in rd
     rd = ds[0, 0].rd[0, 0]
     np.testing.assert_array_equal(rd.Lick, lick[::10])
+    assert (rd.aux_rate_hz, rd.trace_rate_hz) == (1000, 100)
     assert "Running" not in rd and "ExpLog" in ds[0, 0]
     with pytest.raises(ValueError, match="chans_to_include"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd"])
@@ -110,6 +112,37 @@ def _cell(*items):
     for i, x in enumerate(items):
         c[0, i] = x
     return c
+
+
+def test_sampling_rate(tmp_path, fakes, caplog):
+    """Every recording states its rate, and one that does not, or disagrees with itself, makes no file."""
+    raw, adir, folder = tmp_path / "raw", tmp_path / "adata", tmp_path / "raw" / PI / MOUSE
+    folder.mkdir(parents=True)
+    adir.mkdir()
+
+    def write(stack, header, ach):
+        write_lvd(folder / f"S1-T{stack}.lvd", np.zeros((2, 100)), scan_rate=header)
+        write_ach(folder / f"S1-T{stack}.ach", ["Running", "Lick"], scan_rate=ach)
+
+    def make():
+        return generate_proj_meta("PRJ", 1, exp_log=exp_log([700, 701, 702], [700, 700, 702]), adata_dir=adir, raw_data_dir=raw,
+                                  file_types=[".lvd", ".ach"], chans_to_include=["Lick"])[0, 0].rd
+
+    for stack, rate in ((700, 10_000), (701, 10_000), (702, 1000)):
+        write(stack, rate, rate)
+    assert [rd.aux_rate_hz for rd in make()[0]] == [10_000, 1000]
+    write(701, 1000, 1000)  # two stacks of one experiment
+    with pytest.raises(ValueError, match=r"different sampling rates.*S1-T700.lvd: 10000.*S1-T701.lvd: 1000"):
+        make()
+    write(701, 10_000, 1000)  # .lvd and .ach
+    with pytest.raises(ValueError, match="different sampling rates"):
+        make()
+    write(701, 0, 10_000)  # one of the two is enough
+    write(700, 10_000, None)
+    assert make()[0, 0].aux_rate_hz == 10_000
+    write(701, 0, None)
+    with pytest.raises(ValueError, match="neither S1-T701.lvd nor S1-T701.ach"):
+        make()
 
 
 def test_two_photon(tmp_path, fakes):
@@ -152,9 +185,14 @@ def test_two_photon(tmp_path, fakes):
     np.testing.assert_array_equal(rd.nbr_frames, [[6, 6]])
     ft = rd.frame_times
     assert ft.shape == (1, 12) and ft.min() >= 1
+    assert rd.aux_rate_hz == 1000 and rd.frame_rate_hz == rd.trace_rate_hz == 1000 / 150  # the period of the galvo in samples
     vel = np.diff(np.arange(galvo(n_frames).size) * 0.01)
     assert rd.Running.dtype == np.float32 and rd.Running.shape == (1, 12)
     np.testing.assert_allclose(rd.Running[0, :6], vel[ft[0, :6].astype(int) - 1], rtol=1e-6)
+    (folder / "S1-T802_ch525.ini").write_text("[main]\npiezo.nbrlayers = 1\npyris.framerate_per_layer_hz = 60\n")
+    with pytest.warns(UserWarning, match="ExpID 802: 6.667 frames/s from the frame times, but 60"):
+        generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw,
+                           file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0])
     assert rd.session == ["fb", "fb"] and site.rd[0, 1].timepoint == 2
     with pytest.raises(ValueError, match="raw_data_dir"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])

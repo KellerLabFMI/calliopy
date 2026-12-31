@@ -47,6 +47,7 @@ from ._flow import uv_img_to_linear, uv_linear_to_img, velocity_field_horn_schun
 __all__ = [
     "BANDPASS_PAD",
     "N_GRID_ROIS",
+    "grid_rois",
     "plot_roi_velocity_field",
     "plot_wf_commodore",
     "select_sites",
@@ -58,7 +59,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-N_GRID_ROIS = 818  #: brain ROIs of the standard grid (824 = 2 reference points + 818 + 4 corners)
+N_GRID_ROIS = 818  #: brain ROIs of the standard grid (reference points and corners are not among them)
+_NOT_GRID = ("corner", "bregma", "lambda")  # parts of the names of ROIs outside the grid
 BANDPASS_PAD = 3000  #: samples mirrored at each end before band-pass filtering (MATLAB l_pad)
 _TIME_SERIES_FIELDS = (
     "act", "frame_times", "PerturbationLFM", "VisualFlow", "VisualFlow_smoothed", "Running",
@@ -210,6 +212,54 @@ def _cell_field(structs, name: str) -> list[str]:
     return out
 
 
+def _aligned_field(structs, name: str) -> np.ndarray:
+    """A numeric scalar field with one entry per struct (NaN where it is empty), so that positions stay those of the rows."""
+    vals = [_field(s, name) for s in _sites(structs)]
+    return np.array([np.nan if _isempty(v) else float(np.asarray(v).ravel(order="F")[0]) for v in vals], dtype=np.float64)
+
+
+def grid_rois(roi_info, n_rows: int | None = None) -> np.ndarray:
+    """**0-based** positions of the ROIs of the brain grid, found by their names in ``ROIinfo``.
+
+    Some widefield files hold more rows than the grid: reference points (bregma, lambda) and the corners of
+    the image, before or after it. The ROIs of the grid are called ``'left hemisphere'`` and ``'right hemisphere'``.
+
+    Parameters
+    ----------
+    roi_info
+        ``ROIinfo`` struct array.
+    n_rows
+        Number of rows of the data that belong to ``roi_info``, compared with the number of ROIs.
+
+    Returns
+    -------
+    numpy.ndarray
+        The positions, in the order of the file. If no name states a hemisphere (another set of ROIs), all ROIs
+        except reference points and corners.
+
+    Raises
+    ------
+    ValueError
+        ``roi_info`` and the data have different numbers of ROIs, or there are more ROIs than in the grid
+        (818) and their names do not say which ones are the grid.
+
+    Notes
+    -----
+    Difference from MATLAB (an error corrected, it changes numbers): MATLAB took ROIs 3:820 (1-based) of 824 ROIs, and in
+    ``WF_trimStackFrames`` the first 818, wherever the grid was.
+    """
+    info = [] if _isempty(roi_info) else _sites(roi_info)
+    if n_rows is not None and len(info) != n_rows:
+        raise ValueError(f"the data have {n_rows} rows but ROIinfo has {len(info)} ROIs, so it is not known which row is which ROI")
+    names = [n.lower() for n in _cell_field(info, "name")]
+    grid = [i for i, n in enumerate(names) if "hemisphere" in n]
+    if not grid:
+        if len(info) > N_GRID_ROIS:
+            raise ValueError(f"{len(info)} ROIs, and their names in ROIinfo do not say which ones are the brain grid")
+        grid = [i for i, n in enumerate(names) if not any(x in n for x in _NOT_GRID)]
+    return np.array(grid, dtype=np.int64)
+
+
 def _num2str(x: float) -> str:
     """MATLAB ``num2str`` of a real scalar (integers exactly, else ``%.<d>g``)."""
     x = float(x)
@@ -332,8 +382,8 @@ def wf_bandpass(
     bandpass_range
         ``(low, high)`` pass band in Hz (MATLAB default ``[0.2 8]``).
     framerate
-        Frame rate in Hz. Default (MATLAB): ``round(10000 / median(diff(frame_times)))`` of
-        the first site's ``rd[0, 0]`` (frame times in aux samples at 10 kHz).
+        Frame rate in Hz of all recordings. Default: ``frame_rate_hz`` of each recording, which
+        :func:`calliopy.projmeta.generate_proj_meta` stores. Needed for files without it.
     filter_fn
         ``filter_fn(x, fs, (low, high))`` filtering every row of ``x`` (``[nROI x nT]``)
         and returning an array of the same shape. Default: a Kaiser-window FIR that follows
@@ -349,12 +399,16 @@ def wf_bandpass(
     Raises
     ------
     ValueError
-        A recording shorter than 3000 frames (MATLAB failed indexing the padding).
+        A recording shorter than 3000 frames (MATLAB failed indexing the padding), or one without a
+        stored frame rate if ``framerate`` is not given.
 
     Notes
     -----
     Differences from MATLAB:
 
+    - **Frame rate** (an error corrected, it changes numbers). MATLAB calculated it as if the auxiliary
+      recording always had 10,000 samples/s, and used that of the first recording for all. With 1,000
+      samples/s a band of 0.2 to 8 Hz was in fact 0.02 to 0.8 Hz.
     - **Filter.** MATLAB's ``bandpass`` (Signal Processing Toolbox) designs its own
       minimum-order filter (FIR when the signal is long enough, else IIR with
       ``filtfilt``); that design cannot be reproduced with scipy. The default here is an
@@ -368,9 +422,6 @@ def wf_bandpass(
     if not sites:
         return _as_struct_array(sites)
     lo, hi = float(bandpass_range[0]), float(bandpass_range[1])
-    if framerate is None:
-        ft = _vec(_field(_rd_row(sites[0], 0), "frame_times")).astype(np.float64)
-        framerate = float(mround(10000.0 / np.median(np.diff(ft))))
     fn = filter_fn or (lambda x, fs, band: _bandpass_fir(x, fs, band))
     first_rd = _rd_linear(sites[0], 0)
     act_names = ("act_ch525", "act_ch610") if "act_ch525" in first_rd else ("act",)
@@ -380,6 +431,12 @@ def wf_bandpass(
         g = site["rd"]
         for tp in range(g.shape[1]):
             rd = g[0, tp]
+            rate = framerate
+            if rate is None:
+                rate = _field(rd, "frame_rate_hz")
+                if _isempty(rate):
+                    raise ValueError(f"site {k + 1}, timepoint {tp + 1}: the file does not say the frame rate; give it as framerate")
+            rate = float(_vec(rate)[0])
             for name in act_names:
                 act = np.asarray(rd[name], dtype=np.float64)
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -393,7 +450,7 @@ def wf_bandpass(
                 padded = np.concatenate(
                     [act[:, :pad][:, ::-1], act, act[:, -pad:][:, ::-1]], axis=1
                 )
-                filt = np.asarray(fn(padded, framerate, (lo, hi)), dtype=np.float64)
+                filt = np.asarray(fn(padded, rate, (lo, hi)), dtype=np.float64)
                 act = 1.0 + filt[:, pad:-pad]
                 act[bad, :] = np.nan
                 rd[name] = act
@@ -433,39 +490,29 @@ def _hcat(pieces: list) -> np.ndarray:
     return np.concatenate(keep, axis=1)
 
 
-def _trim_roiinfo(roiinfo, act):
-    if _isempty(roiinfo):
-        return None
-    if isinstance(roiinfo, dict):
-        return roiinfo
-    arr = np.asarray(roiinfo)
-    if arr.dtype == object:  # struct array
-        if arr.size > N_GRID_ROIS:  # MATLAB ROIinfo(1:818) keeps a row's orientation
-            first = arr.ravel(order="F")[:N_GRID_ROIS]
-            return first.reshape(-1, 1) if arr.ndim == 2 and arr.shape[1] == 1 else \
-                first.reshape(1, -1)
-        return roiinfo
-    if arr.dtype.kind in "biuf":
-        rows = cols = False
-        if not _isempty(act):
-            n = np.asarray(act).shape[0]
-            if arr.shape[0] == n:
-                rows = True
-            elif arr.ndim > 1 and arr.shape[1] == n:
-                cols = True
-        if not rows and not cols:
-            a2 = arr.reshape(-1, 1) if arr.ndim < 2 else arr
-            if a2.shape[0] > 1 and a2.shape[1] == 1:
-                rows = True
-            elif (a2.shape[1] > 1 and a2.shape[0] == 1) or a2.shape[1] >= a2.shape[0]:
-                cols = True
-            else:
-                rows = True
-        if rows and arr.shape[0] > N_GRID_ROIS:
-            return arr[:N_GRID_ROIS, ...]
-        if cols and arr.ndim > 1 and arr.shape[1] > N_GRID_ROIS:
-            return arr[:, :N_GRID_ROIS]
-    return roiinfo
+def _brain_rows(info, n_rows: int) -> np.ndarray:
+    """:func:`grid_rois` of data with ``n_rows`` rows; without names (no ``ROIinfo``) all rows, unless there are more than in the grid."""
+    if _is_struct_array(info):
+        return grid_rois(info, n_rows)
+    if n_rows > N_GRID_ROIS:
+        raise ValueError(f"the data have {n_rows} rows, and without names in ROIinfo it is not known which ones are the brain grid")
+    return np.arange(n_rows)
+
+
+def _is_struct_array(v) -> bool:
+    return isinstance(v, dict) or isinstance(v, np.ndarray) and v.dtype == object and v.size > 0 and isinstance(v.flat[0], dict)
+
+
+def _take_rois(v, rows: np.ndarray, n: int):
+    """``v`` with only the ROIs ``rows`` of ``n``, along the dimension that has one entry per ROI."""
+    if _isempty(v) or isinstance(v, dict):
+        return v
+    arr = np.asarray(v)
+    if arr.shape[0] == n:
+        return arr[rows, ...]
+    if arr.ndim > 1 and arr.shape[1] == n:
+        return arr[:, rows]
+    raise ValueError(f"{arr.shape} does not have one entry for each of the {n} ROIs")
 
 
 def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
@@ -479,7 +526,7 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
     ``<= 2 * frames_to_remove`` frames becomes empty. The time-series fields ``act,
     frame_times, PerturbationLFM, VisualFlow, VisualFlow_smoothed, Running,
     Running_smoothed, AirPuff_extended, StimulusID, vis_speed, ECTstim`` are sliced
-    (columns) and concatenated again; ``act`` and ``ROIinfo`` are cut to the first 818
+    (columns) and concatenated again; ``act``, ``median_act`` and ``ROIinfo`` are cut to the grid
     ROIs; ``nbr_frames`` becomes the remaining frame counts.
 
     Parameters
@@ -499,7 +546,9 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
 
     Notes
     -----
-    Differences from MATLAB: none intended. The unused local function ``slice_timeseries``
+    Differences from MATLAB: the ROIs of the grid are found by their names (:func:`grid_rois`;
+    MATLAB kept the first 818, an error, corrected), and ``median_act`` keeps the same ROIs as
+    ``act`` (MATLAB left it as it was). The unused local function ``slice_timeseries``
     of the MATLAB file is not ported. ``frame_times`` keep their (1-based) values.
     """
     n_rm = int(frames_to_remove)
@@ -511,24 +560,18 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
         flat = list(g.ravel(order="F"))
         for rd in flat:
             original = dict(rd)
-            roiinfo = _trim_roiinfo(original.get("ROIinfo"), original.get("act"))
-            if roiinfo is not None:
-                rd["ROIinfo"] = roiinfo
-            elif "ROIinfo" in rd:
+            info, n_act = original.get("ROIinfo"), None if _isempty(original.get("act")) else np.asarray(original["act"]).shape[0]
+            n_rois = n_act if n_act is not None else len(_sites(info)) if _is_struct_array(info) else N_GRID_ROIS
+            rows = _brain_rows(info, n_rois)
+            if rows.size < n_rois:
+                for f in ("ROIinfo", "median_act"):
+                    if not _isempty(original.get(f)):
+                        rd[f] = _take_rois(original[f], rows, n_rois)
+            elif "ROIinfo" in rd and _isempty(info):
                 rd["ROIinfo"] = np.zeros((0, 0))
             comments = original.get("comments")
             is_cell = isinstance(comments, np.ndarray) and comments.dtype == object
             n_sub = comments.size if is_cell else 1
-
-            def empty_act(orig=original, ri=roiinfo):
-                act = orig.get("act")
-                if not _isempty(act):
-                    return np.zeros((min(np.asarray(act).shape[0], N_GRID_ROIS), 0))
-                n = N_GRID_ROIS
-                if ri is not None:
-                    n = min(np.asarray(ri).size if np.asarray(ri).dtype == object
-                            else np.asarray(ri).shape[0], N_GRID_ROIS)
-                return np.zeros((n, 0))
 
             segs = {f: [] for f in _TIME_SERIES_FIELDS}
             counts = []
@@ -542,14 +585,12 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
                     if not _isempty(v):
                         if valid:
                             seg = _cols(v, s1, e1)
-                            if f == "act" and seg.shape[0] > N_GRID_ROIS:
-                                seg = seg[:N_GRID_ROIS, :]
-                        elif f == "act":
-                            seg = np.zeros((min(np.asarray(v).shape[0], N_GRID_ROIS), 0))
+                            if f == "act" and rows.size < n_rois:
+                                seg = seg[rows, :]
                         else:
-                            seg = np.zeros((0, 0))
+                            seg = np.zeros((rows.size, 0) if f == "act" else (0, 0))
                     else:
-                        seg = empty_act() if f == "act" else np.zeros((0, 0))
+                        seg = np.zeros((rows.size, 0) if f == "act" else (0, 0))
                     segs[f].append(seg)
             if is_cell:
                 rd["nbr_frames"] = np.array(counts, dtype=np.float64).reshape(1, -1)
@@ -777,7 +818,7 @@ def wf_commodore(
     1. For every site, the frames of every stack except 200 at each end
        (``frms = [1, cumsum(nbr_frames)]``, 1-based ``frms(k)+200 : frms(k+1)-200``) are
        concatenated; the common length is the minimum total length over sites that have
-       data. ROIs 3:820 (1-based) are used when ``act`` has 824 rows, else ROIs 1:818.
+       data. The 818 ROIs of the brain grid are used (:func:`grid_rois`).
     2. The data ``[818 x T x nSites]`` are cut into windows of
        ``round(analysis_window * frame_rate)`` frames (the incomplete last part is dropped).
     3. ``average_over_psd`` (default): the mean PSD in ``frequency_range``
@@ -808,7 +849,8 @@ def wf_commodore(
 
     Notes
     -----
-    Differences from MATLAB that change numbers (errors corrected): with exactly one window
+    Differences from MATLAB that change numbers (errors corrected): the grid is found by the names of
+    the ROIs (MATLAB: ROIs 3:820 of 824, wherever the grid was); with exactly one window
     MATLAB returned one column **per site** instead of their mean; a site without a
     timepoint shortened that timepoint for all sites (its length at the timepoint before was
     used); a stack of exactly 401 frames counted one frame that was not in the data.
@@ -852,7 +894,9 @@ def wf_commodore(
             if lengths[s] == 0:
                 continue
             act = np.asarray(_rd_linear(site, tp)["act"], dtype=np.float64)
-            rows = np.arange(2, 820) if act.shape[0] == 824 else np.arange(N_GRID_ROIS)
+            rows = _brain_rows(_field(_rd_linear(site, tp), "ROIinfo"), act.shape[0])
+            if rows.size != N_GRID_ROIS:
+                raise IndexError(f"act has {rows.size} rows of the brain grid; {N_GRID_ROIS} are needed")
             frms = np.concatenate([[1], np.cumsum(_vec(_rd_row(site, tp)["nbr_frames"]))])
             cols = []
             for k in range(frms.size - 1):
@@ -861,8 +905,6 @@ def wf_commodore(
                     cols.extend(range(a - 1, b))
             take = min(len(cols), common)
             if take > 0:
-                if act.shape[0] < rows[-1] + 1:
-                    raise IndexError(f"act has {act.shape[0]} rows; 818 ROIs are needed")
                 m[:, :take, s] = act[np.ix_(rows, np.asarray(cols[:take]))]
         wf = int(mround(analysis_window * frame_rate))
         if wf > common:
@@ -908,11 +950,6 @@ def _window_for_subplot(s: int, n_avail: int, n_cols: int) -> int:
     return int(min(1 + mround(s * spacing), usable))
 
 
-def _roi_range(n_rois: int) -> np.ndarray:
-    """0-based brain ROIs: 2..819 for 824 ROIs, else 0..817 (MATLAB 3:820 / 1:818)."""
-    return np.arange(2, 820) if n_rois == 824 else np.arange(N_GRID_ROIS)
-
-
 def _value_image(values, template, background=np.nan) -> np.ndarray:
     """Values of the first ``min(nROI, len(values))`` template ROIs painted into the atlas
     image (NaN values skipped), flipped left-right (MATLAB ``flip(img, 2)``)."""
@@ -940,9 +977,9 @@ def _draw_roi_map(ax, values, *, template=None, roi_info=None, clim, cmap, borde
             raise ValueError("give template (GridTemplate) or roi_info")
         import scipy.interpolate
 
-        rr = _roi_range(len(_sites(roi_info)))
-        ml = _concat_field(roi_info, "ML_index")[rr]
-        ap = _concat_field(roi_info, "AP_index")[rr]
+        rr = grid_rois(roi_info)
+        ml = _aligned_field(roi_info, "ML_index")[rr]
+        ap = _aligned_field(roi_info, "AP_index")[rr]
         vals = np.asarray(values, dtype=np.float64).ravel()[: rr.size]
         gx, gy = np.unique(ml), np.unique(ap)
         GX, GY = np.meshgrid(gx, gy)

@@ -31,6 +31,7 @@ from calliopy.io import MatStruct
 from ._grid import plot_roi_values
 from ._proj_meta_tools import (
     N_GRID_ROIS,
+    _aligned_field,
     _as_struct_array,
     _cell_field,
     _concat_field,
@@ -45,10 +46,10 @@ from ._proj_meta_tools import (
     _rd_grid,
     _rd_linear,
     _rd_row,
-    _roi_range,
     _sites,
     _str_list,
     _vec,
+    grid_rois,
     wf_bandpass,
 )
 
@@ -215,7 +216,7 @@ def _assemble(entries: dict, n_sites: int, n_tp: int, fill: float = 0.0) -> np.n
     return out
 
 
-def _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn):
+def _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn, bandpass_framerate):
     sites = _sites(proj_meta)
     if site_id is not None and np.size(site_id):
         sites = _filter_sites(sites, site_id)
@@ -227,7 +228,7 @@ def _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_fil
         if tag in str(uuid):
             logger.info("data already bandpassed in the requested range - not recomputed")
         else:
-            sites = _sites(wf_bandpass(sites, bandpass_range, filter_fn=bandpass_filter_fn))
+            sites = _sites(wf_bandpass(sites, bandpass_range, bandpass_framerate, filter_fn=bandpass_filter_fn))
     return sites
 
 
@@ -257,6 +258,7 @@ def wf_corrmat(
     running_state: str = "all",
     run_thresh: float = 0.001,
     bandpass_filter_fn=None,
+    bandpass_framerate: float | None = None,
 ) -> CorrmatResult:
     """Correlation matrices of ROI activity per site and timepoint.
 
@@ -290,6 +292,8 @@ def wf_corrmat(
     bandpass_on, bandpass_range, bandpass_filter_fn
         Band-pass with :func:`wf_bandpass` first, unless the first site's ``uuid`` already
         holds ``'WF_bandpass_<low>-<high>'``; ``bandpass_filter_fn`` is its ``filter_fn``.
+    bandpass_framerate
+        Frame rate (Hz) for the filter, needed for files that do not state it.
     median_div_on, running_state, run_thresh
         MATLAB ``'medianDiv_on'``, ``'runningState'``, ``'runThresh'``.
 
@@ -315,7 +319,7 @@ def wf_corrmat(
     comment, paradigm = _str_list(comment), _str_list(paradigm)
     _check_logic(logic)
     _check_running_state(running_state)
-    sites = _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn)
+    sites = _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn, bandpass_framerate)
     if not sites:
         return CorrmatResult(np.zeros((0, 0)), _as_struct_array([]))
     if tp_list is None:
@@ -385,14 +389,22 @@ def _histogram2(x, y, x_edges, y_edges) -> np.ndarray:
     return h
 
 
+def _matrix_rois(info, n: int) -> np.ndarray | None:
+    """0-based positions in ``ROIinfo`` of the rows of a matrix: all ROIs or those of the grid. None if it has neither number."""
+    if n == _n_structs(info):
+        return np.arange(n)
+    grid = grid_rois(info)
+    return grid if n == grid.size else None
+
+
 def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0), *,
                             roi_index=None) -> CorrDistanceHistogram:
     """2-D histogram of ROI-pair correlation against ROI distance (WF_corrmat_plot).
 
     Computation of calliope ``21_Analysis/WF_corrmat_plot.m``. ROI distances are the
     Euclidean distances of ``(ML_index, AP_index)`` from ``proj_meta(1).rd(1,1).ROIinfo``,
-    divided by 16; with 824 ROIs the first two (bregma, lambda) are excluded, and 818
-    correlations belong to ROIs 3:820 (1-based) of an 824-ROI ``ROIinfo``. The strictly
+    divided by 16. Only the ROIs of the brain grid are used (:func:`grid_rois`); a matrix with as
+    many rows as the grid belongs to them. The strictly
     lower triangles of the distance matrix and of every correlation matrix
     (``corrmat[:, :, k]``) are taken without their zeros (MATLAB ``tril(..., -1) ~= 0``).
     40 x 40 bins, x limits ``[-0.2, 2]``, y limits ``y_bin_limits``; the counts are
@@ -419,7 +431,8 @@ def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0), *,
 
     Notes
     -----
-    Difference from MATLAB (an error corrected): for a matrix with fewer ROIs than
+    Differences from MATLAB (errors corrected): the grid is found by the names of the ROIs
+    (MATLAB: ROIs 3:820 of 824). For a matrix with fewer ROIs than
     ``ROIinfo`` MATLAB took the distances of the first ROIs, not of those in the matrix.
 
     Raises
@@ -433,21 +446,18 @@ def corr_distance_histogram(corrmat, proj_meta, y_bin_limits=(0.0, 1.0), *,
     cm3 = cm.reshape(cm.shape[0], cm.shape[1], -1)
     n = cm3.shape[0]
     info = _roiinfo(_sites(proj_meta))
-    ml = _concat_field(info, "ML_index")
-    ap = _concat_field(info, "AP_index")
-    if roi_index is None and n == N_GRID_ROIS and ml.size == 824:
-        roi_index = np.arange(2, 820)
-    if roi_index is not None:
-        roi_index = np.asarray(roi_index, dtype=np.int64).ravel()
-        ml, ap = ml[roi_index], ap[roi_index]
-    if ml.size != n:
-        raise ValueError(f"{n} ROIs in corrmat but {ml.size} positions; give roi_index")
-    valid = np.r_[False, False, np.ones(n - 2, bool)] if n == 824 else np.ones(n, bool)
-    dist = _pdist2(ml, ap)
-    vm = _matlab_logical(valid, dist.shape[0])
-    dvec = _tril_vector(dist[np.ix_(vm, vm)])
+    ml = _aligned_field(info, "ML_index")
+    ap = _aligned_field(info, "AP_index")
+    if roi_index is None:
+        roi_index = _matrix_rois(info, n)
+        if roi_index is None:
+            raise ValueError(f"{n} ROIs in corrmat but {ml.size} in ROIinfo; give roi_index")
+    roi_index = np.asarray(roi_index, dtype=np.int64).ravel()
+    if roi_index.size != n:
+        raise ValueError(f"{n} ROIs in corrmat but {roi_index.size} positions in roi_index")
+    vc = np.flatnonzero(np.isin(roi_index, grid_rois(info)))
+    dvec = _tril_vector(_pdist2(ml[roi_index[vc]], ap[roi_index[vc]]))
     cvals, dvals = [], []
-    vc = _matlab_logical(valid, n)
     for k in range(cm3.shape[2]):
         cv = _tril_vector(cm3[:, :, k][np.ix_(vc, vc)])
         if cv.size != dvec.size:
@@ -579,7 +589,7 @@ class CorrmatRoiFilterResult(NamedTuple):
 
     corrmat_all_filtered: np.ndarray
     proj_meta: np.ndarray
-    keep_mask: np.ndarray  #: over the brain ROIs (818 for 818/824-ROI data)
+    keep_mask: np.ndarray  #: over the ROIs of the brain grid
     corrmat_all: np.ndarray  #: unfiltered matrices from :func:`wf_corrmat`
     total_rois: int  #: number of ROIs in ROIinfo
     roi_index: np.ndarray  #: 0-based positions in ROIinfo of the rows of corrmat_all_filtered
@@ -591,8 +601,8 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
 
     Computation of calliope ``21_Analysis/WF_corrmat_ROI_filter.m`` (plot:
     :func:`plot_wf_corrmat_roi_filter`): :func:`wf_corrmat` with ``corrmat_kwargs``, then
-    rows and columns whose ``Allen_acronym`` equals one of ``exclude_rois`` are removed (of an
-    824-ROI ROIinfo also the six that are not in the brain grid, ROIs 1, 2 and 821:824).
+    rows and columns whose ``Allen_acronym`` equals one of ``exclude_rois`` are removed, and
+    the ROIs that are not in the brain grid (:func:`grid_rois`).
 
     Parameters
     ----------
@@ -611,7 +621,7 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
     -----
     Differences from MATLAB (errors corrected, they change numbers): with 824 ROIs MATLAB
     applied the mask of the 818 brain ROIs to all 824 rows, so the ROIs left out were two
-    off; and :func:`plot_wf_corrmat_roi_filter` took the distances of the first ROIs of
+    off, and the grid was taken to be ROIs 3:820 instead of being found by name; and :func:`plot_wf_corrmat_roi_filter` took the distances of the first ROIs of
     ``ROIinfo``, not of those that were kept.
     """
     excl = _str_list(exclude_rois)
@@ -619,7 +629,7 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
     sites = _sites(pm)
     info = _roiinfo(sites)
     total = _n_structs(info)
-    rr = np.arange(2, 820) if total == 824 else np.arange(total)
+    rr = grid_rois(info)
     acr = _cell_field(info, "Allen_acronym")
     keep = np.array([acr[i] not in excl for i in rr], dtype=bool)
     logger.info("Keeping %d out of %d ROIs", int(keep.sum()), keep.size)
@@ -627,7 +637,7 @@ def wf_corrmat_roi_filter(proj_meta, *, exclude_rois=(), **corrmat_kwargs) -> Co
     rows = np.arange(total)
     if corrmat_kwargs.get("roi_mask") is not None:
         rows = np.flatnonzero(_matlab_logical(corrmat_kwargs["roi_mask"], total))
-    elif n == N_GRID_ROIS and total == 824:
+    elif n == rr.size:
         rows = rr
     if corrmat_all.size == 0:
         return CorrmatRoiFilterResult(corrmat_all, pm, keep, corrmat_all, total, rows[:0], rows[:0])
@@ -652,7 +662,7 @@ def plot_wf_corrmat_roi_filter(
 
     Each timepoint is drawn with :func:`wf_corrmat_plot` on the filtered matrices; the image
     is multiplied by ``n_pairs_filtered / n_pairs_reference`` (pairs ``n(n-1)/2``; the
-    reference is 818 ROIs for 824-ROI data, else the ROIinfo length) so that filtered and
+    reference is the brain grid) so that filtered and
     unfiltered plots share one scale. Contour, as in MATLAB:
 
     - ``contour_all_rois`` and ROIs excluded: the contour of the unfiltered first timepoint
@@ -669,7 +679,7 @@ def plot_wf_corrmat_roi_filter(
     excl = _str_list(exclude_rois)
     cmf = result.corrmat_all_filtered
     n_tp = cmf.shape[3]
-    n_ref = 818 if result.total_rois == 824 else result.total_rois
+    n_ref = result.keep_mask.size
     n_act = cmf.shape[0]
     factor = (n_act * (n_act - 1) / 2) / (n_ref * (n_ref - 1) / 2)
     baseline = None
@@ -746,6 +756,7 @@ def wf_corrmat_matrix(
     separate_hemispheres: bool = True,
     hemisphere_organization: int = 1,
     bandpass_filter_fn=None,
+    bandpass_framerate: float | None = None,
 ) -> CorrmatMatrixResult:
     """Correlation between Allen regions (ROIs averaged per region and hemisphere).
 
@@ -759,7 +770,7 @@ def wf_corrmat_matrix(
     Parameters
     ----------
     proj_meta, comment, paradigm, logic, site_id, bandpass_on, bandpass_range,
-    median_div_on, bandpass_filter_fn
+    median_div_on, bandpass_filter_fn, bandpass_framerate
         As :func:`wf_corrmat` (no running-state filter, as in MATLAB).
     tp_list
         **0-based** timepoints (default all of the first site).
@@ -795,7 +806,7 @@ def wf_corrmat_matrix(
     if hemisphere_organization not in (1, 2, 3):
         raise ValueError("hemisphere_organization must be 1, 2 or 3")
     regions = _str_list(allen_regions)
-    sites = _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn)
+    sites = _prepare_sites(proj_meta, site_id, bandpass_on, bandpass_range, bandpass_filter_fn, bandpass_framerate)
     if not sites:
         return CorrmatMatrixResult(np.zeros((0, 0)), [], _as_struct_array([]))
     tps = list(range(_n_tp(sites[0]))) if tp_list is None else [int(t) for t in np.ravel(tp_list)]
@@ -809,8 +820,7 @@ def wf_corrmat_matrix(
         info = _roiinfo(sites, tp)
         acr = _cell_field(info, "Allen_acronym")
         names = _cell_field(info, "name")
-        total = len(acr)
-        rr = np.arange(2, 820) if total == 824 else np.arange(total)
+        rr = grid_rois(info, all_act.shape[0])
         grouped = np.zeros((len(labels), all_act.shape[1]))
 
         if separate_hemispheres:
@@ -1018,14 +1028,12 @@ def wf_corrmat_boxplot(
             if _isempty(info):
                 logger.warning("ROIinfo not found for site %d; site skipped", s)
                 continue
-            ml, ap = _concat_field(info, "ML_index"), _concat_field(info, "AP_index")
-            valid = np.ones(n_reg, bool)
-            rois = _sites(info)
-            if n_reg > 2 and "label" in rois[0] and (
-                    str(rois[0]["label"]) == "Bregma" or str(rois[1]["label"]) == "Lambda"):
-                valid[:2] = False
-            vi = np.flatnonzero(valid)
-            dist = _pdist2(ml[vi], ap[vi])
+            ml, ap = _aligned_field(info, "ML_index"), _aligned_field(info, "AP_index")
+            rows = _matrix_rois(info, n_reg)
+            if rows is None:
+                raise ValueError(f"site {s + 1}: {n_reg} ROIs in corrmat_all but {ml.size} in ROIinfo")
+            vi = np.flatnonzero(np.isin(rows, grid_rois(info)))
+            dist = _pdist2(ml[rows[vi]], ap[rows[vi]])
             r, c = _tril_pairs(vi.size)
             base = cm[:, :, s, 0][np.ix_(vi, vi)][r, c]
             now = cm[:, :, s, cur][np.ix_(vi, vi)][r, c]
@@ -1235,7 +1243,7 @@ def plot_roi_counts_by_location(proj_meta, idx_counts_sort_all, site_id, plot_sz
 
     sites = _sites(proj_meta)
     info = _roiinfo(sites)
-    ml, ap = _concat_field(info, "ML_index"), _concat_field(info, "AP_index")
+    ml, ap = _aligned_field(info, "ML_index"), _aligned_field(info, "AP_index")
     figs = []
     for k, ic in enumerate(idx_counts_sort_all):
         fig, ax = plt.subplots(figsize=(10, 10))
@@ -1306,6 +1314,7 @@ def wf_lesioning_rois(
     running_state: str = "all",
     run_thresh: float = 0.001,
     bandpass_filter_fn=None,
+    bandpass_framerate: float | None = None,
 ) -> LesioningResult:
     """Average ROI correlation and the effect of removing ROIs or Allen regions.
 
@@ -1319,17 +1328,17 @@ def wf_lesioning_rois(
     - ``lesion_change``: per ROI, mean of the upper triangle without that ROI minus
       ``baseline``;
     - ``region_names``/``region_values``: the same with all ROIs of one Allen acronym
-      removed (sorted unique acronyms of the brain ROIs, 3:820 of 824 or 1:818).
+      removed (sorted unique acronyms of the brain grid, :func:`grid_rois`).
 
     Parameters
     ----------
     proj_meta, comment, paradigm, logic, site_id, bandpass_on, bandpass_range,
-    median_div_on, running_state, run_thresh, bandpass_filter_fn
+    median_div_on, running_state, run_thresh, bandpass_filter_fn, bandpass_framerate
         As :func:`wf_corrmat`.
     tp_list
         **0-based** timepoints: ints (one group each) or a list of sequences (groups).
     roi_mask
-        Rows of ``act`` used; default ROIs 3:820 (1-based) of 824, else all.
+        Rows of ``act`` used; default the brain grid.
 
     Returns
     -------
@@ -1352,15 +1361,14 @@ def wf_lesioning_rois(
     sites = _sites(proj_meta)
     if roi_mask is None and sites:
         n0 = np.asarray(_rd_linear(sites[0], 0)["act"]).shape[0]
-        roi_mask = np.zeros(824, bool) if n0 == 824 else np.ones(n0, bool)
-        if n0 == 824:
-            roi_mask[2:820] = True
-    sites = _prepare_sites(sites, site_id, bandpass_on, bandpass_range, bandpass_filter_fn)
+        roi_mask = np.zeros(n0, bool)
+        roi_mask[grid_rois(_roiinfo(sites), n0)] = True
+    sites = _prepare_sites(sites, site_id, bandpass_on, bandpass_range, bandpass_filter_fn, bandpass_framerate)
     if not sites:
         return LesioningResult(MatStruct(), np.zeros((0, 0)))
     groups = _tp_groups(tp_list, _n_tp(sites[0]))
     info = _roiinfo(sites)
-    rr = _roi_range(_n_structs(info))
+    rr = grid_rois(info)
     acr_all = _cell_field(info, "Allen_acronym")
     acr = [acr_all[i] for i in rr]
     entries = {}
@@ -1435,7 +1443,7 @@ def plot_wf_lesioning_rois(
 
     sites = _sites(proj_meta)
     info = _roiinfo(sites)
-    rr = _roi_range(_n_structs(info))
+    rr = grid_rois(info)
     acr_all = _cell_field(info, "Allen_acronym")
     acr = [acr_all[i] for i in rr]
     names = list(lesioning_scores.keys())
@@ -1513,12 +1521,12 @@ def _corr_columns(a: np.ndarray, b: np.ndarray, pairwise: bool) -> np.ndarray:
 
 
 def _seed_rois(info, pattern: str, seed_rois) -> np.ndarray:
-    ml, ap = _concat_field(info, "ML_index"), _concat_field(info, "AP_index")
+    ml, ap = _aligned_field(info, "ML_index"), _aligned_field(info, "AP_index")
     if pattern == "standard":
         seeds = []
-        if ml.size and ap.size:
-            for i in np.arange(ml.min(), 0 + 1e-9, 4):
-                for j in np.arange(ap.min(), ap.max() + 1e-9, 5):
+        if np.isfinite(ml).any() and np.isfinite(ap).any():
+            for i in np.arange(np.nanmin(ml), 0 + 1e-9, 4):
+                for j in np.arange(np.nanmin(ap), np.nanmax(ap) + 1e-9, 5):
                     seeds.extend(np.flatnonzero((ml == i) & (ap == j)).tolist())
         return np.array(seeds, dtype=np.int64)
     if pattern == "allen":
@@ -1747,7 +1755,7 @@ def corr_change_pairs(corrmat_naive, corrmat_treated, proj_meta) -> CorrChangePa
     Computation of the left panel of calliope ``21_Analysis/WF_plotCorrChangeInteractive.m``.
     For every sample ``k`` of ``corrmat_naive`` (third dimension), the nonzero entries of
     the strictly lower triangle (column-major) are paired with those of
-    ``corrmat_treated``; with 824 ROIs the first two (bregma, lambda) are left out. Each
+    ``corrmat_treated``; only the ROIs of the brain grid are used (:func:`grid_rois`). Each
     point's ``density`` is the count of its bin in a 50 x 50 histogram over ``[0, 1]^2``.
 
     Parameters
@@ -1757,7 +1765,7 @@ def corr_change_pairs(corrmat_naive, corrmat_treated, proj_meta) -> CorrChangePa
     corrmat_treated
         ``[nROI x nROI]``.
     proj_meta
-        Not used for the pairs (kept for symmetry with :func:`corr_change_roi_density`).
+        Its first ``ROIinfo`` says which rows are the brain grid.
 
     Returns
     -------
@@ -1767,22 +1775,24 @@ def corr_change_pairs(corrmat_naive, corrmat_treated, proj_meta) -> CorrChangePa
     -----
     Differences from MATLAB: MATLAB took the treated values and the ROI pairs from the full
     matrix but the naive values without the first two ROIs; with 824 ROIs the lengths
-    differed and ``scatter`` failed. Here the same ROIs are left out of both and the pairs
-    are the original (0-based) ROI numbers. For other sizes the result is MATLAB's. A zero
+    differed and ``scatter`` failed. Here the same ROIs are left out of both, found by their names,
+    and the pairs are the (0-based) positions in ``ROIinfo``. For other sizes the result is MATLAB's. A zero
     correlation (dropped, as MATLAB's ``~= 0``) in one matrix only raises ``ValueError``.
     """
-    del proj_meta
+    info = _roiinfo(_sites(proj_meta))
     nv = np.asarray(corrmat_naive, dtype=np.float64)
     nv = nv.reshape(nv.shape[0], nv.shape[1], -1)
     tr = np.asarray(corrmat_treated, dtype=np.float64)
     if tr.ndim != 2:
         raise ValueError("corrmat_treated must be 2-D")
     n = nv.shape[0]
-    valid = np.r_[False, False, np.ones(n - 2, bool)] if n == 824 else np.ones(n, bool)
-    vi = np.flatnonzero(valid)
+    rows = _matrix_rois(info, n)
+    if rows is None:
+        raise ValueError(f"{n} ROIs in the correlation matrix but {_n_structs(info)} in ROIinfo")
+    vi = np.flatnonzero(np.isin(rows, grid_rois(info)))
     tv = _tril_vector(tr[np.ix_(vi, vi)])
     r, c = _tril_pairs(vi.size)
-    pairs = np.column_stack([vi[r], vi[c]])
+    pairs = np.column_stack([rows[vi[r]], rows[vi[c]]])
     naive, treated, all_pairs = [], [], []
     for k in range(nv.shape[2]):
         cv = _tril_vector(nv[:, :, k][np.ix_(vi, vi)])

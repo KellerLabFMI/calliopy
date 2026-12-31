@@ -92,6 +92,7 @@ def save_register_bin_results(
     fnames: Any = None,
     mouse_id: str | None = None,
     user_id: str | None = None,
+    rates: Mapping[str, Any] | None = None,
     create_dir: bool = True,
     adata_root: str | PathLike | None = None,
 ) -> Path:
@@ -114,6 +115,8 @@ def save_register_bin_results(
         ExpLog metadata (MATLAB ``ExpInfo.aux_files``, ``ExpInfo.fnames`` (``1 x nFiles``
         cells of paths), ``ExpInfo.mouse_id``, ``ExpInfo.userID``); required for a time
         series, unused for a z-stack.
+    rates
+        ``aux_rate_hz`` and ``frame_rate_hz`` of the stacks, ``1 x nStacks`` in Hz, saved as they are (not in MATLAB).
     create_dir, adata_root
         Passed to :meth:`calliopy.io.WritableAdata.create`.
 
@@ -160,6 +163,8 @@ def save_register_bin_results(
         "template_sec": _layers_cell(result["template_sec"]),
         "act_map_sec": _layers_cell(result["act_map_sec"]),
     })
+    if rates:
+        ad.add_variable(dict(rates))
     ad.save_changes(caller="Register two-photon data")
     return ad.path
 
