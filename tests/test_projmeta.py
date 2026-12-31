@@ -455,6 +455,7 @@ def test_lab_notes_and_meta_info(tmp_path):
     page.parent.mkdir(parents=True)
     page.write_text("hello")
     (tmp_path / "books" / "hans" / "AA_240101_001_dir").mkdir()
+    (tmp_path / "books" / "hans" / "AA_240101_0012.md").write_text("another mouse")
     assert lab_note_page_get("AA_240101_001", el, tmp_path / "books") == ["hello"]
     assert lab_note_page_get("AA_240101_002", el, tmp_path / "books") == ["No lab notes found"]
     table = generate_meta_info("PRJ", el)

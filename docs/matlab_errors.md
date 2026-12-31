@@ -79,6 +79,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `24_ProjMeta/assign_processed_aux.m` | **Speed in virtual reality and triggers extended to 200 ms:** both assume 1,000 samples/s. At 10,000 the trigger is extended by only 20 ms, and the speed is filtered at 100 Hz instead of 10 Hz and smoothed over 0.1 s instead of 1 s. | 2026-12-31 |
 | `24_ProjMeta/generate_proj_meta.m`, `05_LoadData/load_exp.m` | **Sampling rate of several stacks:** the rate of the first stack is used for all stacks of an experiment, without a message if they differ. calliopy makes no file then and names the stacks. Metafiles of MATLAB do not say their sampling rates. | 2026-12-31 |
 | `get_vel_ind_from_adata.m`, `pulsed_to_continuous.m`, `get_iframe_times.m`, `get_lick_times.m`, `EEG_check_gratings.m`, `WF_commodore.m`, `wid_show_stack_drift.m`, `online_retinotopy.m` | **Assumed rates:** 1,000 samples/s (`EEG_check_gratings`: 10,000) or 100 images/s are used if no rate is given, or always. For recordings with another rate, filters, windows, and times are off by the same factor. calliopy reads the rate from the files, or asks for it. | 2026-12-31 |
+| `24_ProjMeta/lab_note_page_get.m` | **Lab notes in metafiles:** every page whose name contains the mouse ID is taken, so a mouse also gets the pages of another one whose ID begins the same (`_155` and `_1553` of the same day). | 2026-12-31 |
 
 ## Open: error or intended?
 

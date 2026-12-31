@@ -23,7 +23,7 @@ import os
 import re
 import uuid as _uuid
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -427,6 +427,15 @@ def _nbr_frames_widefield(meta_info_wid) -> np.ndarray:
     return np.array([[int(np.sum(ids == i)) for i in u]])
 
 
+NO_NOTES = "No lab notes found"
+"""What ``lab_notes`` holds for a mouse without a page, as in MATLAB."""
+
+
+def names_mouse(name: str, mouse_id: str) -> bool:
+    """Whether a file name contains this mouse ID, and not only one that begins or ends the same (``AA_1`` in ``AA_12``)."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(mouse_id)}(?![0-9])", name, re.IGNORECASE) is not None
+
+
 def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     """Contents of the lab note pages of an animal (``24_ProjMeta/lab_note_page_get.m``).
 
@@ -441,7 +450,8 @@ def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     Differences from MATLAB
     -----------------------
     ``lab_books_dir`` is an argument (MATLAB ``set_lab_paths('LabBooks_dir')``); folders
-    whose name contains the ID are skipped (MATLAB tries to read them and fails).
+    whose name contains the ID are skipped (MATLAB tries to read them and fails). A page of
+    another mouse whose ID begins the same (``AA_1`` and ``AA_12``) is not taken (an error, corrected).
     """
     el = as_exp_log(exp_log)
     animal = np.asarray(el["animalid"], dtype=object)
@@ -450,9 +460,9 @@ def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     for pi in pis:
         folder = Path(lab_books_dir) / pi
         if folder.is_dir():
-            paths += sorted(p for p in folder.rglob(f"*{mouse_id}*") if p.is_file())
+            paths += sorted(p for p in folder.rglob("*") if names_mouse(p.name, mouse_id) and p.is_file())
     if not paths:
-        return ["No lab notes found"]
+        return [NO_NOTES]
     return [p.read_text(encoding="utf-8", errors="replace") for p in paths]
 
 
@@ -604,7 +614,7 @@ def _cells(v) -> list:
     return as_cell_list(v) if not isinstance(v, dict) else [v]
 
 
-def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, lab_books_dir):
+def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, notes_of):
     sites = []
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
@@ -619,7 +629,7 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
                 pm.update(projID=proj_id, uuid=uid, Acode=_acode_str(acodes), exp_type=6, animal=mouse,
                           animalNbr=sel.animal_ids.index(mouse) + 1, siteNbr=int(sel.site_order[knd]),
                           cortical_layer=sel.locations[knd], ExpGroup=cur_exps.reshape(1, -1),
-                          lab_notes=_lab_notes(mouse, el, lab_books_dir), nbr_spiny_regions=len(regions))
+                          lab_notes=notes_of(mouse), nbr_spiny_regions=len(regions))
             spines, dendrite = _cells(orig["spines"]), _cells(orig["dendrite"])
             first = e == cur_site
             tracking = _cells(orig["spine_tracking"]) if first else None
@@ -643,10 +653,12 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
     return sites
 
 
-def _lab_notes(mouse, el, lab_books_dir):
-    if lab_books_dir is None:
+def _lab_notes(mouse, el, lab_books_dir, given=None):
+    if given is not None:
+        notes = [str(text) for text in given.get(mouse, ())] or [NO_NOTES]
+    elif lab_books_dir is None:
         log.info("no lab_books_dir given: lab_notes not searched")
-        notes = ["No lab notes found"]
+        notes = [NO_NOTES]
     else:
         notes = lab_note_page_get(mouse, el, lab_books_dir)
     arr = np.empty(len(notes), dtype=object)
@@ -731,6 +743,7 @@ def generate_proj_meta(
     main_channel: str = "ch525",
     secondary_channels=(),
     lab_books_dir: str | os.PathLike | None = None,
+    lab_notes: Mapping[str, Sequence[str]] | None = None,
     heeg: bool = False,
     filtered_exp_log: bool = False,
 ) -> np.ndarray:
@@ -786,6 +799,9 @@ def generate_proj_meta(
     lab_books_dir : path, optional
         Lab books root for ``lab_notes`` (:func:`lab_note_page_get`); without it
         ``lab_notes`` is ``['No lab notes found']``.
+    lab_notes : mapping, optional
+        ``{animal: texts}``, the lab note pages of the animals, if they are not files in a folder. Used in
+        place of ``lab_books_dir``; an animal without texts gets ``['No lab notes found']``.
     heeg : bool, default False
         Build the human EEG variant (:func:`heeg_proj_meta`).
     filtered_exp_log : bool, default False
@@ -857,6 +873,9 @@ def generate_proj_meta(
     expid_col = np.asarray(el["expid"], dtype=np.int64)
     pi_col = np.asarray(el["pi"], dtype=object)
 
+    def notes_of(mouse):
+        return _lab_notes(mouse, el, lab_books_dir, lab_notes)
+
     def folder_of(e) -> Path:
         i = int(np.flatnonzero(expid_col == e)[0])
         return Path(raw_data_dir) / str(pi_col[i]) / str(animal_col[i])
@@ -875,7 +894,7 @@ def generate_proj_meta(
         spines_flag = False
     if spines_flag:
         sites = _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns,
-                                  lab_books_dir)
+                                  notes_of)
         if filtered_exp_log:
             sites[0]["ExpLog"] = el
         return struct_array(sites)
@@ -1006,7 +1025,7 @@ def generate_proj_meta(
                     pm.update(projID=proj_id, uuid=uid, Acode=acode_s, nbr_piezo_layers=nbr_piezo_layers,
                               animal=mouse_id, animalNbr=sel.animal_ids.index(mouse_id) + 1,
                               siteNbr=int(sel.site_order[knd]), cortical_layer=sel.locations[knd],
-                              ExpGroup=cur_exps.reshape(1, -1), lab_notes=_lab_notes(mouse_id, el, lab_books_dir))
+                              ExpGroup=cur_exps.reshape(1, -1), lab_notes=notes_of(mouse_id))
                 r = MatStruct(timepoint=tp + 1)
                 r.update(_meta_info_values(meta_info, meta_info_columns, e))
                 r["piezo_layer"] = zl + 1

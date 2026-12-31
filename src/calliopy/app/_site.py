@@ -187,6 +187,9 @@ class Site:
     mouse_dir : path, optional
         Root of the folders with the score sheets, holding ``<user>/<animal>/ScoreSheet_<animal>.xlsx``
         (default: ``adata_dir``).
+    lab_notes : callable, optional
+        ``lab_notes(mice)`` returns ``{mouse: [text, ...]}``, the pages about each of these mice in the lab book of the
+        installation. New merged datasets keep them. Without it they say that no lab notes were found.
     user_dir : path, optional
         Folder with the settings and the log of each person who uses the calliopy window, for all
         computers of the installation (``calliopy.app._userfiles``). Without it nothing is kept.
@@ -213,6 +216,7 @@ class Site:
     testing: bool = False
     mouse_dir: Path | None = None
     user_dir: Path | None = None
+    lab_notes: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 

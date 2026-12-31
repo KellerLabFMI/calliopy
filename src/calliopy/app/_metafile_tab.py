@@ -389,6 +389,9 @@ class MetafileTab(QWidget):
                 self.loaded = new.name, proj_meta
                 log.info("Saved merged dataset: %s", new.name)
                 self.reload(new.name)
+                if new.no_notes:
+                    text = f"{new.name} has no lab notes, because they could not be read: {new.no_notes}"
+                    self.win.dialogs.msgbox(title, text, "warn")
                 missing = without_video(proj_meta)
                 if missing:
                     text = f"{new.name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
