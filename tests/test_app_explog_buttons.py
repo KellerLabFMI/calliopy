@@ -15,9 +15,12 @@ from PySide6.QtWidgets import QPlainTextEdit, QTreeWidget
 from qt_helpers import FakeDialogs, errors, info_text, process, qt
 from test_app_session import _exp_log
 from test_app_window import choose, state
+from unprotected import raw_data_open
 
 from calliopy.app import CalliopySession, ExpResult, SaveReport, Site
 from calliopy.app import _window as window_module
+from calliopy.app._channels import Channel
+from calliopy.app._code_dialogs import CODE_TITLE
 from calliopy.io import MatStruct, load_mat, save_mat
 from calliopy.viewers import AlignmentDecision
 
@@ -25,7 +28,7 @@ from calliopy.viewers import AlignmentDecision
 class Client(FakeClient):
     def __init__(self):
         super().__init__(_exp_log())
-        self.codes = {c: {"projectid": "PRA", "code": c, "description": d, "defined": int(d != "TBD"), "experiments": n}
+        self.codes = {c: {"projectid": "PRA", "code": c, "description": d, "defined": int(d != "TBD"), "experiments": n, "channels": None}
                       for c, d, n in (("10", "dark", 0), ("1", "TBD", 1), ("2", "treated and their controls", 1))}
         self.table = {p["projectid"]: {**p, "name": f"name of {p['projectid']}", "description": "Hypothesis: x ---  --- Paradigm: y"}
                       for p in super().projects()}
@@ -68,11 +71,13 @@ class Saves:
         return self._save("acode", form, dry_run, lambda: self._set("expgroupcode", dict.fromkeys(form["exp_ids"], form["code"])))
 
     def define_exp_group_code(self, form, *, dry_run=True):
-        row = {"projectid": form["projectid"], "code": form["code"], "description": form["description"], "defined": 1, "experiments": 1}
+        row = {"projectid": form["projectid"], "code": form["code"], "description": form["description"], "defined": 1, "experiments": 1,
+               "channels": form.get("channels")}
         return self._save("define", form, dry_run, lambda: self.client.codes.update({form["code"]: row}))
 
     def reword_exp_group_code(self, form, *, dry_run=True):
-        return self._save("reword", form, dry_run, lambda: self.client.codes[form["code"]].update(description=form["description"]))
+        return self._save("reword", form, dry_run, lambda: self.client.codes[form["code"]].update(
+            {k: form[k] for k in ("description", "channels") if k in form}))
 
     def mark_for_deletion(self, form, *, dry_run=True):
         return self._save("mark", form, dry_run, lambda: self._set("rawdatastatus", dict.fromkeys(form["exp_ids"], 2)))
@@ -250,6 +255,79 @@ def test_no_code_without_a_definition(open_window, site):
     win.ask_code, win.ask_definition = answers(("1", False), None), answers(None)
     win.on_set_code()
     assert site.saves.calls == [] and len(win.ask_code.calls) == 2
+
+
+def test_two_channels_are_asked_for_before_the_registration(open_window, site, monkeypatch):
+    """Exp 20 has the code 2, which has a description but no channels; exp 32 has no code."""
+    import calliopy.app as kpkg
+
+    both = [{"channel": "ch525", "type": "activity"}, {"channel": "ch610", "type": "structural"}]
+    folder = site.raw_data_folder(20)
+    with raw_data_open():
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("S1-T20_ch525.bin", "S1-T20_ch610.bin", "S1-T32_ch525.bin", "S1-T32_ch610.bin"):
+            (folder / name).write_bytes(b"")
+    done = []
+    monkeypatch.setattr(kpkg, "register_exp", lambda s, ids, **k: done.append((ids, k["reg_on_ch"])) or [])
+    win = open_window(q={"Change exp group code": "Save", "Define exp group code": "Save", CODE_TITLE: "Save"})
+    answers_of = {"Register data": ["Only selected (1)", "Say it now"]}
+    monkeypatch.setattr(win.dialogs, "questdlg", lambda title, message, buttons, default=None: answers_of[title].pop(0))
+    choose(win, exp=20)
+    form = {"projectid": "PRA", "code": "2", "description": "treated and their controls", "channels": both}
+    win.ask_definition = answers(form)
+    win.on_register()
+    assert win.ask_definition.calls[0][4] == ["ch525", "ch610"]
+    assert [c[0] for c in site.saves.calls] == ["reword", "reword"] and done == [([20], 1)]
+    # no code yet: the code that says it already is enough
+    answers_of["Register data"] = ["Only selected (1)", CODE_TITLE]
+    choose(win, exp=32)
+    win.ask_code = answers(("2", False))
+    win.on_register()
+    assert [c[0] for c in site.saves.calls[2:]] == ["acode", "acode"] and done[1:] == [([32], 1)]
+    # given up: nothing is registered
+    site.connection.codes["2"]["channels"] = None
+    answers_of["Register data"] = ["Only selected (1)", "Cancel"]
+    win.on_register()
+    assert len(done) == 2
+
+
+def test_channels_in_the_definition(open_window):
+    from calliopy.app._code_dialogs import CHOOSE, ask_definition
+    from calliopy.app._session import ExpGroupCode
+
+    win, seen = open_window(), []
+    codes = [ExpGroupCode("2", "dark", True, 3, ())]
+
+    def channels(top):
+        return next((c for c in top.findChildren(qt.Choice) if c.isVisibleTo(top)), None)
+
+    def pick(top):
+        choice = channels(top)
+        seen[:] = [choice.items(), press(top, "Continue")]
+        choice.set_text("ch525 activity (primary), ch610 structural")
+        press(top, "Continue")
+
+    in_dialog(pick)
+    form = ask_definition(win, "PRA", codes, "2", ["ch525", "ch610"])
+    both = [{"channel": "ch525", "type": "activity"}, {"channel": "ch610", "type": "structural"}]
+    assert form == {"projectid": "PRA", "code": "2", "description": "dark", "channels": both}
+    assert seen == [[CHOOSE, "ch525 activity (primary), ch610 structural", "ch610 activity (primary), ch525 structural",
+                     "ch525 activity (primary), ch610 activity", "ch610 activity (primary), ch525 activity",
+                     "ch525 structural (primary), ch610 structural", "ch610 structural (primary), ch525 structural"], False]
+    codes = [ExpGroupCode("2", "dark", True, 3, tuple(Channel(c["channel"], c["type"]) for c in reversed(both)))]
+
+    def change(top):  # what it says is shown, and can be corrected without another description
+        choice = channels(top)
+        seen[:] = [choice.text(), press(top, "Continue")]
+        choice.set_text("ch610 activity (primary), ch525 structural")
+        press(top, "Continue")
+
+    in_dialog(change)
+    assert ask_definition(win, "PRA", codes, "2")["channels"][0] == {"channel": "ch610", "type": "activity"}
+    assert seen == ["ch610 structural (primary), ch525 activity", False]
+    in_dialog(lambda top: seen.append(channels(top)) or press(top, "Cancel"))
+    ask_definition(win, "PRA", codes)  # a new code of a project: nothing is asked
+    assert seen[-1] is None
 
 
 def test_nothing_is_saved_without_a_yes(open_window, site):

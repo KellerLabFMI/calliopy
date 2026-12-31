@@ -36,6 +36,7 @@ from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
 
 if TYPE_CHECKING:
+    from ._channels import Channel
     from ._session import CalliopySession
     from ._site import Site
 
@@ -274,7 +275,8 @@ class NewMetafile:
     ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for. After
     :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
     channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
-    lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields of the experiments, after :meth:`read`.
+    lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields and
+    ``imaging`` the imaging channels of the experiments, after :meth:`read`.
     """
 
     def __init__(self, site: Site, project: str):
@@ -290,6 +292,7 @@ class NewMetafile:
         self.name, self.uuid = "", str(uuid.uuid4())
         self.no_notes = ""
         self.fields: list[ExperimentField] = []
+        self.imaging: dict[int, tuple[Channel, ...]] = {}
         self._values: Values = {}
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
@@ -324,7 +327,8 @@ class NewMetafile:
         Raises
         ------
         ValueError
-            A code has no experiment that was chosen.
+            A code has no experiment that was chosen, or experiments have several imaging channels and their code does not say
+            what these are.
         """
         self.acodes = [int(a) if float(a).is_integer() else a for a in acodes]
         every = {int(e) for a in acodes for e in self.codes[a]}
@@ -341,6 +345,7 @@ class NewMetafile:
                  if not t.endswith(DELETE)}
         self.file_types = sorted(t for t in found if t not in NOT_READ)
         self.not_read = sorted(t for t in found if t in NOT_READ)
+        self._read_channels()
         self.fields = read_fields(self.site, self.project)
         self._values = read_values(self.site, self.project, self.fields)
         self._labels = []
@@ -350,6 +355,19 @@ class NewMetafile:
                 row = int(np.flatnonzero(stacks == stack)[0])
                 folder = self.site.raw_data_dir / str(el["pi"][row]) / str(el["animalid"][row])
                 self._labels.append(load_ach_chans(folder / f"S1-T{int(stack)}.ach"))
+
+    def _read_channels(self) -> None:
+        site, listed, unknown = self.site, {}, {}
+        site.forget_codes()
+        site.code_channels(self.project)
+        for e in self.exp_ids:
+            if names := site.unknown_channels(e, listed):
+                unknown.setdefault(code_name(self.project, site.code_of(e)), set()).update(names)
+        if unknown:
+            codes = ", ".join(f"{code} ({' and '.join(sorted(names))})" for code, names in sorted(unknown.items()))
+            raise ValueError(f"these exp group codes do not say yet which of their channels is the primary one, and which shows activity: "
+                             f"{codes}. Select one experiment of each in the Data tab and press Set exp group code, which asks for it")
+        self.imaging = {e: site.channels(e, listed) for e in self.exp_ids}
 
     def not_filled_in(self) -> list[str]:
         """The fields that some of the chosen experiments have no value for, and which ones."""
@@ -423,12 +441,11 @@ class NewMetafile:
 
     def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
-        defaults = self.site.defaults(self.project)
         return generate_proj_meta(
             self.project, self.acodes, exp_log=self._chosen, adata_dir=self.site.adata_dir, raw_data_dir=self.site.raw_data_dir,
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
-            channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, main_channel=defaults.main_channel,
-            secondary_channels=defaults.secondary_channels, lab_notes=self._lab_notes(),
+            channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, channels=self.imaging,
+            lab_notes=self._lab_notes(),
             exp_fields=for_dataset(self.fields, self._values, self.exp_ids),
             filtered_exp_log=bool(self.left_out))
 

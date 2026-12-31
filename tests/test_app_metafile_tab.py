@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
 from qt_helpers import FakeDialogs, errors, process, qt
 from test_app_session import _exp_log
 from test_projmeta_generate import fakes, write_ach, write_lvd  # noqa: F401  (fixture)
+from unprotected import raw_data_open
 
 from calliopy.app import SaveReport, Site
 from calliopy.app import _window as window_module
@@ -345,6 +346,26 @@ def test_a_merged_dataset_that_cannot_be_saved_is_not_lost(open_tab, raw_site, m
     assert len(tries) == 2 and tries[0][1] is tries[1][1] and [t[0] for t in tries] == ["PRA_M0001.h5"] * 2  # the same number
     assert (raw_site.adata_dir / "_metaData" / "PRA_M0001.h5").is_file()
     assert sum(r["metadataname"].startswith("PRA_M") for r in raw_site.connection.meta) == 1
+
+
+def test_the_imaging_channels_of_the_experiments(raw_site):
+    """Exp 10 (stack 34) has two channels, exp 30 has images without a channel in their name."""
+    folder = raw_site.raw_data_folder(10)
+    with raw_data_open():
+        for channel in ("ch525", "ch610"):
+            (folder / f"S1-T34_{channel}.wid").write_bytes(b"")
+    said = {"code": "3", "projectid": "PRA", "description": "x", "defined": 1, "experiments": 2, "channels": None}
+    raw_site.connection.exp_group_codes = lambda project: [said]
+    new = NewMetafile(raw_site, "PRA")
+    with pytest.raises(ValueError, match=r"PRA-003 \(ch525 and ch610\). Select one experiment"):
+        new.read([3])
+    said["channels"] = [{"channel": "ch610", "type": "activity"}, {"channel": "ch525", "type": "structural"}]
+    new.read([3])  # read again: somebody has said it meanwhile
+    assert new.imaging == {10: (("ch610", "activity"), ("ch525", "structural")), 30: ()}
+    new.align(lambda name, known: known.index("Lick"))
+    rd = new.generate([".lvd", ".ach"], ["Running"])[0, 0].rd
+    assert rd[0, 0].channels.tolist() == [["ch610", "ch525"]] and rd[0, 0].channel_types.tolist() == [["activity", "structural"]]
+    assert rd[0, 1].channels.shape == rd[0, 1].channel_types.shape == (1, 0)
 
 
 def test_never_replaces_a_file(raw_site):

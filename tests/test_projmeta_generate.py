@@ -194,6 +194,18 @@ def test_two_photon(tmp_path, fakes):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw,
                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0])
     assert rd.session == ["fb", "fb"] and site.rd[0, 1].timepoint == 2
+    assert "channels" not in rd
+    args = {"exp_log": el, "adata_dir": adir, "raw_data_dir": raw, "file_types": ["525.ini", ".lvd", ".ach"], "chans_to_include": [0]}
+    with pytest.warns(UserWarning, match="ExpID 802"):
+        rds = generate_proj_meta("PRJ", 1, channels={800: [("ch525", "activity"), ("ch610", "structural")], 802: [("ch525", "activity")]},
+                                 **args)[0, 0].rd
+    assert rds[0, 0].channels.tolist() == [["ch525", "ch610"]] and rds[0, 0].channel_types.tolist() == [["activity", "structural"]]
+    assert rds[0, 1].channels.tolist() == [["ch525"]] and rds[0, 1].channel_types.tolist() == [["activity"]]
+    for stack in (800, 801):
+        (folder / f"S1-T{stack}_ch610.bin").write_bytes((folder / f"S1-T{stack}_ch525.bin").read_bytes())
+    (folder / "S1-T800_ch610.ini").write_text("[main]\npiezo.nbrlayers = 1\n")
+    with pytest.raises(ValueError, match="ExpID 800 was registered with ch525 as the primary channel, which is ch610 now"):
+        generate_proj_meta("PRJ", 1, channels={800: [("ch610", "activity"), ("ch525", "structural")], 802: [("ch525", "activity")]}, **args)
     with pytest.raises(ValueError, match="raw_data_dir"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
 

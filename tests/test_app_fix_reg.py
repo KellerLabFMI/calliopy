@@ -8,7 +8,6 @@ from test_app_twophoton import NF, NL, H, W, _cells, _frames, _raw, _rois, _writ
 from unprotected import raw_data_open
 
 from calliopy.app import (
-    ProjectDefaults,
     Site,
     calc_act,
     fix_registration,
@@ -117,8 +116,7 @@ def test_second_channel(site):  # noqa: F811
     with raw_data_open():
         for name in _raw(site, 10, 11):
             _write_bin(name.replace("ch525", "ch610"), _frames(rng, NF, np.zeros((NF, 2), dtype=int)))
-    two = Site(site.raw_data_dir, site.adata_dir, site.explog,
-               project_defaults={"PRA": ProjectDefaults("ch525", ("ch610",))})
+    two = Site(site.raw_data_dir, site.adata_dir, site.explog)
     register_exp(two, 10)
     path = two.adata_path(10)
     for method, options in (("2p - Average z-planes", {}), ("2p - Replace layers", {"z_plane": 0, "z_to_correct": [1]})):

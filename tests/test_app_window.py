@@ -226,17 +226,21 @@ def test_error_is_shown(open_window, monkeypatch):
     assert lamp(win) == "Ready" and state(win, "calc_act") == "normal"
 
 
-def test_channel_question(open_window, monkeypatch, site):  # noqa: F811
-    site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
+def test_two_channels_need_a_code_first(open_window, monkeypatch, site):  # noqa: F811
     with raw_data_open():
         (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Channel": "2"})
+    win = open_window(q={"Calculate activity": "Only selected (1)"})
     choose(win, exp=30)
+    asked = []
+    monkeypatch.setattr(win.session, "without_channels", lambda ids, new: {} if asked else {("PRA", "2"): [30]})
+    monkeypatch.setattr(win, "set_code", lambda ids, then, code: asked.append((ids, code)) or then())
     win.on_calc_act()
-    assert rec.calls[0][1]["calc_on_ch"] == 2
-    assert win.dialogs.kinds("questdlg")[-1][1] == "Channel"
+    assert not asked and not rec.calls  # not the button that sets it
+    monkeypatch.setattr(win.dialogs, "questdlg", lambda title, message, buttons, default=None: default)
+    win.on_calc_act()
+    assert asked == [([30], "2")] and len(rec.calls) == 1 and rec.calls[0][1]["calc_on_ch"] == 1
 
 
 def test_what_a_step_runs_on(open_window, monkeypatch):
