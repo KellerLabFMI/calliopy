@@ -53,6 +53,12 @@ def open_site(files, monkeypatch):  # noqa: F811
     qt.application().processEvents()
 
 
+def test_the_kinds_of_outlines_differ_in_colour(open_site):
+    layers = open_site().picture.layers
+    assert len({item.pen().color().name() for item in layers.values()}) == len(layers)
+    assert {item.pen().style() for item in layers.values()} == {Qt.PenStyle.SolidLine}
+
+
 def test_take_the_suggestions_check_and_save(open_site, files):  # noqa: F811
     win = open_site()
     assert win.pages.currentIndex() == 0 and word(win) == "Saved"

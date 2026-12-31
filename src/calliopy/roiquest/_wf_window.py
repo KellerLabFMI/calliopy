@@ -413,12 +413,12 @@ class WidefieldWindow(qt.Window):
             self.walkthrough = None
 
         self.walkthrough = Walkthrough(self, [
-            Step(self.template_button, "1. Choose a template", "It has the ROIs. The one that you used last is chosen already."),
-            Step(self.picture, "2. Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
+            Step(self.template_button, "Choose a template", "It has the ROIs. The one that you used last is chosen already."),
+            Step(self.picture, "Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
                  "The ROIs are placed by them. Another click corrects the nearer point."),
-            Step(self.days_panel, "3. Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
+            Step(self.days_panel, "Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
                  "day, correct its registration in Check registration."),
-            Step(self.save_button, "4. Save", "This writes the ROIs into the files of all days. Then calculate the activity in calliopy. "
+            Step(self.save_button, "Save", "This writes the ROIs into the files of all days. Then calculate the activity in calliopy. "
                  "You can see this again with \"Walk me through this\"."),
         ])
         self.walkthrough.finished.connect(over)
