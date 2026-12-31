@@ -626,13 +626,16 @@ def to_check(site: Site, user: str = "") -> list[ToCheck]:
 
 
 def _note_round(site: Site) -> None:
-    _write(site.adata_dir / FOLDER / "last_round.json",
-           {"time": datetime.datetime.now().isoformat(timespec="seconds"), "computer": socket.gethostname()})
+    name = socket.gethostname()  # a file for each, so that a computer that has stopped is not hidden by the others
+    _write(site.adata_dir / FOLDER / f"last_round_{name}.json",
+           {"time": datetime.datetime.now().isoformat(timespec="seconds"), "computer": name})
 
 
-def last_round(site: Site) -> str:
-    """When :func:`run_chain` last began to work on something, ``YYYY-MM-DDTHH:MM:SS``."""
-    return str(_read(site.adata_dir / FOLDER / "last_round.json").get("time", ""))
+def last_rounds(site: Site) -> dict[str, str]:
+    """When :func:`run_chain` last began to work on something, ``YYYY-MM-DDTHH:MM:SS``, for each computer, the latest first."""
+    found = [_read(p) for p in (site.adata_dir / FOLDER).glob("last_round_*.json")]
+    times = {str(f["computer"]): str(f["time"]) for f in found if "computer" in f and "time" in f}
+    return dict(sorted(times.items(), key=lambda t: t[1], reverse=True))
 
 
 def is_used(site: Site) -> bool:

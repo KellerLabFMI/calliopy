@@ -302,7 +302,17 @@ def test_the_testing_version_can_change_the_notes_of_another_program(site, good,
     assert _chain._read(_chain._state_file(site, 10))["step"] == "wait" and not lock.exists()
     with pytest.raises(protect.ProtectedError):
         other.write_text("x")
-    assert _chain.last_round(site)
+
+
+def test_a_computer_that_has_stopped_is_not_hidden_by_the_others(site, monkeypatch):  # noqa: F811
+    assert _chain.last_rounds(site) == {}
+    for name in ("one", "two"):
+        monkeypatch.setattr(_chain.socket, "gethostname", lambda name=name: name)
+        _chain.run_chain(site, [])
+    stopped = site.adata_dir / _chain.FOLDER / "last_round_one.json"
+    stopped.write_text(stopped.read_text().replace("20", "19", 1))
+    found = _chain.last_rounds(site)
+    assert list(found) == ["two", "one"] and found["one"] < found["two"]
 
 
 def test_an_experiment_that_cannot_be_read_does_not_stop_the_others(site, good):  # noqa: F811
