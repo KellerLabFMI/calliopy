@@ -11,6 +11,7 @@ Distances (``diameter``) are in units of the height of a pixel.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -18,7 +19,7 @@ import scipy.ndimage as ndi
 
 from ._cell_net import CELL, RAYS, network
 
-__all__ = ["CellCandidates", "find_cells", "outline_at", "pick_cells", "pixel_shape", "typical_diameter"]
+__all__ = ["CellCandidates", "find_cells", "mixture", "outline_at", "pick_cells", "pixel_shape", "typical_diameter"]
 
 _DIRECTIONS = 2 * RAYS
 _ANGLES = np.arange(_DIRECTIONS) * 2 * np.pi / _DIRECTIONS
@@ -55,10 +56,17 @@ def _even(image: np.ndarray, pixel: float) -> np.ndarray:
     return ndi.map_coordinates(im, np.meshgrid(np.arange(im.shape[0]), columns, indexing="ij"), order=1, mode="nearest")
 
 
-def normalise(image: np.ndarray, diameter: float) -> np.ndarray:
+def normalise(image: np.ndarray, diameter: float, pixel: float = 1.0) -> np.ndarray:
     """The image without slow changes of brightness, and with the same contrast everywhere."""
-    x = image - ndi.gaussian_filter(image, 1.2 * diameter)
-    return x / np.sqrt(ndi.gaussian_filter(x * x, 2.5 * diameter) + 1e-9 * image.var() + 1e-12)
+    size = np.array([1, 1 / pixel]) * diameter
+    x = image - ndi.gaussian_filter(image, 1.2 * size)
+    return x / np.sqrt(ndi.gaussian_filter(x * x, 2.5 * size) + 1e-9 * image.var() + 1e-12)
+
+
+def mixture(images: Sequence[np.ndarray], diameter: float, pixel: float = 1.0) -> np.ndarray:
+    """Mean of images of the same place, each with the same contrast everywhere: a cell that only one of them shows well can be seen."""
+    even = [np.nan_to_num(np.asarray(im, float), nan=float(np.nanmedian(im)) if np.isfinite(im).any() else 0.0) for im in images]
+    return np.mean([normalise(im, diameter, pixel) for im in even], axis=0)
 
 
 def _prepared(image: np.ndarray, diameter: float, pixel: float) -> np.ndarray:
@@ -182,16 +190,18 @@ def find_cells(template: np.ndarray, act_map: np.ndarray | None = None, *, diame
     return pick_cells(pixels, likely[y, x], shape, taken=taken, valid=valid, min_likely=min_likely, min_pixels=min_pixels)
 
 
-def outline_at(image: np.ndarray, row: float, column: float, *, diameter: float, pixel: float = 1.0,
+def outline_at(image: np.ndarray | Sequence[np.ndarray], row: float, column: float, *, diameter: float, pixel: float = 1.0,
                taken: np.ndarray | None = None, valid: np.ndarray | None = None) -> np.ndarray:
-    """The cell at a place of an image, as 0-based ``(n, 2)`` pixels. Pixels that are ``taken`` or not ``valid`` are left out.
+    """The cell at a place of an image, or of several images of the same place together, as 0-based ``(n, 2)`` pixels. Pixels that are ``taken`` or not ``valid`` are left out.
 
     The outline is searched around the place and once more around the middle of what was found, so the place need not be exact.
     """
     m = int(6 * diameter)
     r0, c0 = max(int(row) - m, 0), max(int(column) - int(m / pixel), 0)
-    part = np.asarray(image)[r0 : int(row) + m + 1, c0 : int(column) + int(m / pixel) + 1]
-    n = _prepared(part, diameter, pixel)
+    images = [image] if isinstance(image, np.ndarray) else image
+    parts = [np.asarray(im)[r0 : int(row) + m + 1, c0 : int(column) + int(m / pixel) + 1] for im in images]
+    part = parts[0]
+    n = np.mean([_prepared(p, diameter, pixel) for p in parts], axis=0)
     y, x = np.array([row - r0], float), np.array([(column - c0) * pixel], float)
     for _ in range(2):
         outline = _outlines(n, y, x, diameter)

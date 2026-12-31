@@ -68,6 +68,8 @@ class ImageView(Panel):
     as a square whatever its pixels are, as a two-photon microscope scans it.
     """
 
+    box = _ImageBox
+
     def __init__(self, title: str, square: bool = False):
         super().__init__(title)
         self.title = title
@@ -79,7 +81,7 @@ class ImageView(Panel):
         self.histogram.gradient.sigGradientChanged.disconnect(self.histogram.gradientChanged)
         self.set_colors(color_tables()["Grey"])
         area = self._area = pyqtgraph.GraphicsLayoutWidget()
-        self.view = _ImageBox()
+        self.view = self.box()
         area.addItem(self.view, 0, 0)
         self.view.addItem(self.image)
         self.body.addWidget(area, 1)
