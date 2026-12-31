@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -57,6 +57,7 @@ from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
+from . import _stage
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
@@ -89,9 +90,11 @@ TITLE = "calliopy"
 TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table"}
 TAB_NAMES = {"Metafile": "Merged datasets"}
 """What the bar calls a page of ``TAB_FUNCTIONS``, where that is not its key."""
-STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": ("to be deleted", "idle"),
-          "blue": ("has adata", "text_secondary"), "black": ("", "")}
-"""Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
+STATES = {"red": (_stage.FAILED, "error"), "magenta": (_stage.CHECKED, "ok"), "green": ("to be deleted", "idle"),
+          "blue": ("...", "text_secondary"), "black": ("", "")}
+"""Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2. Those without a status show the stage
+that their adata file has reached, as soon as it was read."""
+STAGE_ROLES = {_stage.FAILED: "error", _stage.CHECKED: "ok", _stage.NOTHING: "idle"}
 
 _MSG_REGISTER = "Which experiments do you want to register? How long it takes is shown in the list of jobs."
 _MSG_CALC = "For which experiments do you want to calculate activity?"
@@ -150,6 +153,9 @@ class CalliopyWindow(qt.Window):
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
         self.reading: set[str] = set()  # projects that are read again while the window is used
+        self.stages: dict[int, str] = {}  # of the experiments whose adata files were looked at
+        self._stage_files = _stage.Stages()
+        self._stages_wanted = self._stages_run = False  # to be read again; the thread that reads them runs
         self.busy = False
         self._queue: queue.Queue = queue.Queue()
         self._speeds = qt.settings("speeds")  # how fast this computer was, for the estimated time ("jobs": before registration got faster)
@@ -360,28 +366,29 @@ class CalliopyWindow(qt.Window):
         button(act, "calc_act", "Calculate activity", self.on_calc_act)
 
         adata = Panel("Adata")
-        button(adata, "check_adata", "Check adata", self.on_check_adata)
         button(adata, "reload_adata", "Reload adata", self.on_reload_adata)
         button(adata, "history", "History", self.on_history)
         self.buttons["history"].setToolTip("What was done to the adata files of the selected experiments")
-        button(adata, "list_failed", "List failed", self.on_list_failed)
 
-        codes = Panel("ExpLog")
+        code = Panel("Exp group code")
+        delete = Panel("Raw data delete pipeline")  # not a step of the processing: the last check before raw data are deleted
 
-        def choice(box, name, text, command):
+        def choice(panel, box, name, text, command):
             box.setFixedWidth(72)
             self.buttons[name] = qt.button(text, command)
             line = qt.row(box, stretch=False)
             line.addWidget(self.buttons[name], 1)
-            codes.body.addLayout(line)
+            panel.body.addLayout(line)
 
-        button(codes, "set_code", "Set exp group code", self.on_set_code)
+        button(code, "set_code", "Set exp group code", self.on_set_code)
         self.buttons["set_code"].setToolTip(CODE_TIP)
         self.status_box = qt.Choice(("0", "1"))
-        choice(self.status_box, "set_status", "Set check", self.on_set_status)
-        button(codes, "reset_status", "Reset check", self.on_reset_status)
-        button(codes, "inspect_failed", "Inspect failed", self.on_inspect_failed)
-        button(codes, "mark_deletion", "Mark for deletion", self.on_mark_deletion, "danger")
+        button(delete, "check_adata", "Check adata", self.on_check_adata)
+        button(delete, "list_failed", "List failed", self.on_list_failed)
+        button(delete, "inspect_failed", "Inspect failed", self.on_inspect_failed)
+        choice(delete, self.status_box, "set_status", "Set check", self.on_set_status)
+        button(delete, "reset_status", "Reset check", self.on_reset_status)
+        button(delete, "mark_deletion", "Mark for deletion", self.on_mark_deletion, "danger")
         if session.site.testing:
             self.buttons["mark_deletion"].setToolTip("Off in the testing version")
         for name, functions in DATA_FUNCTIONS.items():
@@ -406,7 +413,7 @@ class CalliopyWindow(qt.Window):
         left.addLayout(filters)
         left.addWidget(columns, 1)
         layout.addLayout(left, 1)
-        for panels in ((reg, act, options), (codes, adata)):
+        for panels in ((reg, act, code, options), (adata, delete)):
             column = QVBoxLayout()
             column.setSpacing(gap)
             for panel in panels:
@@ -440,8 +447,9 @@ class CalliopyWindow(qt.Window):
         self.project_box.set_text(s.project)
         self.mouse_box.set_items(s.mice)
         self.mouse_box.set_text(s.mouse)
-        self.exp_list.fill(s.exp_items, [STATES[c] for c in s.exp_colours])
+        self.exp_list.fill(s.exp_items, self._states())
         self.exp_list.choose(s.exp_selection)
+        self.read_stages()
         self.stack_list.fill(s.stack_items)
         self.files_list.fill(s.file_types)
         self.files_list.choose(s.file_selection)
@@ -449,6 +457,41 @@ class CalliopyWindow(qt.Window):
         self._show_info()
         self._update_buttons()
         self._show_tabs()
+
+    def _states(self) -> list[tuple[str, str]]:
+        """Word and role of each experiment: how far it is."""
+        out = []
+        for exp_id, colour in zip(self.session.exp_ids.tolist(), self.session.exp_colours):
+            stage = self.stages.get(exp_id) if colour in ("blue", "black") else None
+            out.append(STATES[colour] if stage is None else (stage, STAGE_ROLES.get(stage, "text_secondary")))
+        return out
+
+    def read_stages(self) -> None:
+        """Look at the adata files of the shown experiments beside the window; the words change as they are read."""
+        self._stages_wanted = True
+        if self._stages_run or not self.session.exp_ids.size:
+            return
+        self._stages_wanted, self._stages_run = False, True
+        root, folders = self.session.site.adata_dir, dict(self.session.exp_folders)
+        running = [job.left[0] for job in self.jobs.active() if job.state == RUNNING and job.left]
+
+        def work():
+            found, shown = {}, time.monotonic()
+            try:
+                for exp_id, stage in self._stage_files.read(root, folders, running):
+                    found[exp_id] = stage
+                    if time.monotonic() - shown > 0.5:  # a long list on a slow file server
+                        self._queue.put(("stages", dict(found)))
+                        shown = time.monotonic()
+            except Exception as err:  # noqa: BLE001 - the list can be used without
+                log.warning("the stage of the experiments cannot be read: %s", err)
+            self._queue.put(("stages", found))
+            self._queue.put(("stages read", None))
+
+        if self.threaded:
+            threading.Thread(target=work, name="calliopy-stages", daemon=True).start()
+        else:
+            work()
 
     def _show_tabs(self) -> None:
         for tab in (self.mice_tab, self.project_tab, self.metafile_tab):
@@ -543,6 +586,7 @@ class CalliopyWindow(qt.Window):
             finally:
                 error = error or next((r.error for r in results if r.error is not None), None)
                 self.note_action(title, [exp_id], state="failed" if error else "done", error=error, used=used)
+                self._queue.put(("exp done", None))
             return results
 
         job = Job(title, kind, ids, run_and_note, whose, session.stop_on_error, sizes, site.adata_path, done)
@@ -871,6 +915,15 @@ class CalliopyWindow(qt.Window):
                     else:
                         on_error(err)
                     changed = True
+                elif kind == "stages":
+                    self.stages.update(payload)
+                    self.exp_list.say(self._states())
+                elif kind == "stages read":
+                    self._stages_run = False
+                    if self._stages_wanted:
+                        self.read_stages()
+                elif kind == "exp done":
+                    self.read_stages()
                 elif kind == "job":
                     self._ended.append(payload)
                 elif kind == "again":
@@ -969,7 +1022,7 @@ class CalliopyWindow(qt.Window):
     def wait(self, timeout: float = 60.0) -> None:
         """Wait until running steps, jobs and quiet reading have finished and were processed (tests)."""
         end = time.monotonic() + timeout
-        while (self.busy or self.reading or self._ended or self.jobs.works or not self._queue.empty()) and time.monotonic() < end:
+        while (self.busy or self.reading or self._stages_run or self._ended or self.jobs.works or not self._queue.empty()) and time.monotonic() < end:
             qt.application().processEvents()
             time.sleep(0.02)
             self.drain()
@@ -1545,6 +1598,12 @@ class CalliopyWindow(qt.Window):
         self.stopped = True  # the poll loop closes the window
         if self._saving():
             self.notify("closing", "A file is being saved. calliopy closes as soon as that is done.")
+
+    def changeEvent(self, event) -> None:
+        """Back from another window, such as ROI data, or another program: something may have been saved meanwhile."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.read_stages()
 
     def closeEvent(self, event) -> None:
         """Close the figure windows and data viewers too. While jobs run, the person chooses: after them, after the present

@@ -297,6 +297,7 @@ class CalliopySession:
         self.site_ids_of_mouse = np.empty(0, dtype=np.int64)
         self.exp_items: list[str] = []
         self.exp_colours: list[str] = []
+        self.exp_folders: dict[int, tuple[str, str]] = {}  # (user, animal) of each ExpID, for its adata file
         self.exp_selection: list[int] = []
         self.site_id: int | None = None
         self.exp_group = np.empty(0, dtype=np.int64)
@@ -565,7 +566,8 @@ class CalliopySession:
             first_row.setdefault(int(e), i)
         pi, animal = self._text_col("pi"), self._text_col("animalid")
         rows = [first_row[e] for e in exp_ids.tolist()]
-        has_adata = np.isin(exp_ids, self.site.adata_exp_ids((pi[i], animal[i]) for i in rows))
+        self.exp_folders = {int(e): (pi[i], animal[i]) for e, i in zip(exp_ids, rows)}
+        has_adata = np.isin(exp_ids, self.site.adata_exp_ids(self.exp_folders.values()))
         out = []
         for k, e in enumerate(exp_ids.tolist()):
             flag = status[first_row[int(e)]] + 1

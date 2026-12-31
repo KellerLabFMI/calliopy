@@ -68,6 +68,7 @@ def choose(win, user="usera", project="PRA", mouse="AA_1", exp=None):
         k = win.session.exp_ids.tolist().index(exp)
         win.exp_list.choose([k])
         win.on_exp_ids()
+    win.wait()
 
 
 def lamp(win):
@@ -88,13 +89,53 @@ def test_selection_chain_fills_widgets(open_window):
     assert win.mouse_box.items() == ["AA_1", "AA_10"]
     items = win.exp_list.texts()
     assert items[:2] == ["20 - 20 - PRA-002 - c20", "30 - 10 - PRA-001 - c30"] and len(items) == 6
-    assert win.exp_list.words() == ["passed", "has adata", "", "to be deleted", "not passed", "has adata"]
+    assert win.exp_list.words() == ["check passed", "registered", "not registered", "to be deleted", "check failed", "has adata"]
     assert win.windowTitle() == "AA_1 - calliopy" and "AA_1" in info_text(win)
     win.exp_list.choose([1])
     win.on_exp_ids()
     assert win.stack_list.texts() == ["30 - c30", "31 - c31"]
     assert win.files_list.texts() == [".lvd", "525.bin"]
     assert state(win, "load") == "normal" and lamp(win) == "Ready"
+
+
+def test_stage_of_the_experiments_is_read_beside_the_window(open_window, site, monkeypatch):  # noqa: F811
+    from calliopy.app import _stage
+    from calliopy.io import write_adata
+
+    gate, real = threading.Event(), _stage.stage_of
+    monkeypatch.setattr(_stage, "stage_of", lambda path: gate.wait(30) and real(path))
+    win = open_window(threaded=True)
+    win.user_box.set_text("usera")
+    win.on_user()
+    for _ in range(500):
+        process()
+        win.drain()
+        if not win.busy:
+            break
+        time.sleep(0.01)
+    assert not win.busy and "..." in win.exp_list.words()  # the list is there and can be used
+    gate.set()
+    win.wait()
+    assert "..." not in win.exp_list.words()
+    choose(win, exp=30)
+    assert win.exp_list.words()[1] == "registered"
+
+    win.exp_list.verticalScrollBar().setValue(1)
+    item = win.exp_list.topLevelItem(1)
+    write_adata(site.adata_path(30), {"mean_data": 1.0}, "x")
+    win.read_stages()
+    win.wait()
+    assert win.exp_list.words()[1] == "z stack" and win.exp_list.topLevelItem(1) is item  # the list was not made again
+    assert win.exp_list.chosen() == [1]
+
+
+def test_checks_before_deletion_are_apart_from_the_processing(open_window):
+    win = open_window()
+    panel = lambda name: win.buttons[name].parentWidget()
+    delete = ("check_adata", "list_failed", "inspect_failed", "set_status", "reset_status", "mark_deletion")
+    assert len({panel(n) for n in delete}) == 1
+    assert "Raw data delete pipeline" in [label.text() for label in panel("mark_deletion").findChildren(QLabel)]
+    assert panel("set_code") not in (panel("mark_deletion"), panel("calc_act"))
 
 
 def test_the_list_of_users_opens_with_everybody(open_window):
