@@ -90,7 +90,7 @@ load_meta,20_MetaData,load_meta; LoadMetaResult; MetafileMatchError,calliopy.io,
 init_path,.,,,not_ported,,MATLAB path setup script
 archive_project,01_DataManagement,,,not_ported,,infrastructure: copies a project to tape
 backup_FAIM_landing,01_DataManagement,,,not_ported,,infrastructure: moves acquired data into the lab storage and assigns stack IDs (database write)
-check_backup,01_DataManagement,,,not_ported,,infrastructure: backup verification with reports
+check_backup,01_DataManagement,check_backup,calliopy.backup,ported,,"compares the files on this computer with those in the backup; what needs all storage places (too many copies, wrong folder, data to delete, reports by mail) is lab infrastructure and not done here"
 check_disk_space,01_DataManagement,,,not_ported,,infrastructure: disk space of lab temp/backup locations
 check_disk_usage,01_DataManagement,,,not_ported,,infrastructure: disk usage per user on lab backup paths (PowerShell)
 check_lab,01_DataManagement,,,not_ported,,infrastructure: nightly lab checks and e-mail
@@ -110,8 +110,8 @@ hEEG_backup,01_DataManagement,,,not_ported,,infrastructure: moves human EEG data
 hEyeTracking_backup,01_DataManagement,,,not_ported,,infrastructure: moves eye-tracking data into the lab storage and assigns stack IDs (database write)
 list_all_adata_files,01_DataManagement,list_all_adata_files,calliopy.data,ported,,saving the list (savefile) left to the caller
 list_file_types,01_DataManagement,list_file_types,calliopy.data,ported,,raw data root is an argument (MATLAB get_data_path)
-primary_backup,01_DataManagement,,,not_ported,,infrastructure: primary data backup with MD5 checks and e-mail
-primary_backup_define,01_DataManagement,,,not_ported,,infrastructure: interactive confirmation of backup destinations
+primary_backup,01_DataManagement,primary_backup,calliopy.backup,ported,,"takes stacks and folders instead of project and experiments; copies under another name and compares before the file gets its own; a file with other content is an error, not skipped; no mail"
+primary_backup_define,01_DataManagement,,,not_ported,,destinations are an argument of calliopy.backup.primary_backup
 save_adata,01_DataManagement,save_adata; adata_file_path_from_fnames,calliopy.io,ported,,"bug corrected (user decision 2026-12-30), so it differs from MATLAB: exist() is called on the name without .mat, so -append was never used and the file written anew; if_exists='append' (default), 'replace' gives MATLAB's result, 'error' refuses; v7.3 only; a name without '_' ('.') raises instead of writing Adata-.mat"
 adodb_connect,02_ExpLog,,calliopy.explog,elsewhere,,Windows ActiveX ADODB connection; calliopy.explog takes a caller-opened DB-API 2.0 connection (as for adodb_query)
 eid,02_ExpLog,eid,calliopy.explog,ported,,numbers are not matched against character codes of text values

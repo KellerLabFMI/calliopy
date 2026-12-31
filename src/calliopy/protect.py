@@ -8,7 +8,8 @@ Two rules, both for everything that runs in this Python process, whichever funct
 - **Existing files** (:func:`protect_existing`): new files can be made, but a file that calliopy did
   not make itself cannot be changed, replaced, renamed or deleted. For trying calliopy out on real data.
 
-The one exception is :func:`mark_for_deletion`, which adds ``-DELETE`` to the name of a raw file.
+There are two exceptions: :func:`mark_for_deletion` adds ``-DELETE`` to the name of a raw file, and
+:func:`new_raw_file` lets the backup (:mod:`calliopy.backup`) add a file that is not there yet.
 
 A file that is read-only is not replaced either (:func:`check_write`), although the system would allow that on Linux.
 
@@ -28,14 +29,15 @@ import json
 import logging
 import os
 import re
+import socket
 import stat
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import wraps
 
-__all__ = ["ProtectedError", "check_write", "keep_changeable", "lock_files", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
+__all__ = ["ProtectedError", "check_write", "keep_changeable", "lock_files", "mark_for_deletion", "new_raw_file", "protect_existing", "protect_raw_data", "save_records"]
 
 log = logging.getLogger(__name__)
 
@@ -196,11 +198,18 @@ _existing: list[_Existing] = []
 _locks: dict[str, Callable[[str], str]] = {}  # by folder: why a file in it is locked, "" if it is not
 _lock = threading.RLock()
 _marking = threading.local()  # .names: the one rename that mark_for_deletion is doing in this thread
+_adding = threading.local()  # .names: the unfinished and the final name of the file that new_raw_file is adding in this thread
 _installed = False
 
 
 def _refuse_raw(path: str) -> None:
     raise ProtectedError(f"calliopy never writes to raw data: {path}")
+
+
+def _is_added(path: str, folder: bool) -> bool:
+    """``path`` is the unfinished file that :func:`new_raw_file` is adding, or a folder above it."""
+    part, _ = getattr(_adding, "names", None) or (None, None)
+    return part is not None and (not os.path.lexists(path) and _below(os.path.dirname(part), path) is not None if folder else path == part)
 
 
 def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
@@ -212,7 +221,7 @@ def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
         return
     path = os.path.abspath(path)
     keys = _keys(path)
-    if any(_below(k, r) is not None for k in keys for r in _raw):
+    if any(_below(k, r) is not None for k in keys for r in _raw) and not _is_added(path, folder):
         _refuse_raw(path)
     for place in _existing:
         name = place.below(keys)
@@ -272,6 +281,10 @@ def _holds_protected(path: str) -> bool:
 
 def _on_rename(source, target, source_fd=-1, target_fd=-1) -> None:
     a, b = _at(source, source_fd), _at(target, target_fd)
+    if a is not None and b is not None and (a, b) == getattr(_adding, "names", None):
+        if os.path.lexists(b):
+            _refuse_raw(b)
+        return
     if a is not None and b is not None and (a, b) != getattr(_marking, "names", None):
         if _holds_protected(a):
             raise ProtectedError(f"calliopy does not rename a folder with protected data: {a}")
@@ -430,6 +443,41 @@ def mark_for_deletion(path: str | os.PathLike) -> str:
     finally:
         _marking.names = None
     return path + DELETE
+
+
+@contextlib.contextmanager
+def new_raw_file(path: str | os.PathLike) -> Iterator[str]:
+    """Add a file to the raw data. Yields the name under which it has to be written; at the end it gets the name ``path``.
+
+    Nothing that is there already is changed: an existing ``path`` is refused, before and after the writing. If the block
+    raises, what was written is deleted. Only a file that an earlier, interrupted call on this computer left unfinished
+    is written over; its name ends with ``.part``. Missing folders are made.
+
+    Raises
+    ------
+    FileExistsError
+        There is a file ``path``, or somebody has made one meanwhile.
+    """
+    path = os.path.abspath(os.fspath(path))
+    part = f"{path}.{socket.gethostname()}.part"
+    if getattr(_adding, "names", None):
+        raise RuntimeError("another raw file is being added")
+    if os.path.lexists(path):
+        raise FileExistsError(f"there is already a file {path}")
+    _adding.names = (part, path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            yield part
+            if os.path.lexists(path):
+                raise FileExistsError(f"another program has made {path} meanwhile")
+            os.rename(part, path)  # Windows refuses it too if there is such a file
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(part)
+            raise
+    finally:
+        _adding.names = None
 
 
 def save_records() -> None:
