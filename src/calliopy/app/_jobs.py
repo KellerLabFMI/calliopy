@@ -60,7 +60,6 @@ class Job:
     exp_ids: list[int]
     run: Callable[[int], Sequence[ExpResult]]
     whose: str = ""
-    stop_on_error: bool = True
     sizes: Callable[[Sequence[int]], Mapping[int, int]] | None = None
     path_of: Callable[[int], Path] | None = None
     done: Callable[[list[ExpResult]], None] | None = None
@@ -212,9 +211,8 @@ class JobList:
 
     def _work(self) -> None:
         while (job := self._next()) is not None:
-            error = None
-            for exp_id in job.exp_ids:
-                if job.stopping or (error is not None and job.stop_on_error):
+            for exp_id in job.exp_ids:  # an error of one does not keep the others from being done
+                if job.stopping:
                     break
                 job.began, before = time.monotonic(), self._stamp(job, exp_id)
                 try:

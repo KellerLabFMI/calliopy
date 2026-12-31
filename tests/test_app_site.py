@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from unprotected import raw_data_open
 
 import calliopy.app._dispatch as dispatch
 from calliopy.app import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, ProjectDefaults, Site
@@ -179,3 +180,51 @@ def test_calc_act_and_adata_check_dispatch(site, calls):
     res = dispatch.adata_check(site, [10, 20, 30])
     assert [r.steps for r in res] == [("tpi_adata_check",), ("wid_adata_check",), ()]
     assert [r.passed for r in res] == [True, False, None]
+
+
+@pytest.fixture
+def raw_folder(site):
+    with raw_data_open():
+        yield site.raw_data_folder(10)
+
+
+def test_missing_raw_files_are_named(site, raw_folder):
+    folder = raw_folder
+    assert site.missing_files(10) == site.missing_files(20) == site.missing_files(30) == site.missing_files(40) == []
+    (folder / "S1-T10_ch610.bin").write_bytes(b"")  # not a channel of the project
+    assert site.missing_files(10) == []
+    site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
+    assert site.missing_files(10) == ["S1-T11_ch610.bin"]
+    (folder / "S1-T10_ch525.bin").unlink()  # of the first stack
+    (folder / "S1-T11.lvd").rename(folder / "S1-T11.lvd-DELETE")
+    assert site.missing_files(10) == ["S1-T10_ch525.bin", "S1-T11.lvd", "S1-T11_ch610.bin"]
+    for f in folder.glob("S1-T11*"):
+        f.unlink()
+    assert site.missing_files(10) == ["S1-T11.lvd", "S1-T11_ch610.bin"]
+    for f in folder.glob("S1-T10*"):
+        f.unlink()
+    assert site.missing_files(10) == ["S1-T10 (all files)", "S1-T11 (all files)"]
+    with pytest.raises(FileNotFoundError, match="S1-T10 .all files., S1-T11"):
+        site.check_raw_files(10)
+
+
+def test_a_first_stack_without_images_is_an_error(site, raw_folder):
+    (raw_folder / "S1-T10_ch525.bin").unlink()
+    with pytest.raises(FileNotFoundError, match="S1-T10_ch525.bin"):
+        dispatch.register_exp(site, 10)
+    assert dispatch.register_exp(site, 10, missing="skip")[0].steps == ()
+    path = site.adata_path(10)
+    path.parent.mkdir(parents=True)
+    save_mat(path, {"x": np.zeros(1)})
+    with pytest.raises(FileNotFoundError, match="S1-T10_ch525.bin"):
+        dispatch.adata_check(site, 10)
+    assert dispatch.register_exp(site, 10)[0].error is None  # registered already: the raw files are not needed
+
+
+def test_what_is_widefield_without_images_of_the_first_stack(site, calls, raw_folder):
+    for name in ("S1-T20.wid", "S1-T20.wii"):
+        (raw_folder / name).unlink()
+    path = site.adata_path(20)
+    path.parent.mkdir(parents=True)
+    save_mat(path, {"first_frame": np.zeros(1)})
+    assert dispatch.calc_act(site, 20)[0].steps == ("calc_widefield_act",)

@@ -35,6 +35,7 @@ from ._aux import (
     pulsed_to_continuous,
 )
 from ._generate import (
+    DATASET_FIELDS,
     AlignAuxChannelsResult,
     ExpTypeResult,
     ProjMetaSelection,
@@ -59,6 +60,7 @@ from ._rois import (
 )
 
 __all__ = [
+    "DATASET_FIELDS",
     "Act2MatResult",
     "AlignAuxChannelsResult",
     "ExpTypeResult",

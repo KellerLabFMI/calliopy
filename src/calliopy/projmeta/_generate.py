@@ -68,6 +68,7 @@ from ._struct import (
 )
 
 __all__ = [
+    "DATASET_FIELDS",
     "AlignAuxChannelsResult",
     "ExpTypeResult",
     "ProjMetaSelection",
@@ -524,6 +525,39 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
     return existing + body
 
 
+DATASET_FIELDS = frozenset((
+    "act", "act_fissa", "act_map", "act_raw", "aux_rate_hz", "blink", "blinkR", "comments", "dendrite", "dendrite_length", "dx", "dy",
+    "facial_mov", "facial_movR", "fnames", "frame_rate_hz", "frame_times", "lick", "lickTimes", "nbr_frames", "owl", "piezo_layer",
+    "pupil_diam", "pupil_diamR", "pupil_pos", "pupil_posR", "rTMS_stim", "ROIinfo", "session", "spine_tracking", "spines",
+    "spiny_region", "spks", "template", "template_sec", "trace_rate_hz", "velM", "velM_smoothed", "vrd", "VRypos",
+    "whisker_pos", "whisker_posR", "y_resets"))
+"""Fields of ``rd`` that a field of an experiment cannot be called (``exp_fields``). The names of aux channels are not all here."""
+
+
+class _ExpFields:
+    """``exp_fields`` of :func:`generate_proj_meta` for the ``rd`` entries."""
+
+    def __init__(self, given, exp_ids):
+        rows = {int(e): (given or {}).get(int(e), {}) for e in exp_ids}
+        names = list(dict.fromkeys(name for row in rows.values() for name in row))
+        if clash := sorted(DATASET_FIELDS.intersection(names)):
+            raise ValueError(f"proj_meta has fields of its own that are called {', '.join(clash)}")
+        texts = {n for row in rows.values() for n, v in row.items() if isinstance(v, str)}
+        self.rows = {e: {n: row.get(n, "" if n in texts else np.nan) for n in names} for e, row in rows.items()}
+        if all(isinstance(v := row.get("timepoint", np.nan), float) and np.isnan(v) for row in self.rows.values()):
+            for row in self.rows.values():  # nobody filled it in: the count stays
+                row.pop("timepoint", None)
+
+    def __getitem__(self, exp_id) -> dict:
+        return self.rows[int(exp_id)]
+
+    def check(self, exp_id, r) -> None:
+        """An aux channel must not replace a field without a word."""
+        for name, value in self[exp_id].items():
+            if r[name] is not value:
+                raise ValueError(f"ExpID {int(exp_id)}: there is an aux channel and a field of the experiments that are both called {name}")
+
+
 def _meta_info_values(meta_info, columns, exp_id) -> dict:
     out = {}
     if not columns:
@@ -620,7 +654,7 @@ def _cells(v) -> list:
     return as_cell_list(v) if not isinstance(v, dict) else [v]
 
 
-def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, notes_of):
+def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, notes_of, fields):
     sites = []
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
@@ -643,6 +677,7 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
             for sr in range(len(regions)):
                 r = MatStruct(timepoint=tp + 1, comments=sel.comments[sel.stack_ids[:, 1] == e])
                 r.update(_meta_info_values(meta_info, meta_info_columns, e))
+                r.update(fields[e])
                 r["spiny_region"] = regions[sr]
                 r["spines"] = empty() if is_empty(spines[sr]) else spines[sr]
                 r["dendrite"] = empty() if is_empty(dendrite[sr]) else dendrite[sr]
@@ -756,6 +791,7 @@ def generate_proj_meta(
     secondary_channels=(),
     lab_books_dir: str | os.PathLike | None = None,
     lab_notes: Mapping[str, Sequence[str]] | None = None,
+    exp_fields: Mapping[int, Mapping[str, float | str]] | None = None,
     heeg: bool = False,
     filtered_exp_log: bool = False,
 ) -> np.ndarray:
@@ -814,6 +850,10 @@ def generate_proj_meta(
     lab_notes : mapping, optional
         ``{animal: texts}``, the lab note pages of the animals, if they are not files in a folder. Used in
         place of ``lab_books_dir``; an animal without texts gets ``['No lab notes found']``.
+    exp_fields : mapping, optional
+        ``{ExpID: {name: value}}``, more fields of the experiments, such as the drug, for every ``rd`` entry. A value is a
+        number or a text; where an experiment has none, the field is NaN, or an empty text. ``timepoint`` replaces the
+        count of the experiments of the site, unless no experiment has a value. Not in the human EEG variant.
     heeg : bool, default False
         Build the human EEG variant (:func:`heeg_proj_meta`).
     filtered_exp_log : bool, default False
@@ -854,6 +894,8 @@ def generate_proj_meta(
       value at each frame time, so a pulse between two frames of a layer is lost.
     - Every question is an argument; nothing is saved and ``pm_info`` is not run (call
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
+    - ``exp_fields`` can take the place of the MetaInfo sheet. MATLAB writes an empty matrix where a value is missing, which
+      is skipped when the values of all experiments are put side by side; here it is NaN or an empty text.
     - The MetaInfo sheet and the project defaults are arguments (MATLAB reads
       ``MetaInfo-<proj>.xlsx`` and ``ProjectDefaults_<proj>``).
     - Two-photon ``act``, ``act_raw``, ``act_fissa`` and ``spks`` are in single precision, as widefield
@@ -894,6 +936,8 @@ def generate_proj_meta(
         i = int(np.flatnonzero(expid_col == e)[0])
         return Path(raw_data_dir) / str(pi_col[i]) / str(animal_col[i])
 
+    fields = _ExpFields(exp_fields, sel.exp_ids[:, 1])
+
     if heeg:
         if raw_data_dir is None:
             raise ValueError("raw_data_dir is required (MATLAB get_data_path)")
@@ -908,7 +952,7 @@ def generate_proj_meta(
         spines_flag = False
     if spines_flag:
         sites = _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns,
-                                  notes_of)
+                                  notes_of, fields)
         if filtered_exp_log:
             sites[0]["ExpLog"] = el
         return struct_array(sites)
@@ -1042,6 +1086,7 @@ def generate_proj_meta(
                               ExpGroup=cur_exps.reshape(1, -1), lab_notes=notes_of(mouse_id))
                 r = MatStruct(timepoint=tp + 1)
                 r.update(_meta_info_values(meta_info, meta_info_columns, e))
+                r.update(fields[e])
                 r["piezo_layer"] = zl + 1
                 r["comments"] = sel.comments[stack_sel]
                 for p in analysed:
@@ -1124,6 +1169,7 @@ def generate_proj_meta(
                         r["y_resets"] = (np.flatnonzero(np.diff(yp) < -4.5) + 2).reshape(1, -1)
                     except KeyError:
                         pass
+                fields.check(e, r)
                 cells[(zl, tp)] = r
         n_rows = max((k[0] for k in cells), default=-1) + 1
         pm["rd"] = grid_struct_array(cells, n_rows, len(cur_exps))

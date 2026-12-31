@@ -64,10 +64,16 @@ FIX_REG_METHODS = (
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
-    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code"),
+    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code",
+                "create_experiment_field", "update_experiment_field", "set_experiment_values"),
     "Metafile": ("describe_metafile", "create_merged_dataset"),
 }
-"""Tabs beside Data, with the functions of ``Site.saves`` that they call."""
+"""Tabs beside Data, with the functions of ``Site.saves`` that they call.
+
+``create_experiment_field``: form ``projectid``, ``name``, ``meaning``, ``type`` (``number``, ``text`` or ``list``) and
+``choices`` (texts, for a list); ``update_experiment_field`` changes meaning and choices, with the same form.
+``set_experiment_values``: form ``projectid`` and ``values``, ``{exp_id: {name: number, text, or None to clear it}}``.
+"""
 
 DATA_FUNCTIONS = {
     "set_code": ("set_exp_group_code",),
@@ -271,7 +277,7 @@ class CalliopySession:
     loaded, loaded_exp_id
         Result of the last Load (:func:`calliopy.data.load_exp`) and its ExpID.
     stop_on_error
-        Stop a batch at the first failing experiment (MATLAB) or continue.
+        Stop a batch at the first failing experiment (MATLAB) or continue. For scripts: the window always continues.
     """
 
     def __init__(self, site: Site, *, missing: str = "error", match: str = "contains",
@@ -771,6 +777,8 @@ class CalliopySession:
         from ..io import write_adata
 
         ids = [int(e) for e in exp_ids]
+        for e in ids:
+            self.site.check_raw_files(e)  # before anything is deleted
         for e in ids:
             write_adata(self.site.adata_path(e), {}, "Delete the projections of the old registration", remove=["projections"])
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch, override=True, stop_on_error=self.stop_on_error)

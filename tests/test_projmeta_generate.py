@@ -481,3 +481,38 @@ def test_short_pulses_are_kept(tmp_path, fakes):
         assert np.flatnonzero(rd.Opto[0]).tolist() == first and set(rd.Opto[0, first]) == {5}
         at = rd.frame_times[0].astype(int) - 1
         np.testing.assert_array_equal(rd.GratID[0], np.isin(at % start, range(500, 510)) * 5)
+
+
+def test_fields_of_the_experiments(tmp_path):
+    adir = tmp_path / "adata"
+    (adir / PI / MOUSE).mkdir(parents=True)
+    for exp in (900, 901):
+        save_mat(adir / PI / MOUSE / f"Adata-S1-T{exp}.mat",
+                 {"spiny_regions": _cell(np.array([[1.0, 2.0]])), "spines": _cell(np.array([[5.0]])), "dendrite": _cell(np.array([[6.0]])),
+                  "spine_tracking": _cell(np.array([[1.0, 0.0]])), "dendrite_length": _cell(np.array([[12.5]]))})
+    el = exp_log([900, 901], [900, 901])
+
+    def rd(fields):
+        return generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, exp_fields=fields)[0, 0].rd[0]
+
+    first, second = rd({900: {"drug": "CNO", "dose": 1.5}})
+    assert (first.drug, first.dose, first.timepoint) == ("CNO", 1.5, 1)
+    assert second.drug == "" and np.isnan(second.dose) and second.timepoint == 2
+    first, second = rd({900: {}, 901: {"timepoint": 7.0}})  # filled in for one: no mixture with the count
+    assert np.isnan(first.timepoint) and second.timepoint == 7
+    first, second = rd({900: {"timepoint": np.nan}, 901: {"timepoint": float("nan")}})
+    assert (first.timepoint, second.timepoint) == (1, 2)
+    with pytest.raises(ValueError, match="of its own that are called spines"):
+        rd({900: {"spines": 1.0}})
+
+
+def test_a_field_with_the_name_of_an_aux_channel():
+    from calliopy.projmeta._generate import _ExpFields
+
+    fields = _ExpFields({10: {"Running": 1.0}}, [10])
+    r = MatStruct(timepoint=1)
+    r.update(fields[10])
+    fields.check(10, r)
+    r["Running"] = np.zeros(3)
+    with pytest.raises(ValueError, match="both called Running"):
+        fields.check(10, r)

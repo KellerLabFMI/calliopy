@@ -18,8 +18,6 @@ def main(argv=None) -> int:
                    help="adata root <root>/<user>/<animal>/Adata-S1-T<exp>.h5 (default: $CALLIOPY_ADATA_DIR)")
     p.add_argument("--explog", metavar="FILE",
                    help="ExpLog SQLite file or ExpLog MAT-file (default: $CALLIOPY_EXPLOG)")
-    p.add_argument("--present-stacks-only", action="store_true",
-                   help="start with 'process present stacks only' checked (missing='skip')")
     p.add_argument("--quiet", action="store_true", help="log warnings only")
     args = p.parse_args(argv)
     try:
@@ -46,7 +44,7 @@ def main(argv=None) -> int:
     if site.explog is not None and not site.explog.is_file():
         p.error(f"the ExpLog file does not exist: {site.explog}")
 
-    run(site, missing="skip" if args.present_stacks_only else "error", block=True)
+    run(site, block=True)
     return 0
 
 
