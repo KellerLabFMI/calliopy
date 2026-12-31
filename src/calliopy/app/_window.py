@@ -59,7 +59,7 @@ from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
 from . import _stage
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
-from ._dispatch import inspect_adata
+from ._dispatch import ExpResult, inspect_adata
 from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
@@ -174,7 +174,6 @@ class CalliopyWindow(qt.Window):
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self.files: UserFiles | None = None  # settings and log of the person who is there
         self.history: list[str] = []  # what that person did before calliopy was opened, newest first
-        self._choices = session.missing, session.stop_on_error  # of whoever has not chosen
         self._last_user = ""  # whose log and choices are used
         self._before: deque[dict] = deque(maxlen=200)  # for the log, while nobody is signed in yet
         self._notices: dict[str, QFrame] = {}
@@ -396,15 +395,6 @@ class CalliopyWindow(qt.Window):
             if not any(map(session.site.save_function, functions)):
                 self.buttons[name].setToolTip(f"This installation supplies no function {' or '.join(functions)}")
 
-        self.present_box, self.continue_box = QCheckBox("Process present stacks only"), QCheckBox("Continue after errors")
-        self.present_box.setChecked(session.missing == "skip")
-        self.continue_box.setChecked(not session.stop_on_error)
-        self.present_box.toggled.connect(lambda _: self.on_present_only())
-        self.continue_box.toggled.connect(lambda _: self.on_continue())
-        options = Panel("Options")
-        options.body.addWidget(self.present_box)
-        options.body.addWidget(self.continue_box)
-
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -414,7 +404,7 @@ class CalliopyWindow(qt.Window):
         left.addLayout(filters)
         left.addWidget(columns, 1)
         layout.addLayout(left, 1)
-        for panels in ((reg, act, code, options), (adata, delete)):
+        for panels in ((reg, act, code), (adata, delete)):
             column = QVBoxLayout()
             column.setSpacing(gap)
             for panel in panels:
@@ -598,7 +588,7 @@ class CalliopyWindow(qt.Window):
                 self._queue.put(("exp done", None))
             return results
 
-        job = Job(title, kind, ids, run_and_note, whose, session.stop_on_error, sizes, site.adata_path, done)
+        job = Job(title, kind, ids, run_and_note, whose, sizes, site.adata_path, done)
         self.jobs.add(job)
         self._show_jobs()
         self._update_buttons()
@@ -676,8 +666,8 @@ class CalliopyWindow(qt.Window):
                 self._speeds.setValue(kind, speed)
             self.jobs.forget_ended(10)
             errors = [r for r in job.results if r.error is not None]
-            if errors and job.stop_on_error:
-                self._error(job.title, errors[0].error)
+            if errors:
+                self._show_failed(job, errors)
             left = len(job.exp_ids) - job.n_done
             if left:
                 self.session.update_info(f"{job.title}: stopped, {left} experiments were not processed")
@@ -768,9 +758,6 @@ class CalliopyWindow(qt.Window):
                 self.session.info_lines = []  # those of someone else
             self._last_user = self.files.user
             kept = self.files.wait_settings(seconds)
-            missing, stop_on_error = self._choices
-            self.present_box.setChecked(bool(kept.get("present_only", missing == "skip")))
-            self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
             if isinstance(kept.get("page_names"), bool):
                 self.tabs.show_names(kept["page_names"])
             self._show_place(kept.get(self._place_key()))
@@ -982,6 +969,17 @@ class CalliopyWindow(qt.Window):
         self._show_info()
         self.problems.add(msg)
 
+    def _show_failed(self, job: Job, errors: Sequence[ExpResult]) -> None:
+        """Say which experiments of a job failed and why, until it is acknowledged; all of them are in the info area."""
+        lines = [f"exp {r.exp_id} failed: {type(r.error).__name__}: {r.error}" for r in errors]
+        for line in lines:
+            log.error("%s: %s", job.title, line)
+            self.session.update_info(line)
+        self.last_problem = report.Problem(job.title, errors[-1].error)
+        more = [f"... and {len(lines) - 10} more, see the info area"] if len(lines) > 10 else []
+        head = f"{job.title}: {len(lines)} of {job.n_done} experiments failed"
+        self.problems.add("\n".join([head, *lines[:10], *more]) if len(job.exp_ids) > 1 else f"{job.title}: {lines[0]}")
+
     def _guard(self, fn: Callable[[], Any], label: str = "calliopy") -> Any:
         """Run a quick step in the GUI thread, showing an error instead of raising."""
         try:
@@ -1174,14 +1172,6 @@ class CalliopyWindow(qt.Window):
     def on_files(self) -> None:
         self.session.files_changed(self.files_list.chosen())
 
-    def on_present_only(self) -> None:
-        self.session.missing = "skip" if self.present_box.isChecked() else "error"
-        self._remember(present_only=self.present_box.isChecked())
-
-    def on_continue(self) -> None:
-        self.session.stop_on_error = not self.continue_box.isChecked()
-        self._remember(continue_after_errors=self.continue_box.isChecked())
-
     # ------------------------------------------------------------------ buttons
     def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None) -> list[int] | None:
         """Ask what a step runs on; each button says how many experiments that are. None: nothing."""
@@ -1208,9 +1198,6 @@ class CalliopyWindow(qt.Window):
     def _batch_done(self, results) -> None:
         self.session.after_batch()
         failed = [r for r in results or [] if getattr(r, "error", None) is not None]
-        for r in failed:
-            self.session.update_info(f"exp {r.exp_id} failed: {r.error}")
-            self.last_problem = report.Problem(self.steps[-1].partition("  ")[2] if self.steps else "Batch", r.error)
         self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
         self.refresh()
         self.status.setText("")
@@ -1245,8 +1232,7 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        missing = self.session.missing  # as it was set when the job was added
-        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing=missing))
+        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing="error"))
 
     def on_calc_act(self) -> None:
         """MATLAB ``CalcactButtonPushed``."""
@@ -1256,8 +1242,7 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        missing = self.session.missing
-        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing=missing))
+        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing="error"))
 
     def on_check_adata(self) -> None:
         """MATLAB ``checkadataButtonPushed``."""
@@ -1696,7 +1681,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         ``adata_dir`` and ``explog`` replacing the environment variables
         ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``.
     missing : {'error', 'skip'}
-        Initial state of "process present stacks only" (``'skip'`` = checked).
+        Has no effect any more: the window never processes an experiment with missing raw files.
+        :func:`calliopy.app.register_exp` and :func:`calliopy.app.calc_act` can.
     block : bool, default True
         Run until the window is closed; ``False`` returns at once
         (:meth:`CalliopyWindow.mainloop` runs it then).
@@ -1723,7 +1709,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     """
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
-    session = CalliopySession(site, missing=missing)
+    session = CalliopySession(site)
     if site.account is None:
         session.startup()
     qt.application()

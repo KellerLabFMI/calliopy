@@ -420,6 +420,42 @@ class Site:
         self._rows(exp_id)
         return list_file_types(exp_id, self.raw_data_dir, self.exp_log_of(exp_id))
 
+    def _raw_ends(self, exp_id: int) -> dict[int, set[str]]:
+        """What follows ``S1-T<stack>`` in the names of the raw files, for every stack that the ExpLog has for an experiment."""
+        ends: dict[int, set[str]] = {s: set() for s in self.stack_ids(exp_id).tolist()}
+        with contextlib.suppress(FileNotFoundError):
+            for name in os.listdir(self.raw_data_folder(exp_id)):
+                if (m := re.match(r"S1-T(\d+)(.*)$", name)) and int(m[1]) in ends:
+                    ends[int(m[1])].add(m[2])
+        return ends
+
+    def has_widefield(self, exp_id: int) -> bool:
+        """Whether some stack of an experiment has a ``.wid`` or ``.roi`` file."""
+        return any(e.endswith((".wid", ".roi")) for have in self._raw_ends(exp_id).values() for e in have)
+
+    def missing_files(self, exp_id: int) -> list[str]:
+        """Names of the raw files that are missing for some stacks of an experiment.
+
+        The ExpLog says which stacks belong to the experiment. Each needs the images (``.bin`` in the channels of
+        the project, ``.wid``, or ``.roi`` if there is no ``.wid``) and the ``.lvd`` file that any other stack of the
+        experiment has. A kind of file that no stack has is not known to be missing.
+        """
+        ends = self._raw_ends(exp_id)
+        found = set().union(*ends.values())
+        if not found:
+            return [f"S1-T{s} (all files)" for s in ends]
+        project = self.defaults(self.project(exp_id))
+        planes = {f"_{c}.bin" for c in (project.main_channel, *project.secondary_channels[:1])}
+        wide = {".wid", f"_{project.main_channel}.wid", "_ch525.wid", "_ch610.wid"} & found or {".roi"}
+        needed = sorted((planes | wide | {".lvd"}) & found)
+        return [f"S1-T{s}{e}" for s, have in ends.items() for e in needed if e not in have]
+
+    def check_raw_files(self, exp_id: int) -> None:
+        """Raise ``FileNotFoundError`` with the names if :meth:`missing_files` finds any."""
+        missing = self.missing_files(exp_id)
+        if missing:
+            raise FileNotFoundError(f"raw files are missing: {', '.join(missing)}")
+
     def raw_bytes(self, exp_ids: Iterable[int]) -> dict[int, int]:
         """Bytes of the images (``.bin``, ``.wid``, ``.roi``) of experiments; each folder is listed once."""
         listed: dict[Path, dict[int, int]] = {}

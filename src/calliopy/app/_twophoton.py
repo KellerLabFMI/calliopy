@@ -394,6 +394,8 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     info = site.exp_info(exp_id)
     fnames = _paths(info, "fnames")
     sec_fnames = _paths(info, "sec_fnames")
+    if missing == "error":
+        site.check_raw_files(exp_id)
     if not fnames:
         raise FileNotFoundError(f"experiment {exp_id} has no .bin files in the ExpLog")
     present = _present(fnames, missing, ".bin file")
@@ -754,6 +756,10 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     info = site.exp_info(exp_id)
     fnames = _paths(info, "fnames")
     aux_files = _paths(info, "aux_files")
+    if missing == "error":
+        site.check_raw_files(exp_id)
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id}: the first stack has no .bin file")
     present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
     n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
     sec_fnames = _paths(info, "sec_fnames")
@@ -901,7 +907,11 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
         sa = Adata(site.adata_path(site_id))
         site_rois = _cells(sa["ROIs"])
         site_shapes = [np.shape(t) for t in _cells(sa["template"])]
+    if missing == "error":
+        site.check_raw_files(exp_id)
     fnames = _paths(info, "fnames")
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id}: the first stack has no .bin file")
     present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
     n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
     reg = _load_registered(fnames, _paths(info, "aux_files"), adata, n_layers, missing, max_frames)

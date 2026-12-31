@@ -176,20 +176,33 @@ def test_register_runs_beside_the_window(open_window, monkeypatch):
     assert "done: 5 ExpIDs, 0 failed" in info_text(win)
 
 
-def test_only_selected_and_present_only(open_window, monkeypatch):
+def test_only_selected(open_window, monkeypatch):
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "register_exp", rec, raising=False)
     win = open_window(q={"Register data": "Only selected (3)"})
     choose(win, exp=30)
     win.exp_list.choose([win.session.exp_ids.tolist().index(e) for e in (50, 10, 30)])
     win.on_exp_ids()
-    win.present_box.setChecked(True)
-    win.continue_box.setChecked(True)
     win.on_register()
     assert [args[1] for args, _ in rec.calls] == [[30], [50]]  # exp 10 is locked
     assert "1 of 3 experiments are left out, because their adata is locked" in info_text(win)
-    kwargs = rec.calls[0][1]
-    assert kwargs["missing"] == "skip" and kwargs["stop_on_error"] is False
+
+
+def test_a_job_goes_on_after_errors_and_says_which_failed(open_window, monkeypatch):
+    def register(_site, ids, **_kw):
+        if ids[0] in (20, 40):
+            raise FileNotFoundError(f"raw files are missing: S1-T{ids[0]}.lvd")
+        return [ExpResult(ids[0], ("register_bin",), None, None)]
+
+    monkeypatch.setattr(kpkg, "register_exp", register, raising=False)
+    win = open_window(q={"Register data": "Only this animal (6)"})
+    choose(win, exp=30)
+    win.on_register()
+    assert errors(win)[-1].splitlines() == [
+        "Register data: 2 of 5 experiments failed",
+        "exp 20 failed: FileNotFoundError: raw files are missing: S1-T20.lvd", "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd"]
+    assert win.job_list.words()[0].startswith("2 failed") and "done: 5 ExpIDs, 2 failed" in info_text(win)
+    assert "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd" in info_text(win)
 
 
 def test_cancelled_question_runs_nothing(open_window, monkeypatch):
@@ -204,13 +217,12 @@ def test_cancelled_question_runs_nothing(open_window, monkeypatch):
 def test_error_is_shown(open_window, monkeypatch):
     rec = Recorder(error=RuntimeError("raw files of stack 31 are absent"))
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Calculate activity": "Only this animal (6)"}, threaded=True)
+    win = open_window(q={"Calculate activity": "Only selected (1)"}, threaded=True)
     choose(win, exp=30)
     win.on_calc_act()
     win.wait()
-    msg, = errors(win)
-    assert "Calculate activity failed: RuntimeError: raw files of stack 31 are absent" == msg
-    assert msg in info_text(win)
+    assert errors(win) == ["Calculate activity: exp 30 failed: RuntimeError: raw files of stack 31 are absent"]
+    assert "exp 30 failed: RuntimeError: raw files of stack 31 are absent" in info_text(win)
     assert lamp(win) == "Ready" and state(win, "calc_act") == "normal"
 
 
@@ -425,7 +437,7 @@ def test_run_from_environment(site, monkeypatch):  # noqa: F811
     monkeypatch.setenv("CALLIOPY_EXPLOG", str(site.explog))
     win = run(block=False, dialogs=FakeDialogs(), missing="skip")
     try:
-        assert win.session.missing == "skip" and win.present_box.isChecked()
+        assert win.session.missing == "error"  # the window never processes a part of an experiment
     finally:
         win.close()
 

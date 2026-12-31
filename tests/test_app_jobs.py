@@ -80,19 +80,18 @@ def test_a_running_job_stops_after_the_present_experiment():
     assert job.state == "stopped" and job.n_done == 1 and step.started == [1]
 
 
-@pytest.mark.parametrize("stop", [True, False])
-def test_errors(stop):
+def test_errors():
     def run(exp_id):
         if exp_id == 1:
             raise OSError("no file")
         return [ExpResult(exp_id, (), None, None)]
 
     jobs = JobList(lambda job: None, threaded=False)
-    job, after = Job("A", "a", [1, 2], run, stop_on_error=stop), Job("B", "a", [3], run)
+    job, after = Job("A", "a", [1, 2], run), Job("B", "a", [3], run)
     jobs.add(job)
     jobs.add(after)
-    assert job.state == "failed" and job.n_done == (1 if stop else 2) and isinstance(job.results[0].error, OSError)
-    assert after.state == "done"  # an error ends only its own job
+    assert job.state == "failed" and job.n_done == 2 and isinstance(job.results[0].error, OSError)
+    assert after.state == "done"  # an error stops neither its own job nor the next
 
 
 def test_estimated_time(tmp_path, monkeypatch):
@@ -218,7 +217,6 @@ def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
     assert "in the list of jobs already" in win.dialogs.kinds("msgbox")[-1][2] and len(win.jobs.jobs) == 2
     win.on_roi_data()  # its adata is about to change
     assert win.dialogs.kinds("msgbox")[-1][1] == "ROI data"
-    win.session.stop_on_error = False  # counts for the next job only
     win.mouse_box.set_text("AA_10")  # look at something else meanwhile
     win.on_mouse()
     assert state(win, "load") == "normal"
