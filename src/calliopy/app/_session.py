@@ -35,6 +35,7 @@ __all__ = [
     "TAB_FUNCTIONS",
     "CalliopySession",
     "WidCheckFrames",
+    "code_name",
 ]
 
 log = logging.getLogger("calliopy.app")
@@ -111,13 +112,17 @@ class ExpGroupCode(NamedTuple):
 
 
 def code_name(project: str, code: str) -> str:
-    """How people read a code: ``PRA-3``, because each project has its own codes. Empty without a code."""
-    return f"{project}-{code}" if code else ""
+    """How people read a code: ``PRA-003``, with the project because each has its own codes, and three digits so that they sort.
+
+    Empty without a code. The ExpLog keeps project and number (``3``) apart.
+    """
+    return f"{project}-{code.zfill(3) if code.isdecimal() else code}" if code else ""
 
 
 def code_number(name: str) -> str:
-    """The code itself, from ``PRA-3`` or ``3``."""
-    return name.strip().rpartition("-")[2].strip()
+    """The code as the ExpLog has it, ``3``, from ``PRA-003``, ``PRA-3`` or ``3``."""
+    code = name.rpartition("-")[2].strip()
+    return str(int(code)) if code.isascii() and code.isdecimal() else code
 
 
 def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
@@ -528,7 +533,7 @@ class CalliopySession:
 
         Differences from MATLAB
         -----------------------
-        The code is shown with its project. An empty list empties the StackIDs and Files lists (MATLAB fails in
+        The code is shown with its project, and with three digits. An empty list empties the StackIDs and Files lists (MATLAB fails in
         ``updateStackIDs``).
         """
         old = [self.exp_items[i] for i in self.exp_selection if i < len(self.exp_items)]
