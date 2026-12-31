@@ -413,8 +413,8 @@ class SiteWindow(qt.Window):
         super().__init__("RoiQuest")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
         self.threaded = threaded
-        self.backups: dict[Path, Path] = {}  # RoiQuest's: a copy of each file before it is written first
-        self.write = write if write is not None else lambda path, variables, step: _persist.write(self, path, variables, step=step)
+        self.backups: dict[Path, Path] = {}  # a copy of a file while it is written
+        self.write = write if write is not None else self._write
         self.may_save, self.seen, self.saved = may_save, seen, saved
         self.walkthrough: Walkthrough | None = None
         self.actiquest = None
@@ -1346,6 +1346,10 @@ class SiteWindow(qt.Window):
         self.refresh()
 
     # ------------------------------------------------------------------ saving
+    def _write(self, path: Path, variables: Any, step: str) -> None:
+        with _persist.backups_until_saved(self):
+            _persist.write(self, path, variables, step=step)
+
     def save(self, *, wait: bool = False) -> None:
         """Ask what has to be asked, and write the files beside the window, which closes when all are written. ``wait``: return when they are."""
         site = self.site

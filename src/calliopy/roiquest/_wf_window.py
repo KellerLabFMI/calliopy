@@ -385,6 +385,10 @@ class WidefieldWindow(qt.Window):
             if self.site.template == Path(name):
                 self.settings.setValue("template", str(name))
 
+    def _write(self, path: Path, variables: Any) -> None:
+        with _persist.backups_until_saved(self):
+            _persist.write(self, path, variables)
+
     def save(self, *, close: bool = True) -> None:
         """Ask what has to be asked, and write the files. Then the window closes."""
         site = self.site
@@ -399,7 +403,7 @@ class WidefieldWindow(qt.Window):
         self.state.set_status("active", "Saving")
         self.repaint()
         try:
-            log.info("ROIs saved in %d adata files", len(site.save(lambda path, variables: _persist.write(self, path, variables))))
+            log.info("ROIs saved in %d adata files", len(site.save(self._write)))
         except Exception as err:  # noqa: BLE001 - shown
             self.problem("The ROIs are not saved", err)
         self.draw()

@@ -11,10 +11,11 @@ reads the other files of a series, makes the backup copies and writes with
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,7 +46,8 @@ log = logging.getLogger("calliopy.roiquest")
 BACKUP_INFIX = ".roiquest_backup_"
 """Backup copies are named ``<adata file name>.roiquest_backup_<YYYYmmdd-HHMMSS>`` and sit
 next to the adata file. The name does not end in ``.mat`` or ``.h5``, so lab code that lists adata files
-does not pick them up; MATLAB reads them with ``load(file, '-mat')``."""
+does not pick them up; MATLAB reads them with ``load(file, '-mat')``. The windows delete them as soon as the
+file is written and checked (:func:`backups_until_saved`); one that stays is from a save that failed."""
 
 
 def backup(s: RoiQuestSession, path: Path) -> Path | None:
@@ -66,7 +68,11 @@ def backup(s: RoiQuestSession, path: Path) -> Path | None:
     while dest.exists():
         dest = path.with_name(f"{path.name}{BACKUP_INFIX}{stamp}-{n}")
         n += 1
-    shutil.copy2(path, dest)
+    try:
+        shutil.copy2(path, dest)
+    except BaseException:
+        dest.unlink(missing_ok=True)  # only a part of it
+        raise
     s.backups[key] = dest
     log.info("Backup of %s written to %s", path.name, dest)
     return dest
@@ -74,13 +80,61 @@ def backup(s: RoiQuestSession, path: Path) -> Path | None:
 
 def write(s: RoiQuestSession, path: Path, variables: Mapping[str, Any],
           written: dict | None = None, step: str = "Save ROIs") -> None:
-    """Back up ``path`` (first time only) and write ``variables`` into it."""
+    """Back up ``path`` (first time only), write ``variables`` into it, and read them again to check the file."""
     path = Path(path)
     check_write(path)  # before the backup: it would be left behind
     backup(s, path)
+    before = var_names(path)
     write_adata(path, variables, step)
+    if lost := set(before) - set(var_names(path)):
+        raise RoiSaveError(f"{path.name} was written, but {', '.join(sorted(lost))} is missing in it now")
+    stored = load_mat(path, list(variables))
+    if wrong := [n for n in variables if not _holds(stored.get(n), variables[n])]:
+        raise RoiSaveError(f"{path.name} was written, but {', '.join(wrong)} in it is not what was saved")
     if written is not None:
         written[path] = tuple(written.get(path, ())) + tuple(variables)
+
+
+def _holds(stored: Any, value: Any) -> bool:
+    """What was read from a file is what was written: all numbers and texts of ``value``, however they are nested."""
+    if isinstance(value, Mapping):
+        if isinstance(stored, np.ndarray) and stored.size == 1:
+            stored = stored.ravel()[0]
+        return isinstance(stored, Mapping) and all(_holds(stored.get(k), v) for k, v in value.items())
+    if isinstance(value, str):
+        return (stored if isinstance(stored, str) else "") == value
+    if value is None:
+        return True
+    new = np.asarray(value, dtype=object) if isinstance(value, (list, tuple)) else np.asarray(value)
+    if not new.size:
+        return stored is None or not np.size(stored)
+    if new.dtype == object:
+        parts = [stored] if isinstance(stored, Mapping) else list(np.ravel(np.asarray(stored, dtype=object), order="F"))
+        return len(parts) == new.size and all(map(_holds, parts, new.ravel(order="F")))
+    if new.dtype.kind not in "biufc":
+        return True  # nothing that ROIs have
+    if stored is None or np.size(stored) != new.size:
+        return False
+    return bool(np.array_equal(np.ravel(stored, order="F"), new.ravel(order="F"), equal_nan=new.dtype.kind in "fc"))
+
+
+@contextlib.contextmanager
+def backups_until_saved(s: Any) -> Iterator[None]:
+    """Delete the backups of ``s`` when all that is written within has succeeded; else they stay, and the error names them."""
+    try:
+        yield
+    except Exception as err:
+        kept = [b.name for b in s.backups.values()]
+        s.backups.clear()  # a later save makes its own, and deletes only those
+        if kept:
+            raise RoiSaveError(f"{err}. The files as they were before are kept beside the adata files: {', '.join(kept)}") from err
+        raise
+    for copy in s.backups.values():
+        try:
+            copy.unlink()
+        except OSError as err:  # the ROIs are saved: no reason to stop
+            log.warning("The backup %s is not needed any more, but cannot be deleted: %s", copy, err)
+    s.backups.clear()
 
 
 def _check_all(paths) -> None:

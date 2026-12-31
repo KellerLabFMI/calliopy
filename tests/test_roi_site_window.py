@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 
 import numpy as np
@@ -29,7 +30,7 @@ from test_roi_site import (  # noqa: F401
 )
 
 from calliopy.io import read_history, update_mat
-from calliopy.roiquest import _site
+from calliopy.roiquest import _persist, _site
 from calliopy.roiquest._site_window import ALL, MIXED, PARTIAL, SiteWindow
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -88,7 +89,7 @@ def test_take_the_suggestions_check_and_save(open_site, files):  # noqa: F811
     assert k in win.rows
     win.save()
     assert word(win) == "Saved" and first_roi(files[1][1], k)["present"] == 0
-    assert read_history(files[1][1])[-1].step == "Select ROIs" and len(win.backups) == 3
+    assert read_history(files[1][1])[-1].step == "Select ROIs" and not list(files[0][1].parent.glob("*backup*"))
     again = open_site()
     assert again.site.counts() == win.site.counts() and again.pages.currentIndex() == 0
 
@@ -169,6 +170,28 @@ def test_an_error_stays_on_the_window(open_site):
     win.save()
     assert word(win) == "Not saved" and win.site.unsaved
     assert "disk full" in win.problems.findChild(QLabel).text() and not win.problems.isHidden()
+
+
+def test_the_file_from_before_is_kept_if_saving_fails(open_site, files, monkeypatch):  # noqa: F811
+    folder, old = files[0][1].parent, files[1][1].read_bytes()
+    win = open_site()
+    win.click(*centers()[5])
+    write = _persist.write_adata
+
+    def broken(path, *args):
+        write(path, *args)
+        if path == files[1][1]:
+            update_mat(path, {"ROIs": np.zeros((1, 1))})  # not what was to be saved
+
+    monkeypatch.setattr(_persist, "write_adata", broken)
+    win.save()
+    kept, = folder.glob("*backup*")
+    assert win.exists() and kept.read_bytes() == old and kept.name.startswith(files[1][1].name)
+    assert kept.name in win.problems.findChild(QLabel).text()
+    monkeypatch.setattr(_persist, "write_adata", write)
+    shutil.copy2(kept, files[1][1])  # as a person would do it; then saving goes on
+    win.save()
+    assert not win.exists() and list(folder.glob("*backup*")) == [kept]  # only a person deletes it
 
 
 def test_a_click_always_adds_a_cell_or_says_why_not(open_site):

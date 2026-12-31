@@ -75,7 +75,7 @@ def test_two_clicks_place_the_rois_on_all_days(open_site, folder):
     win.save()
     assert not win.exists()  # it closes when everything is saved
     assert word(win) == "Saved" and stored(folder, 7) is None and len(stored(folder, 5)) == len(stored(folder, 6)) == 3
-    assert len(win.backups) == 2
+    assert not list(folder.rglob("*backup*"))
     # opened again: what is in the files; the template is remembered, but changes nothing by itself
     again = open_site()
     assert word(again) == "Saved" and again.site.template is None
