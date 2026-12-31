@@ -94,7 +94,7 @@ def test_they_come_to_rest():
 
 
 def test_icon_file_is_the_symbol(tmp_path):
-    file = Path(calliopy.__file__).with_name("calliopy.ico")
+    file = Path(calliopy.__file__).with_name("wings.ico")
     data = file.read_bytes()
     zero, kind, n = struct.unpack_from("<3H", data)
     assert (zero, kind, n) == (0, 1, len(symbol.SIZES))
@@ -102,7 +102,7 @@ def test_icon_file_is_the_symbol(tmp_path):
         length, start = struct.unpack_from("<2I", data, 6 + 16 * i + 8)
         image = QtGui.QImage.fromData(data[start:start + length], "PNG")
         assert image.width() == size and data[6 + 16 * i] == size % 256
-        # When the symbol was changed: symbol.save_icon("src/calliopy/calliopy.ico")
+        # When the symbol was changed: symbol.save_icon, see there for its name
         assert np.abs(pixels(image) - painted(1, size, size <= 32)).mean() < 1
     symbol.save_icon(tmp_path / "x.ico", (16, 256))
     assert not QtGui.QIcon(str(tmp_path / "x.ico")).isNull()
