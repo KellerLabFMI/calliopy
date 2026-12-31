@@ -26,6 +26,7 @@ import logging
 import math
 import re
 import warnings
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from os import PathLike
 from pathlib import Path
@@ -340,6 +341,24 @@ def _read_channels(path: Path, offset: int, num_channels: int, *, mmap: bool) ->
         raw = np.fromfile(path, dtype=_BE_DOUBLE, count=n_samples * num_channels, offset=offset)
         raw = raw.astype(np.float64).reshape(n_samples, num_channels)
     return raw.T
+
+
+def read_lvd_channels(path: Path, channels: Sequence[int], num_channels: int, n_samples: int,
+                      progress: Callable[[int, int], None] | None = None) -> np.ndarray:
+    """Only the 0-based ``channels`` of a ``.lvd`` file, float64 ``(channels, samples)``, read in one pass and in large
+    pieces, which waits less for a server than a memory map. ``progress(done, total)`` in samples."""
+    out = np.empty((len(channels), n_samples))
+    block = max(2**20 // num_channels, 1)
+    with open(path, "rb") as fh:
+        fh.seek(_LVD_HEADER_BYTES)
+        for a in range(0, n_samples, block):
+            b = min(a + block, n_samples)
+            piece = np.fromfile(fh, dtype=_BE_DOUBLE, count=(b - a) * num_channels).reshape(-1, num_channels)
+            for row, c in zip(out, channels, strict=True):
+                row[a:b] = piece[:, c]
+            if progress is not None:
+                progress(b, n_samples)
+    return out
 
 
 def load_lvd(path: str | PathLike, *, mmap: bool = False) -> LvdData:

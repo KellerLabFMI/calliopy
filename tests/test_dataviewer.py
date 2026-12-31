@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -503,6 +504,26 @@ def test_an_area_is_drawn_with_the_mouse(recording, show, monkeypatch):
     window._stop_drawing()
     assert not panel.view.drawing
     assert window.add_area(panel, _place(-5, -5, 2, 2)) is None
+
+
+def test_the_window_shows_how_far_the_opening_is(recording, show, monkeypatch):
+    go_on = threading.Event()
+    real = calliopy.dataviewer._window.open_recording
+
+    def slow(*args, progress, **kwargs):
+        progress("Times of the images, ch525", 30, 120)
+        go_on.wait(20)
+        progress("Times of the images, ch525", 120, 120)
+        return real(*args, progress=progress, **kwargs)
+
+    monkeypatch.setattr("calliopy.dataviewer._window.open_recording", slow)
+    window, wait = show([recording])
+    wait(lambda: window.opening_bar.value() == 25)
+    assert window.opening.isVisible() and not window.main_split.isVisible()
+    assert window.opening_text.text() == "Opening the recording: Times of the images, ch525, 25 %"
+    go_on.set()
+    wait(lambda: window.position is not None)
+    assert window.main_split.isVisible() and not window.opening.isVisible()
 
 
 def test_areas_without_times(tmp_path, show):

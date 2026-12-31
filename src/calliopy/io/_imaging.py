@@ -42,7 +42,8 @@ import logging
 import re
 import struct
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from os import PathLike
 from pathlib import Path
@@ -209,6 +210,34 @@ def _memmap(path: Path, dtype: Any, offset: int, shape: tuple[int, ...]) -> np.n
     if 0 in shape:
         return np.empty(shape, dtype=dtype)
     return np.memmap(path, dtype=dtype, mode="r", offset=offset, shape=shape)
+
+
+def _record_heads(path: Path, record: int, n: int, nbytes: int,
+                  progress: Callable[[int, int], None] | None = None) -> np.ndarray:
+    """The first ``nbytes`` of each of ``n`` records of ``record`` bytes, uint8 ``(n, nbytes)``.
+
+    They lie far apart, so on a server nearly all the time is waiting for the answers; many are asked for at once.
+    """
+    heads = np.empty((n, nbytes), dtype=np.uint8)
+    size = min(max(n // 200, 16), 256)
+
+    def read(first: int) -> int:
+        last = min(first + size, n)
+        with open(path, "rb", buffering=0) as fh:
+            for k in range(first, last):
+                fh.seek(k * record)
+                if fh.readinto(heads[k]) != nbytes:
+                    raise ValueError(f"{path.name}: the header of frame {k + 1} cannot be read")
+        return last
+
+    pool = ThreadPoolExecutor(16, "headers")
+    try:
+        for done in pool.map(read, range(0, n, size)):
+            if progress is not None:
+                progress(done, n)
+    finally:
+        pool.shutdown(cancel_futures=True)
+    return heads
 
 
 def _native(arr: np.ndarray) -> np.ndarray:
@@ -488,6 +517,7 @@ def load_wid_data(
     frames: str | int | None = None,
     *,
     copy: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> WidData:
     """Load widefield imaging data (``.wid`` files, PCO camera via LabVIEW).
 
@@ -516,6 +546,9 @@ def load_wid_data(
         ===============  ==========================================================
     copy
         Return an in-memory array instead of a memory map.
+    progress
+        Called with ``frames='meta'`` as ``progress(done, total)``, in frames of the present file.
+        What it raises ends the reading.
 
     Returns
     -------
@@ -590,14 +623,12 @@ def load_wid_data(
     metas: list[MatStruct] = []
     for k, (p, _, _, n) in enumerate(infos):
         logger.info("loading %s: %d frame(s)", p, n)
-        rec = _memmap(p, dtype, 0, (n,))
         if load_img:
-            view = rec["img"].transpose(2, 1, 0)  # (size_y, size_x, n), y fastest per frame
+            view = _memmap(p, dtype, 0, (n,))["img"].transpose(2, 1, 0)  # (size_y, size_x, n), y fastest per frame
             parts.append(_select(view, None if sel is None else sel[k]))
         else:
-            header = np.array(rec["img"].reshape(n, size_x * size_y)[:, :_PCO_META_SIZE])
-            metas += _pco_structs(header, np.array(rec["dim"]), k + 1, p.name)
-        del rec
+            heads = _record_heads(p, dtype.itemsize, n, 2 * (2 + _PCO_META_SIZE), progress).view("<u2")
+            metas += _pco_structs(heads[:, 2:], heads[:, :2], k + 1, p.name)
     if not load_img:
         return WidData(_empty_matlab(), _struct_row(metas))
     return WidData(_concat(parts, copy), MatStruct())

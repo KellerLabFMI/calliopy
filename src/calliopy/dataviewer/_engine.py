@@ -70,11 +70,14 @@ def good_levels(images) -> tuple[float, float]:
     return float(low), float(max(high, low + 1))
 
 
-def contrast(series: Iterable[FrameSeries]) -> dict[str, tuple[float, float]]:
+def contrast(series: Iterable[FrameSeries], progress=None) -> dict[str, tuple[float, float]]:
     """Black and white for each :func:`channel`, from a few frames of the whole recording, so that they
-    hold for all of it."""
+    hold for all of it. ``progress(what, done, total)`` as in :func:`calliopy.data.open_recording`."""
+    series = list(series)
     samples: dict[str, list[np.ndarray]] = {}
-    for s in series:
+    for k, s in enumerate(series):
+        if progress is not None:
+            progress("Contrast", k, len(series))
         frames = np.linspace(0, s.n_frames - 1, _CONTRAST_FRAMES + 2)[1:-1] if s.n_frames else np.empty(0)
         for frame in np.unique(frames.astype(int)):
             samples.setdefault(channel(s), []).append(s.image(frame))

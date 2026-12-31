@@ -196,6 +196,22 @@ def test_selected_file_types_kept(session):
     assert session.file_selection == [0]
 
 
+def test_images_stay_selected_from_widefield_to_two_photon(session, monkeypatch):
+    session.user_changed("usera")
+    session.project_changed("PRA")
+    session.mice_changed("AA_1")
+    kinds = {30: [".eye", ".lvd", "405.wid", "470.wid"], 10: [".eye", ".lvd", "525.bin", "610.bin"]}
+    monkeypatch.setattr(type(session.site), "file_types", lambda self, exp: kinds[exp])
+    select(session, 30)
+    session.files_changed([1, 3])
+    select(session, 10)
+    chosen = session.selected_file_types
+    assert ".lvd" in chosen and any(t.endswith(".bin") for t in chosen) and ".eye" not in chosen
+    session.files_changed([1])  # only the aux file, on purpose
+    select(session, 30)
+    assert session.selected_file_types == [".lvd"]
+
+
 def test_project_without_mice_clears_lists(session):
     session.user_changed("usera")
     session.project_changed("PRA")

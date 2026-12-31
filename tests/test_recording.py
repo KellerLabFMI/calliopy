@@ -235,3 +235,18 @@ def test_series_of_one_frame_and_wrong_calls():
         FrameSeries("x", "eye", np.zeros((2, 2, 1)), [1.0, 2.0])
     with pytest.raises(FileNotFoundError):
         open_recording("no-such-file.lvd")
+
+
+def test_the_opening_tells_how_far_it_is(tmp_path):
+    path = _aux(tmp_path, 1000.0, **_signals(1000.0))
+    _wid(tmp_path / "S1-T7_ch610.wid", 80)
+    told = []
+    rec = open_recording(path, progress=lambda *at: told.append(at))
+    assert rec.problems == [] and {what for what, _, _ in told} == {"Aux file", "Times of the images, ch610"}
+    assert told[-1] == ("Aux file", 10000, 10000) and ("Times of the images, ch610", 80, 80) in told
+
+    def stop(what, done, total):
+        raise KeyError(what)
+
+    with pytest.raises(KeyError):
+        open_recording(path, progress=stop)
