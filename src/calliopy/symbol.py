@@ -38,7 +38,7 @@ FOLDED, FOLDED_FAN = -45, 47  # the same at the start and the end: still spread,
 
 SIDE = 320  # px on the screen
 PICTURE = 16  # ms from one picture to the next
-SIZES = 16, 24, 32, 48, 64, 128, 256  # px of the pictures in calliopy.ico
+SIZES = 16, 24, 32, 48, 64, 128, 256  # px of the pictures in wings.ico
 FADE, STILL, OPENING, FOLDING, OPEN = 120, 60, 1400, 1200, 300  # ms: comes up, stands still, opens or folds, stays open if it opened, goes
 
 
@@ -101,7 +101,11 @@ def paint_symbol(p: QtGui.QPainter, opening: float, beat: float = 0, small: bool
 
 
 def save_icon(path: str | PathLike, sizes: Sequence[int] = SIZES) -> None:
-    """Write the symbol as a Windows icon. ``calliopy.ico`` was made with this: do it again when the symbol changes."""
+    """Write the symbol as a Windows icon. ``wings.ico`` was made with this.
+
+    When the symbol changes, do it again under a new name: Windows keeps the picture that it has for a file name.
+    ``calliopy.bat`` then has to replace the shortcuts with the name before.
+    """
     qt.application()
     pictures = []
     for size in sizes:

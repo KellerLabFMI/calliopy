@@ -34,7 +34,7 @@ Repository = "https://github.com/KellerLabFMI/calliopy"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"calliopy" = ["calliopy.ico"]
+"calliopy" = ["wings.ico"]
 "calliopy.app" = ["icons/*"]
 "calliopy.rois" = ["cell_net.npz"]
 "calliopy.labstyle" = ["style.qss", "fonts/*", "icons/*"]

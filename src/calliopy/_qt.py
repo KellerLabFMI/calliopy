@@ -61,7 +61,7 @@ def application() -> QApplication:
     if not app.property("calliopy_style"):
         apply_style(app)
         app.setProperty("calliopy_style", True)
-        app.setWindowIcon(QIcon(str(Path(__file__).with_name("calliopy.ico"))))
+        app.setWindowIcon(QIcon(str(Path(__file__).with_name("wings.ico"))))
         if sys.platform == "win32":  # without a name of its own calliopy has the icon of Python in the taskbar
             import ctypes
 
