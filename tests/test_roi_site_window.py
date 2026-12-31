@@ -123,7 +123,7 @@ def test_put_a_cell_to_its_place_on_one_day(open_site):
     r, c = moved(2)[5] + 4
     win.put(0, 2, r, c)
     assert np.abs(win.site.cells[0][0].center(2) - (r, c)).max() <= 1
-    win.toggle_day(0, 2)
+    win.say_here(0, 2, False)
     assert win.site.cells[0][0].here == (True, True, False)
 
 
@@ -295,3 +295,55 @@ def test_the_window_says_what_comes_next(open_site):
     assert win.pages.currentIndex() == 1 and "Step 3" in win.guide.text()
     win.rest_right()
     assert "Step 4" in win.guide.text()
+
+
+def test_a_corrected_row_stays_until_the_person_says_it_is_right(open_site):
+    win = open_site()
+    win.take_suggested()
+    win.show_page(1)
+    k = next(k for k in win.rows if sum(win.site.cells[0][k].doubts()) == 1) if any(
+        sum(win.site.cells[0][k].doubts()) == 1 for k in win.rows) else win.rows[0]
+    at, day = win.rows.index(k), 1
+    win.site._edit(0, [k], lambda c: c.changed(2, match=np.inf))  # one day is left to check
+    win.refresh()
+    tile = win.tiles[at][day]
+    middle, before = tile._to_screen, win.site.cells[0][k].center(day)
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(tile.size_ // 4, tile.size_ // 2))
+    assert win.site.cells[0][k].center(day)[1] < before[1] - 1 and tile._to_screen == middle  # the outline moves, not the image
+    assert not any(win.site.cells[0][k].doubts()) and win.rows[win.row] == k and "moved on day 2" in win.did.text()
+    n = len(win.site._undo)
+    QTest.mouseClick(tile, Qt.MouseButton.RightButton, pos=QPoint(20, 20))
+    assert len(win.site._undo) == n
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(tile.width() - 10, tile.height() - 5))
+    assert win.site.cells[0][k].here[day] is False and "not there on day 2" in win.did.text() and k in win.rows
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(10, tile.height() - 5))
+    assert win.site.cells[0][k].here[day] is True
+    assert win.rows_widget.row == at % 8 + 1
+    win.right_buttons[at % 8].click()
+    assert k not in win.rows and "right on all days" in win.did.text()
+
+
+def test_a_cell_that_moved_unlike_the_others_stands_out(open_site):
+    win = open_site()
+    win.take_suggested()
+    site = win.site
+    k = next(k for k, c in enumerate(site.cells[0]) if c.everywhere and not any(c.doubts()))
+    usual = site.shifts(0, 1)
+    assert np.abs(np.median(usual.by, axis=0)).max() < 1e-9 and not usual.odd[usual.which.index(k)]
+    assert not np.any(site.shifts(0, 0).by)
+    site.shift(0, [k], 1, (round(site.diameter), 0))
+    moved_ = site.shifts(0, 1)
+    assert moved_.odd[moved_.which.index(k)] and moved_.odd.sum() <= usual.odd.sum() + 1
+    win.show_page(1)
+    day = win.maps[1]
+    assert not day._odd.isEmpty()
+    place = moved_.place[moved_.which.index(k)]
+    QTest.mouseClick(day, Qt.MouseButton.LeftButton, pos=QPoint(round(place[1] * day._scale * day._pixel), round(place[0] * day._scale)))
+    assert win.rows[win.row] == k
+    win.show_page(0)
+    assert win.picture.arrows[0].path().isEmpty()  # the first day
+    win.day_list.choose([1])
+    win._day_chosen()
+    assert not win.picture.arrows[1].path().isEmpty()
+    win.shift_box.setChecked(False)
+    assert win.picture.arrows[1].path().isEmpty()

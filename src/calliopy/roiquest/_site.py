@@ -18,9 +18,10 @@ import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
+from scipy.spatial import KDTree
 
 from calliopy.io import MatStruct, load_mat
 from calliopy.protect import check_write
@@ -47,6 +48,8 @@ LEAST_CONTRAST = 0.15
 """The same for its brightness against the ring around it, as a part of that on the first day."""
 MOST_STEP = 0.1
 """The same for its movement against the tissue around it, in diameters: above this."""
+ODD_SHIFT, NEIGHBOURS = 0.3, 8
+"""A movement since the first day that differs by more than this many diameters from that of this many nearest cells is shown as unusual."""
 GONE = 0.15
 """With less than this part of its contrast, a cell is proposed as not there."""
 LIKELY = 0.3
@@ -121,6 +124,19 @@ class Experiment:
     """The pixels of the ROIs in the file, to see whether something else has changed them."""
 
 
+class Shifts(NamedTuple):
+    """Movement of the cells of a layer since the first day."""
+
+    which: list[int]
+    """Indices of the cells: those that are there on both days, and those to check."""
+    place: np.ndarray
+    """``(n, 2)`` rows and columns: where they are."""
+    by: np.ndarray
+    """``(n, 2)`` rows and columns: their movement, less the median of all cells."""
+    odd: np.ndarray
+    """``(n,)`` booleans: it differs from that of the nearest cells by more than ``ODD_SHIFT`` diameters."""
+
+
 @dataclass
 class SiteCells:
     """All experiments of a site and their cells. Every change can be undone."""
@@ -188,6 +204,23 @@ class SiteCells:
             if (self.cells[z][k].pixels[e] == at).all(1).any():
                 return k
         return None
+
+    def shifts(self, z: int, e: int) -> Shifts:
+        """How the cells of a layer have moved in experiment ``e`` since the first day, without the movement that they have in common."""
+        which = [k for k, c in enumerate(self.cells[z]) if (c.here[0] and c.here[e]) or c.doubts()[e]]
+        start = np.array([self.cells[z][k].center(0) for k in which]).reshape(-1, 2)
+        end = np.array([self.cells[z][k].center(e) for k in which]).reshape(-1, 2)
+        by = end - start
+        if len(by):
+            by = by - np.median(by, axis=0)  # not the mean: one cell far off would move all others
+        size = (1, self.pixel)
+        n = min(NEIGHBOURS + 1, len(which))
+        if n < 4:
+            around = np.zeros_like(by)
+        else:
+            near = KDTree(start * size).query(start * size, n)[1][:, 1:]
+            around = np.median(by[near], axis=1)
+        return Shifts(which, end, by, np.hypot(*((by - around) * size).T) > ODD_SHIFT * self.diameter)
 
     # ------------------------------------------------------------------ changes
     def _copy(self) -> list[list[Cell]]:

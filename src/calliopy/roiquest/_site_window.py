@@ -1,7 +1,8 @@
 """The window in which the cells of a two-photon site are selected, on all of its days at once.
 
 Two pages. "Select cells": the mean image and the activity map with the cells and the suggested ones; a click takes a suggestion, or
-finds the cell at that place. "Check days": each doubtful cell as a row of small images, one per day; a click puts the cell to another place. What is
+finds the cell at that place. "Check days": each doubtful cell as a row of small images, one per day; a click puts the cell to another place, and
+the two answers below each image say whether it is there. The row stays until the person says that it is right. What is
 done with the cells is in :class:`calliopy.roiquest._site.SiteCells`.
 """
 
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSplitter,
     QTabWidget,
@@ -66,10 +68,14 @@ __all__ = ["SiteWindow"]
 log = logging.getLogger("calliopy.roiquest")
 
 SIDE_WIDTH = 300
+GREEN = 0  # of the plot colours, for the arrows of the shifts
+LONGER = 5  # times as long as the shifts are the arrows
+MAP_HEIGHT = 170  # pixels on the screen
+LEFT, EDGE = 110, 5  # width of what is left of the images, and space around the rows
 PINK = 3  # of the plot colours, for suggested cells: no other outline and no status has it
 TEMPLATE, EVEN, MIXED, ACTIVITY = "Mean image", "Mean image, even brightness", "Mean image and activity map mixed", "Activity map"
 DOUBTFUL, ALL, PARTIAL = "To check", "All cells", "Not on all days"
-TILE, TILES = 132, 8
+TILE, WIDEST, STRIP, TILES = 132, 170, 24, 8  # pixels of the small images, at least and at most, and of the answers below; rows
 """Size of a small image on the screen, and rows on a page."""
 
 
@@ -94,6 +100,24 @@ def outline_path(outlines: Sequence[np.ndarray]) -> QPainterPath:
         return QPainterPath()
     points = lines.reshape(-1, 2) + 0.5
     return pyqtgraph.arrayToQPath(points[:, 1], points[:, 0], connect="pairs")
+
+
+def arrows(places: np.ndarray, by: np.ndarray, head: float, pixel: float) -> QPainterPath:
+    """Arrows from ``places`` in image coordinates; ``head``: length of their two short lines, in rows."""
+    path = QPainterPath()
+    for (r, c), (down, right) in zip(places + 0.5, by, strict=True):
+        length = np.hypot(down, right * pixel)
+        if length < 0.5:
+            continue
+        end = np.array([r + down, c + right])
+        path.moveTo(c, r)
+        path.lineTo(end[1], end[0])
+        back = -np.array([down, right * pixel]) / length * min(head, length / 2)
+        for turn in (0.5, -0.5):
+            y, x = back[0] * np.cos(turn) - back[1] * np.sin(turn), back[0] * np.sin(turn) + back[1] * np.cos(turn)
+            path.moveTo(end[1], end[0])
+            path.lineTo(end[1] + x / pixel, end[0] + y)
+    return path
 
 
 def limits(image: np.ndarray) -> tuple[float, float]:
@@ -153,6 +177,12 @@ class CellImage(ImageView):
             item.setPen(pen)
             self.view.addItem(item)
             self.layers[name] = item
+        self.arrows = []
+        for pen in (plot_pen(GREEN), pyqtgraph.mkPen(COLOR["warning"], width=2.5)):
+            item = pyqtgraph.QtWidgets.QGraphicsPathItem()
+            item.setPen(pen)
+            self.view.addItem(item)
+            self.arrows.append(item)
         self.zoomed = False
         self.view.sigRangeChangedManually.connect(self._zoom)
         self.view.sigResized.connect(self.fill_place)
@@ -189,16 +219,92 @@ class CellImage(ImageView):
         self.layers[name].setPath(outline_path(outlines))
 
 
-class Tile(QWidget):
-    """The surround of one cell on one day. A click puts the cell there."""
+class ShiftMap(QWidget):
+    """A whole layer on one day, small, with an arrow for the movement of each cell since the first day. A click chooses the nearest cell."""
 
-    placed = Signal(int, int, float, float)
-    toggled = Signal(int, int)
+    picked = Signal(int)
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFixedSize(TILE, TILE)
-        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._image: QImage | None = None
+        self._of: Any = None
+        self._places = np.zeros((0, 2))
+        self._usual = self._odd = QPainterPath()
+        self._ring: tuple[float, float, float] | None = None
+        self._pixel = 1.0
+
+    def show_day(self, of: Any, image: np.ndarray, levels: tuple[float, float], pixel: float, shifts: _site.Shifts, chosen: np.ndarray | None,
+                 diameter: float, width: int) -> None:
+        """``of``: names the image, so that it is made once; ``chosen``: the place of the cell with the box."""
+        rows, columns = image.shape
+        if of != self._of:
+            shown = np.clip((np.nan_to_num(image) - levels[0]) / (levels[1] - levels[0]) * 255, 0, 255).astype(np.uint8)
+            self._data = np.ascontiguousarray(shown).tobytes()
+            self._image = QImage(self._data, columns, rows, columns, QImage.Format.Format_Grayscale8)
+            self._of = of
+        self._scale, self._pixel = min(width / (columns * pixel), MAP_HEIGHT / rows), pixel
+        self.setFixedSize(round(columns * pixel * self._scale), round(rows * self._scale))
+        self._which, self._places = shifts.which, shifts.place
+        head = 5 / self._scale
+        self._usual, self._odd = (arrows(shifts.place[m], shifts.by[m] * LONGER, head, pixel) for m in (~shifts.odd, shifts.odd))
+        self._ring = None if chosen is None else (*chosen, max(diameter, 12 / self._scale))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        if self._image is None:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
+        p.drawImage(QRectF(self.rect()), self._image)
+        p.scale(self._scale * self._pixel, self._scale)
+        for path, color, width in ((self._usual, plot_pen(GREEN).color(), 1.2), (self._odd, QColor(COLOR["warning"]), 2)):
+            pen = QPen(color, width)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawPath(path)
+        if self._ring is not None:
+            r, c, size = self._ring
+            pen = QPen(QColor(COLOR["text"]), 2)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawEllipse(QPointF(c + 0.5, r + 0.5), size / self._pixel, size)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if len(self._places) and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            at = np.array([event.position().y() / self._scale, event.position().x() / self._scale / self._pixel])
+            self.picked.emit(self._which[int(np.hypot(*((self._places - at) * (1, self._pixel)).T).argmin())])
+
+
+class _Boxed(QWidget):
+    """Holds the rows of small images, and draws a box around the chosen one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.grid = QGridLayout()
+        self.grid.setSpacing(SIZE["gap"])
+        self.row: int | None = None
+
+    def paintEvent(self, _event) -> None:
+        if self.row is None:
+            return
+        p = QPainter(self)
+        p.setPen(QPen(QColor(COLOR["accent"]), 2))
+        box = self.grid.cellRect(self.row, 0).united(self.grid.cellRect(self.row, max(self.grid.columnCount() - 2, 0)))
+        p.drawRect(box.adjusted(-3, -3, 3, 3))
+
+
+class Tile(QWidget):
+    """The surround of one cell on one day, and below it the answers "Here" and "Not here". A click in the image puts the cell there."""
+
+    placed = Signal(int, int, float, float)
+    said = Signal(int, int, bool)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.size_ = TILE
+        self.setFixedSize(TILE, TILE + STRIP)
+        self.setMouseTracking(True)
         self.cell = self.day = -1
         self._image: QImage | None = None
         self._path = QPainterPath()
@@ -206,39 +312,46 @@ class Tile(QWidget):
         self._here, self._doubtful = True, False
 
     def show_cell(self, cell: int, day: int, image: np.ndarray, levels: tuple[float, float], center: np.ndarray, half: float, pixel: float,
-                  outline: np.ndarray, others: Sequence[np.ndarray], here: bool, doubtful: bool) -> None:
-        """``center``: what is in the middle; ``half``: how many rows are shown to each side of it."""
-        self.cell, self.day, self._here, self._doubtful = cell, day, here, doubtful
-        rows = np.round(center[0] + np.linspace(-half, half, TILE)).astype(int)
-        columns = np.round(center[1] + np.linspace(-half, half, TILE) / pixel).astype(int)
+                  outline: np.ndarray, others: Sequence[np.ndarray], here: bool, doubtful: bool, size: int = TILE) -> None:
+        """``center``: what is in the middle; ``half``: how many rows are shown to each side of it; ``size``: of the image on the screen."""
+        self.cell, self.day, self._here, self._doubtful, self.size_ = cell, day, here, doubtful, size
+        self.setFixedSize(size, size + STRIP)
+        rows = np.round(center[0] + np.linspace(-half, half, size)).astype(int)
+        columns = np.round(center[1] + np.linspace(-half, half, size) / pixel).astype(int)
         inside = np.ix_((rows >= 0) & (rows < image.shape[0]), (columns >= 0) & (columns < image.shape[1]))
-        shown = np.zeros((TILE, TILE), np.uint8)
+        shown = np.zeros((size, size), np.uint8)
         part = image[np.ix_(np.clip(rows, 0, image.shape[0] - 1), np.clip(columns, 0, image.shape[1] - 1))]
         shown[inside] = np.clip((part[inside] - levels[0]) / (levels[1] - levels[0]) * 255, 0, 255)
         self._data = shown.tobytes()
-        self._image = QImage(self._data, TILE, TILE, TILE, QImage.Format.Format_Grayscale8)
-        scale = TILE / (2 * half)
-        self._to_screen = QTransform().translate(TILE / 2, TILE / 2).scale(scale * pixel, scale).translate(-center[1] - 0.5, -center[0] - 0.5)
+        self._image = QImage(self._data, size, size, size, QImage.Format.Format_Grayscale8)
+        scale = size / (2 * half)
+        self._to_screen = QTransform().translate(size / 2, size / 2).scale(scale * pixel, scale).translate(-center[1] - 0.5, -center[0] - 0.5)
         self._path = self._to_screen.map(outline_path([outline]))
         self._others = self._to_screen.map(outline_path(others))
-        self.setToolTip("Click the cell if it is somewhere else here. Right click: it is not here on this day.")
+        self.setToolTip("Click the cell in the image if the outline is at the wrong place.")
         self.update()
+
+    def _answer(self, here: bool) -> QRectF:
+        half = self.size_ / 2
+        return QRectF(0 if here else half, self.size_, half, STRIP)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         if self._image is None:
-            p.fillRect(self.rect(), QColor(COLOR["window"]))
             return
+        color = QColor(COLOR["warning" if self._doubtful else "accent" if self._here else "text_secondary"])
         p.drawImage(0, 0, self._image)
+        p.setClipRect(0, 0, self.size_, self.size_)
         p.setPen(QPen(QColor(COLOR["idle"]), 1))
         p.drawPath(self._others)
-        p.setPen(QPen(QColor(COLOR["warning" if self._doubtful else "accent" if self._here else "idle"]), 1.5,
-                      Qt.PenStyle.SolidLine if self._here else Qt.PenStyle.DashLine))
+        p.setPen(QPen(color, 1.5))
         p.drawPath(self._path)
-        if not self._here:
-            p.fillRect(QRectF(0, TILE - 20, TILE, 20), QColor(COLOR["panel"]))
-            p.setPen(QColor(COLOR["text"]))
-            p.drawText(QRectF(0, TILE - 20, TILE, 20), Qt.AlignmentFlag.AlignCenter, "Not here?" if self._doubtful else "Not here")
+        p.setClipping(False)
+        for here, text in ((True, "Here"), (False, "Not here")):
+            place, holds = self._answer(here), here == self._here
+            p.fillRect(place, QColor(COLOR["warning" if self._doubtful else "accent"]) if holds else QColor(COLOR["control"]))
+            p.setPen(QColor(COLOR["on_accent" if holds else "text"]))
+            p.drawText(place, Qt.AlignmentFlag.AlignCenter, f"{text}?" if holds and self._doubtful else text)
         if self._doubtful:
             p.setPen(QPen(QColor(COLOR["warning"]), 3))
             p.drawRect(self.rect().adjusted(1, 1, -2, -2))
@@ -248,14 +361,30 @@ class Tile(QWidget):
         self.setToolTip("")
         self.update()
 
+    def mouseMoveEvent(self, event) -> None:
+        self.setCursor(Qt.CursorShape.CrossCursor if event.position().y() < self.size_ else Qt.CursorShape.PointingHandCursor)
+
     def mouseReleaseEvent(self, event) -> None:
-        if self._image is None or not self.rect().contains(event.position().toPoint()):
+        at = QPointF(event.position())
+        if self._image is None or not self.rect().contains(at.toPoint()):
             return
-        if event.button() == Qt.MouseButton.RightButton:
-            self.toggled.emit(self.cell, self.day)
-        elif event.button() == Qt.MouseButton.LeftButton:
-            at = self._to_screen.inverted()[0].map(QPointF(event.position()))
+        if event.button() == Qt.MouseButton.LeftButton:
+            if at.y() >= self.size_:
+                self.said.emit(self.cell, self.day, self._answer(True).contains(at))
+                return
+            at = self._to_screen.inverted()[0].map(at)
             self.placed.emit(self.cell, self.day, at.y() - 0.5, at.x() - 0.5)
+
+
+class _Rows(QScrollArea):
+    """Says when there is another width for the images."""
+
+    resized = Signal()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.resized.emit()
 
 
 class SiteWindow(qt.Window):
@@ -284,6 +413,8 @@ class SiteWindow(qt.Window):
         self.suggested: dict[int, CellCandidates] = {}
         self.row = 0
         self.rows: list[int] = []
+        self._corrected: set[int] = set()  # keys of cells that stay in the list until the person says that the row is right
+        self._middles: dict[tuple[int, int], np.ndarray] = {}  # key and day: what the small image shows stays, only the outline moves
         self._images: dict[tuple[int, int, str], np.ndarray] = {}
         self._levels: dict[tuple[int, int, str], tuple[float, float]] = {}
         self._pool = ThreadPoolExecutor(1, "roi-site")
@@ -373,6 +504,10 @@ class SiteWindow(qt.Window):
         self.beside_box = QCheckBox("Activity map beside it")
         self.beside_box.setChecked(True)
         self.beside_box.toggled.connect(lambda _: self.draw())
+        self.shift_box = QCheckBox("Shifts since day 1")
+        self.shift_box.setChecked(True)
+        self.shift_box.setToolTip(f"Less the shift of all cells, {LONGER} times as long. Yellow: a cell that did not move as its neighbours.")
+        self.shift_box.toggled.connect(lambda _: self.draw_cells())
         contrast = QCheckBox("Contrast")
         for picture in (self.picture, self.second):
             contrast.toggled.connect(picture.show_histogram)
@@ -424,7 +559,7 @@ class SiteWindow(qt.Window):
         middle = QVBoxLayout()
         middle.setSpacing(SIZE["gap"])
         middle.addLayout(images, 1)
-        middle.addLayout(qt.row(qt.label("Image"), self.kind, self.outlines_box, self.beside_box, contrast, self.reply))
+        middle.addLayout(qt.row(qt.label("Image"), self.kind, self.outlines_box, self.beside_box, self.shift_box, contrast, self.reply))
         line.addLayout(middle, 1)
         line.addWidget(side)
         return page
@@ -445,23 +580,37 @@ class SiteWindow(qt.Window):
         self.which = qt.Choice((DOUBTFUL, ALL, PARTIAL))
         self.which.picked.connect(lambda _: self.list_rows())
         self.right_button = qt.button("Row is right, next (Enter)", self.row_right, "primary")
+        self.drop_button = qt.button("Delete this cell (Del)", self.delete, "danger")
+        self.wide_box = QCheckBox("Show more around")
+        self.wide_box.toggled.connect(lambda _: self.draw_rows())
         self.rest_button = qt.button("All others are right", self.rest_right)
         self.row_text = qt.label("", "")
-        panel.body.addLayout(qt.row(qt.label("Show"), self.which, self.right_button, self.rest_button, self.row_text))
-        panel.body.addWidget(qt.label("Click the cell where it really is on a day. Right click a day to change between here and not here."))
-        self.grid = QGridLayout()
-        self.grid.setSpacing(SIZE["gap"] // 2)
-        inside = QWidget()
+        panel.body.addLayout(qt.row(qt.label("Show"), self.which, self.right_button, self.rest_button, self.drop_button, self.wide_box, self.row_text))
+        panel.body.addWidget(qt.label("Is the outline at the wrong place? Click the cell in that image, and the outline moves there. Is the cell not "
+                                      "there on that day? Press Not here. \"Row is right\" takes the row as it is shown."))
+        self.did = qt.label("", "")
+        panel.body.addWidget(self.did)
+        self.map_grid = QGridLayout()
+        self.map_grid.setSpacing(SIZE["gap"])
+        self.map_grid.setContentsMargins(EDGE, 0, EDGE, 0)
+        panel.body.addLayout(self.map_grid)
+        self.rows_widget = inside = _Boxed()
+        self.grid = inside.grid
         holder = QVBoxLayout(inside)
+        holder.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
         holder.addLayout(self.grid)
         holder.addStretch(1)
-        self.scroll = QScrollArea()
+        self.scroll = _Rows()
+        self.scroll.resized.connect(self.draw_rows)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)  # else the size of the images changes with it
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setWidget(inside)
         self.tiles: list[list[Tile]] = []
+        self.maps: list[ShiftMap] = []
         self.heads: list[QLabel] = []
         self.names: list[QLabel] = []
+        self.right_buttons: list[QPushButton] = []
         panel.body.addWidget(self.scroll, 1)
         return panel
 
@@ -568,7 +717,8 @@ class SiteWindow(qt.Window):
             Step(self.picture, "Click the cells that are missing", "Click a cell that has no outline, here or in the activity map. Click an outline to "
                  "choose the cell; the Delete key deletes it on all days. The wheel zooms, dragging moves the image.", page(0)),
             Step(self.scroll, "Check the days", "Each row is one cell on all days. Only those that need a look are listed. "
-                 "If the outlines are on the same cell, press Enter. If not, click where it really is. Right click a day on which it is not there.", page(1)),
+                 "If all outlines are on the same cell, press Row is right. If one is not, click the cell in that image, and the outline moves there. "
+                 "If the cell is not there on that day, press Not here below the image.", page(1)),
             Step(self.save_button, "Save", "This writes the cells into the files of all days. Then calculate the activity in calliopy. "
                  "You can see this again with \"Walk me through this\"."),
         ]
@@ -586,7 +736,7 @@ class SiteWindow(qt.Window):
         text, then = "", ""
         if self.pages.currentIndex() == 1:
             if self.rows and self.which.text() == DOUBTFUL:
-                text = "Step 3 of 4: Is it the same cell on all days? Enter if it is. Else click where it is, or right click a day on which it is not there."
+                text = "Step 3 of 4: Is it the same cell on all days? If not, click where it is, or press Not here. When the row is right, press Enter."
             elif doubts:
                 text = "Step 3 of 4: Other layers have cells to check." if self.which.text() == DOUBTFUL else ""
             elif site.to_save():
@@ -616,10 +766,18 @@ class SiteWindow(qt.Window):
     # ------------------------------------------------------------------ what is shown
     def show_page(self, k: int) -> None:
         self.pages.setCurrentIndex(k)
+        self._forget_rows()
         self.refresh()
+
+    def _forget_rows(self) -> None:
+        self._corrected.clear()
+        self._middles.clear()
+        self.did.setText("")
 
     def show_layer(self, z: int) -> None:
         self.layer = max(z, 0)
+        self.rows = []
+        self._forget_rows()
         self.chosen = set()
         self.refresh()
         self.suggest()
@@ -724,6 +882,12 @@ class SiteWindow(qt.Window):
         for name, outlines in groups.items():
             for picture in (self.picture, self.second):
                 picture.show_cells(name, outlines)
+        self.shift_box.setEnabled(self.day > 0)
+        moved = site.shifts(self.layer, self.day)
+        for k, m in enumerate((~moved.odd, moved.odd)):
+            path = arrows(moved.place[m], moved.by[m] * LONGER, site.diameter / 2, site.pixel) if on and self.day > 0 and self.shift_box.isChecked() else QPainterPath()
+            for picture in (self.picture, self.second):
+                picture.arrows[k].setPath(path)
         found = self.suggested.get(self.layer)
         if found is not None:
             more = len(self._offered(0)) - len(offered)
@@ -876,6 +1040,8 @@ class SiteWindow(qt.Window):
         which, _ = self._target()
         if self.site is not None and which:
             self.site.delete(self.layer, which)
+            text = f"Cell {min(which) + 1} deleted" if len(which) == 1 else f"{len(which)} cells deleted"
+            (self.did if self.pages.currentIndex() == 1 else self.reply).setText(f"{text} on all days. Undo brings it back.")
             self.chosen = set()
             self.refresh()
 
@@ -890,6 +1056,8 @@ class SiteWindow(qt.Window):
 
     def undo(self) -> None:
         if self.site is not None and self.site.undo():
+            for part in (self.did, self.reply):
+                part.setText("The last change was taken back.")
             self.refresh()
 
     def redo(self) -> None:
@@ -902,17 +1070,33 @@ class SiteWindow(qt.Window):
         for e, exp in enumerate(self.site.experiments):
             head = qt.label(f"Day {e + 1}  {exp.exp_id}")
             self.heads.append(head)
-            self.grid.addWidget(head, 0, e + 1)
+            self.map_grid.addWidget(head, 0, e + 1)
+            day = ShiftMap()
+            day.picked.connect(self.pick)
+            self.maps.append(day)
+            self.map_grid.addWidget(day, 1, e + 1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        about = qt.label(f"Arrows: how each cell moved since day 1, less the shift of all cells, {LONGER} times as long. Yellow: not as its neighbours. "
+                         "Click a cell to see its row.", wrap=True)
+        about.setFixedWidth(LEFT)
+        self.map_grid.addWidget(about, 0, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
+        self.map_grid.setColumnStretch(n + 1, 1)
         for r in range(TILES):
             name = qt.label("", "")
-            name.setFixedWidth(90)
+            name.setFixedWidth(LEFT)
+            right = qt.button("Row is right", lambda r=r: self.row_right(r))
             self.names.append(name)
-            self.grid.addWidget(name, r + 1, 0)
+            self.right_buttons.append(right)
+            left = QVBoxLayout()
+            left.addStretch(1)
+            left.addWidget(name)
+            left.addWidget(right)
+            left.addStretch(1)
+            self.grid.addLayout(left, r + 1, 0)
             row = []
             for e in range(n):
                 tile = Tile()
                 tile.placed.connect(self.put)
-                tile.toggled.connect(self.toggle_day)
+                tile.said.connect(self.say_here)
                 self.grid.addWidget(tile, r + 1, e + 1)
                 row.append(tile)
             self.tiles.append(row)
@@ -924,6 +1108,7 @@ class SiteWindow(qt.Window):
         keep = self.rows[self.row] if self.row < len(self.rows) else None
         if what == DOUBTFUL:
             worst = {k: min(c.match) for k, c in enumerate(cells) if any(c.doubts())}
+            worst |= {k: min(c.match) for k, c in enumerate(cells) if c.key in self._corrected}
             stay = [k for k in self.rows if k in worst]  # what is on the screen keeps its place
             self.rows = stay + sorted(set(worst) - set(stay), key=worst.get)
         else:
@@ -933,22 +1118,35 @@ class SiteWindow(qt.Window):
 
     def draw_rows(self) -> None:
         site, z = self.site, self.layer
+        if site is None or self.pages.currentIndex() != 1:
+            return
         cells = site.cells[z]
         start = self.row // TILES * TILES
-        half = 1.6 * site.diameter
+        half = (4 if self.wide_box.isChecked() else 1.6) * site.diameter
+        gap = self.grid.spacing()
+        size = int(np.clip((self.scroll.viewport().width() - LEFT - 2 * EDGE) // len(site.experiments) - gap, TILE, WIDEST))
+        now = cells[self.rows[self.row]] if self.row < len(self.rows) else None
+        for e, day in enumerate(self.maps):
+            self.map_grid.setColumnMinimumWidth(e + 1, size)
+            im = self.image_of(e, z, EVEN)
+            day.show_day((e, z), im, self._levels[e, z, EVEN], site.pixel, site.shifts(z, e), None if now is None else now.center(e), site.diameter, size)
+        self.rows_widget.row = None if now is None else self.row - start + 1
+        self.rows_widget.update()
         for r in range(TILES):
             k = self.rows[start + r] if start + r < len(self.rows) else None
-            self.names[r].setText("" if k is None else f"{'▶ ' if start + r == self.row else ''}Cell {k + 1}")
+            self.names[r].setText("" if k is None else f"Cell {k + 1}")
+            self.right_buttons[r].setVisible(k is not None)
             for e, tile in enumerate(self.tiles[r]):
                 if k is None:
                     tile.clear()
                     continue
                 c = cells[k]
                 im = self.image_of(e, z, EVEN)
-                middle = c.center(e)
+                middle = self._middles.setdefault((c.key, e), c.center(e))
                 near = [o.pixels[e] for i, o in enumerate(cells) if i != k and np.abs((o.center(e) - middle) * (1, site.pixel)).max() < 2 * half]
-                tile.show_cell(k, e, im, self._levels[e, z, EVEN], middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e])
+                tile.show_cell(k, e, im, self._levels[e, z, EVEN], middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e], size)
         self.right_button.setEnabled(bool(self.rows))
+        self.drop_button.setEnabled(bool(self.rows))
         self.rest_button.setEnabled(self.which.text() == DOUBTFUL and bool(self.rows))
         self.row_text.setText(f"{self.row + 1} of {len(self.rows)}" if self.rows else "Nothing to check in this layer")
 
@@ -956,13 +1154,15 @@ class SiteWindow(qt.Window):
         if self.pages.currentIndex() == 1 and 0 <= k < len(self.rows):
             self.row = k
             self.draw_rows()
-            self.scroll.ensureWidgetVisible(self.names[k % TILES])
+            self.scroll.ensureWidgetVisible(self.tiles[k % TILES][0])
 
-    def row_right(self) -> None:
-        """The cell is right on all days; go on with the next."""
+    def row_right(self, r: int | None = None) -> None:
+        """The cell is right on all days; go on with the next. ``r``: the row on the screen, else the one with the arrow."""
+        if r is not None:
+            self.row = self.row // TILES * TILES + r
         if self.pages.currentIndex() != 1 or self.row >= len(self.rows):
             return
-        self.site.set_checked(self.layer, [self.rows[self.row]])
+        self._done_with([self.rows[self.row]])
         if self.which.text() == DOUBTFUL:
             self.refresh()
             if not self.rows:
@@ -970,8 +1170,15 @@ class SiteWindow(qt.Window):
         else:
             self.go_to_row(self.row + 1)
 
+    def _done_with(self, which: list[int]) -> None:
+        gone = {self.site.cells[self.layer][k].key for k in which}
+        self._corrected -= gone
+        self._middles = {k: v for k, v in self._middles.items() if k[0] not in gone}
+        self.site.set_checked(self.layer, which)
+        self.did.setText(f"Cell {which[0] + 1} is right on all days." if len(which) == 1 else f"{len(which)} cells are right on all days.")
+
     def rest_right(self) -> None:
-        self.site.set_checked(self.layer, self.rows)
+        self._done_with(self.rows)
         self.refresh()
         self._next_layer()
 
@@ -982,19 +1189,34 @@ class SiteWindow(qt.Window):
                 self._to_layer(z)
                 return
 
-    def _to_row(self, cell: int) -> None:
+    def pick(self, cell: int) -> None:
+        """Show the row of a cell that was clicked in one of the small maps."""
+        self._corrected.add(self.site.cells[self.layer][cell].key)
+        self.list_rows()
+        if cell not in self.rows:
+            self.which.setCurrentIndex(self.which.findText(ALL))
+            self.list_rows()
+        self.go_to_row(self.rows.index(cell))
+
+    def _correct(self, cell: int) -> None:
+        """This row is being corrected: it has the arrow, and stays where it is until the person says that it is right."""
         if cell in self.rows:
             self.row = self.rows.index(cell)
+        self._corrected.add(self.site.cells[self.layer][cell].key)
 
     def put(self, cell: int, day: int, row: float, column: float) -> None:
         """The cell is at this place on this day."""
-        self._to_row(cell)
+        self._correct(cell)
         self.site.move(self.layer, cell, day, row, column)
+        self.did.setText(f"Cell {cell + 1} moved on day {day + 1}. Look at the row, then press Row is right.")
         self.refresh()
 
-    def toggle_day(self, cell: int, day: int) -> None:
-        self._to_row(cell)
-        self.site.set_here(self.layer, [cell], day, not self.site.cells[self.layer][cell].here[day])
+    def say_here(self, cell: int, day: int, here: bool) -> None:
+        """The cell is there on this day, where the outline is; or it is not."""
+        self._correct(cell)
+        self.site.set_here(self.layer, [cell], day, here)
+        self.did.setText(f"Cell {cell + 1} is there on day {day + 1}." if here else
+                         f"Cell {cell + 1} is not there on day {day + 1}: it stays on the other days, and has no activity on this one.")
         self.refresh()
 
     # ------------------------------------------------------------------ saving
