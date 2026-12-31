@@ -30,6 +30,7 @@ import numpy as np
 
 from ._guard import changing
 from ._mat import _H5_VERSION, _NEW, _NUMERIC, MatlabObject, _h5_format
+from ._whole import whole
 
 __all__ = ["save_h5"]
 
@@ -322,13 +323,12 @@ def _save_file(path: str | PathLike, variables: Mapping[str, Any]) -> None:
     (save_mat if Path(path).suffix.lower() == ".mat" else save_h5)(path, variables)
 
 
-@changing()
 def _update_h5(path: Path, variables: Mapping[str, Any], oned_as: str = "row") -> None:
     """:func:`calliopy.io.update_mat` for a calliopy HDF5 file."""
     names = _check_arguments(variables, oned_as)
     if not names:
         return
-    with h5py.File(path, "r+") as f:
+    with whole(path) as copy, h5py.File(copy, "r+") as f:
         _h5_format(f)
         if _NEW in f:
             logger.warning("removing what an interrupted update left in %s", path.name)
@@ -347,10 +347,9 @@ def _update_h5(path: Path, variables: Mapping[str, Any], oned_as: str = "row") -
         del f[_NEW]
 
 
-@changing()
 def _delete_h5_variables(path: Path, names: Iterable[str]) -> list[str]:
     """:func:`calliopy.io.delete_mat_variables` for a calliopy HDF5 file."""
-    with h5py.File(path, "r+") as f:
+    with whole(path) as copy, h5py.File(copy, "r+") as f:
         _h5_format(f)
         present = [n for n in names if n in f and n != _NEW]
         for n in present:
