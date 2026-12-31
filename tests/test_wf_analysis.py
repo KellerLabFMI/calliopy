@@ -337,6 +337,15 @@ def test_wf_commodore_site_without_timepoint_and_short_stack():
 def test_plot_wf_commodore_fallback_and_template():
     sites = _commodore_pm()
     res = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=10.0)
+    with pytest.raises(ValueError, match="pass frame_rate, images/s"):
+        wf.wf_commodore(sites, analysis_window=10.0)
+    for site in sites:  # the rate in the file is used
+        for rd in site.rd.ravel():
+            rd["frame_rate_hz"] = 10.0
+    np.testing.assert_array_equal(wf.wf_commodore(sites, analysis_window=10.0)[0], res[0])
+    sites[0].rd[0, 0]["frame_rate_hz"] = 20.0
+    with pytest.raises(ValueError, match="10 to 20 images/s"):
+        wf.wf_commodore(sites, analysis_window=10.0)
     fig = wf.plot_wf_commodore(res, [0], roi_info=sites[0].rd[0, 0].ROIinfo)
     assert isinstance(fig, plt.Figure)
     tmpl = make_template()

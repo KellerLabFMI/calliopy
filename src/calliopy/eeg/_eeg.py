@@ -23,6 +23,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from .._matlab import mround
+from .._rates import needed, same_aux_rate
 from ..io import EEG_CHANNEL_ORDER, EEG_SYNC_CHANNEL, load_lvd, parse_ach
 from ..plotting import plot_bstrp
 from ..twophoton._builtins import matlab_colon
@@ -418,7 +419,7 @@ class EegGratingErps(NamedTuple):
 
 
 def eeg_grating_erps(stacks: Sequence[dict], *, common_avg: bool = True, pre_erp_sec: float = 0.5,
-                     post_erp_sec: float = 1, down_samp: float = 1000, f_aux: float = 10000,
+                     post_erp_sec: float = 1, down_samp: float = 1000, f_aux: float | None = None,
                      exclude_chan: Sequence[int] = ()) -> EegGratingErps:
     """Visual evoked potentials at grating on- and offsets (``05_LoadData/EEG_check_gratings.m``).
 
@@ -440,7 +441,10 @@ def eeg_grating_erps(stacks: Sequence[dict], *, common_avg: bool = True, pre_erp
         ``aux_sync`` (aux ``EEGsync`` channel).
     exclude_chan
         **0-based** rows in probe order set to NaN.
+    f_aux
+        Samples/s of the aux channels. Needed (MATLAB: 10000 if it is not given).
     """
+    f_aux = needed(f_aux, "eeg_grating_erps", "f_aux", "samples/s of the auxiliary recording", "aux_rate_hz")
     excl = list(exclude_chan)
     all_eeg, all_times, all_on, all_off = [], [], [], []
     last = None
@@ -479,7 +483,7 @@ def eeg_grating_erps_files(dat_files: Sequence[Any], lvd_files: Sequence[Any],
     """:func:`eeg_grating_erps` from files: ``EEG.dat`` (+ ``.oebin``), ``.lvd`` and ``.ach``.
 
     The aux rows are the positions of the ``StimulusID`` and ``EEGsync`` labels in the
-    ``.ach`` channel table, as MATLAB.
+    ``.ach`` channel table, as MATLAB. ``f_aux`` is by default that of the ``.lvd`` files.
     """
     stacks = []
     for dat, lvd, ach in zip(dat_files, lvd_files, ach_files, strict=True):
@@ -488,4 +492,6 @@ def eeg_grating_erps_files(dat_files: Sequence[Any], lvd_files: Sequence[Any],
         labels = [str(v) for v in np.asarray(parse_ach(ach)["aux_chans"], dtype=object)[:, 1]]
         stacks.append({"eeg": eeg, "fs": fs, "grating": aux[labels.index("StimulusID")],
                        "aux_sync": aux[labels.index("EEGsync")]})
+    if kwargs.get("f_aux") is None:
+        kwargs["f_aux"] = same_aux_rate(lvd_files)
     return eeg_grating_erps(stacks, **kwargs)

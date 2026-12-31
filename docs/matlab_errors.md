@@ -78,6 +78,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `21_Analysis/WF_bandpass.m` | **Band-pass filter of widefield activity:** the frame rate is calculated as if the auxiliary recording always had 10,000 samples/s. With 1,000 a band of 0.2 to 8 Hz is in fact 0.02 to 0.8 Hz. The rate of the first recording is also used for all others. | 2026-12-31 |
 | `24_ProjMeta/assign_processed_aux.m` | **Speed in virtual reality and triggers extended to 200 ms:** both assume 1,000 samples/s. At 10,000 the trigger is extended by only 20 ms, and the speed is filtered at 100 Hz instead of 10 Hz and smoothed over 0.1 s instead of 1 s. | 2026-12-31 |
 | `24_ProjMeta/generate_proj_meta.m`, `05_LoadData/load_exp.m` | **Sampling rate of several stacks:** the rate of the first stack is used for all stacks of an experiment, without a message if they differ. calliopy makes no file then and names the stacks. Metafiles of MATLAB do not say their sampling rates. | 2026-12-31 |
+| `get_vel_ind_from_adata.m`, `pulsed_to_continuous.m`, `get_iframe_times.m`, `get_lick_times.m`, `EEG_check_gratings.m`, `WF_commodore.m`, `wid_show_stack_drift.m`, `online_retinotopy.m` | **Assumed rates:** 1,000 samples/s (`EEG_check_gratings`: 10,000) or 100 images/s are used if no rate is given, or always. For recordings with another rate, filters, windows, and times are off by the same factor. calliopy reads the rate from the files, or asks for it. | 2026-12-31 |
 
 ## Open: error or intended?
 

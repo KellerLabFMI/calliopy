@@ -37,14 +37,14 @@ def a(x):
 
 def test_ref_roi_activity(matlab_ref):
     r = matlab_ref("twophoton_roi_activity")
-    rois = [MatStruct(indices=r["out2"]), MatStruct(indices=r["out3"])]
+    rois = [MatStruct(indices=r["out2"]), MatStruct(indices=r["out3"], scan_rate=1000)]
     out = roi_activity(a(r["out1"]), rois)
     np.testing.assert_allclose(np.hstack([o["activity"] for o in out]), a(r["out4"]), rtol=1e-12)
 
 
 def test_ref_np_activity(matlab_ref):
     r = matlab_ref("twophoton_np_activity")
-    out = np_activity(a(r["out1"]), MatStruct(indices=r["out2"], indices_middle=r["out3"]))
+    out = np_activity(a(r["out1"]), MatStruct(indices=r["out2"], indices_middle=r["out3"], scan_rate=1000))
     np.testing.assert_allclose(out["activity"], a(r["out4"]).reshape(-1, 1), rtol=1e-12)
     np.testing.assert_allclose(out["activity_middle"], a(r["out5"]).reshape(-1, 1), rtol=1e-12)
 
@@ -52,12 +52,12 @@ def test_ref_np_activity(matlab_ref):
 def test_ref_calc_act_map(matlab_ref):
     r = matlab_ref("twophoton_calc_act_map")
     np.testing.assert_allclose(calc_act_map(a(r["out1"])), a(r["out2"]), rtol=1e-12)
-    np.testing.assert_allclose(calc_act_map(a(r["out1"]), 4), a(r["out3"]), rtol=1e-12)
+    np.testing.assert_allclose(calc_act_map(a(r["out1"]), 4), a(r["out3"], scan_rate=1000), rtol=1e-12)
 
 
 def test_ref_fix_registration(matlab_ref):
     r = matlab_ref("twophoton_fix_registration")
-    sx, sy = fix_registration(a(r["out1"]), a(r["out2"]), a(r["out3"]), a(r["out4"]))
+    sx, sy = fix_registration(a(r["out1"]), a(r["out2"]), a(r["out3"], scan_rate=1000), a(r["out4"]))
     np.testing.assert_array_equal(sx.ravel(), a(r["out5"]).ravel())
     np.testing.assert_array_equal(sy.ravel(), a(r["out6"]).ravel())
 
@@ -65,14 +65,14 @@ def test_ref_fix_registration(matlab_ref):
 def test_ref_register_multilayer(matlab_ref):
     r = matlab_ref("twophoton_register_multilayer")
     res = register_multilayer(a(r["out1"]), int(r["out2"]))
-    np.testing.assert_allclose(res.mean_data, a(r["out3"]), rtol=1e-12)
+    np.testing.assert_allclose(res.mean_data, a(r["out3"], scan_rate=1000), rtol=1e-12)
     np.testing.assert_allclose(res.dx_corr.ravel(), a(r["out4"]).ravel(), rtol=1e-12, atol=1e-9)
     np.testing.assert_allclose(res.dy_corr.ravel(), a(r["out5"]).ravel(), rtol=1e-12, atol=1e-9)
 
 
 def test_ref_get_eeg_times(matlab_ref):
     r = matlab_ref("twophoton_get_eeg_times")
-    np.testing.assert_array_equal(get_eeg_times(r["out1"], r["out2"]).ravel(), a(r["out3"]).ravel())
+    np.testing.assert_array_equal(get_eeg_times(r["out1"], r["out2"]).ravel(), a(r["out3"], scan_rate=1000).ravel())
 
 
 def test_ref_erp(matlab_ref):
@@ -86,7 +86,7 @@ def test_ref_erp(matlab_ref):
 def test_ref_resample(matlab_ref):
     r = matlab_ref("twophoton_resample")
     np.testing.assert_allclose(my_resample(a(r["out1"]), 1, 2, 1), a(r["out2"]), rtol=1e-12, atol=1e-14)
-    v = a(r["out3"]).reshape(-1, 1)
+    v = a(r["out3"], scan_rate=1000).reshape(-1, 1)
     np.testing.assert_allclose(my_resample(v, 2, 3), a(r["out4"]).reshape(-1, 1), rtol=1e-12, atol=1e-14)
 
 
@@ -94,14 +94,14 @@ def test_ref_welch(matlab_ref):
     r = matlab_ref("twophoton_welch")
     p, f = my_welch(r["out1"], 128, 64, 128, 1000)
     np.testing.assert_allclose(p.ravel(), a(r["out2"]).ravel(), rtol=1e-12)
-    np.testing.assert_allclose(f.ravel(), a(r["out3"]).ravel(), rtol=1e-12)
+    np.testing.assert_allclose(f.ravel(), a(r["out3"], scan_rate=1000).ravel(), rtol=1e-12)
     p2, _ = my_welch(r["out1"], 128, 64, 101, 1000)
     np.testing.assert_allclose(p2.ravel(), a(r["out4"]).ravel(), rtol=1e-12)
 
 
 def test_ref_iframe_times(matlab_ref):
     r = matlab_ref("twophoton_iframe_times")
-    out = get_iframe_times(r["out1"], r["out2"], r["out3"])
+    out = get_iframe_times(r["out1"], r["out2"], r["out3"], scan_rate=1000)
     np.testing.assert_array_equal(out.iframe_times.ravel(), a(r["out4"]).ravel())
     np.testing.assert_array_equal(out.shutter_open.ravel(), a(r["out5"]).ravel())
 
@@ -122,9 +122,9 @@ def test_ref_builtins(matlab_ref):
     # impyramid / imfilter are reimplemented from the documented algorithms; this test is
     # what decides whether they match MATLAB (border handling unverified until it passes)
     np.testing.assert_allclose(impyramid_reduce(a(r["out1"])), a(r["out2"]), rtol=1e-12, atol=1e-13)
-    np.testing.assert_array_equal(impyramid_reduce(a(r["out3"])), a(r["out4"]))
+    np.testing.assert_array_equal(impyramid_reduce(a(r["out3"], scan_rate=1000)), a(r["out4"]))
     np.testing.assert_allclose(fspecial_gaussian(15, 2), a(r["out5"]), rtol=1e-12)
-    np.testing.assert_array_equal(imfilter(a(r["out3"]), a(r["out5"])), a(r["out6"]))
+    np.testing.assert_array_equal(imfilter(a(r["out3"], scan_rate=1000), a(r["out5"])), a(r["out6"]))
     np.testing.assert_allclose(mat2gray(a(r["out1"])), a(r["out7"]), rtol=1e-12)
     y = a(r["out8"]).ravel()
     np.testing.assert_allclose(smooth_moving(y, 81), a(r["out9"]).ravel(), rtol=1e-12)

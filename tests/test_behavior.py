@@ -140,7 +140,7 @@ def test_load_eye_values_has_the_form_of_find_saccades(tmp_path):
     np.testing.assert_allclose(alone.imeta_info[:2], video.imeta_info[:2], atol=0.001)
     assert np.all(alone.imeta_info[2:] == -1)
     shutter = np.r_[np.zeros(100), np.full(6000, 5.0), np.zeros(10)]
-    it = [get_iframe_times(r.imeta_info, shutter).iframe_times for r in (res, alone)]
+    it = [get_iframe_times(r.imeta_info, shutter, scan_rate=1000).iframe_times for r in (res, alone)]
     np.testing.assert_allclose(it[0], it[1], atol=0.002)
     at = map_eye_data_to_frame_times(
         alone.pupil_diam, alone.pupil_pos, alone.blink, alone.facial_mov, alone.pupil_pos, it[1][0, [5, 70]], it[1]

@@ -19,6 +19,14 @@ SAME_RATE = 1e-3
 """Two sampling rates count as the same if they differ by less than this part."""
 
 
+def needed(rate: float | None, function: str, argument: str, what: str, field: str) -> float:
+    """``rate``, or ValueError that says what to pass."""
+    if rate is None or not np.isfinite(rate) or not rate > 0:
+        raise ValueError(f"{function} needs the rate of the recording: pass {argument}, {what}. New metafiles have it as {field} of "
+                         "each recording (rd), new adata files as a variable, for each stack.")
+    return float(rate)
+
+
 def aux_rates(file: Path) -> dict[str, float]:
     """Samples/s of an auxiliary recording by file: the header of the ``.lvd`` file ``file``, then the ``.ach`` file beside it.
 
@@ -40,9 +48,14 @@ def aux_rates(file: Path) -> dict[str, float]:
 
 def joined_aux_rate(folder: Path, stack_ids: Iterable[int]) -> float:
     """The rate of stacks that are joined to one trace. ValueError if one has none, or if two differ."""
+    return same_aux_rate(folder / f"S1-T{int(stack)}.lvd" for stack in stack_ids)
+
+
+def same_aux_rate(files: Iterable[str | os.PathLike]) -> float:
+    """:func:`joined_aux_rate` for the ``.lvd`` files."""
     rates: dict[str, float] = {}
-    for stack in stack_ids:
-        rates |= aux_rates(folder / f"S1-T{int(stack)}.lvd")
+    for file in map(Path, files):
+        rates |= aux_rates(file)
     if max(rates.values()) > min(rates.values()) * (1 + SAME_RATE):
         raise ValueError("different sampling rates of the auxiliary recording in one experiment: "
                          + ", ".join(f"{k}: {v:g} samples/s" for k, v in rates.items()))
@@ -89,6 +102,18 @@ def read_frame_rate(filename: str | os.PathLike) -> float | None:
         except ValueError:
             return float("nan")
     return None
+
+
+def wid_frame_rate(wid_files: Iterable[str | os.PathLike], function: str, argument: str) -> float:
+    """Images/s that the ``.wii`` files beside the ``.wid`` files say. ValueError if one does not say it, or if they differ."""
+    rates = {}
+    for file in map(Path, wid_files):
+        wii = file.with_suffix(".wii")
+        rates[wii.name] = needed(read_frame_rate(wii) if wii.is_file() else None, function, argument,
+                                 f"images/s of the recording ({wii.name} does not say it)", "frame_rate_hz")
+    if max(rates.values()) > min(rates.values()) * (1 + SAME_RATE):
+        raise ValueError("the recordings have different frame rates: " + ", ".join(f"{k}: {v:g}" for k, v in rates.items()))
+    return next(iter(rates.values()))
 
 
 def adata_rates(aux_files: Sequence[str | os.PathLike], *, images: Sequence[str | os.PathLike | None], n_layers: int | None = None

@@ -387,7 +387,7 @@ def open_recording(
     names: list[str] = []
     if files is not None and not aux_file.is_file():
         problems.append(f"there is no aux file {aux_file.name}")
-        aux, rate = np.empty((0, 0)), 1000.0
+        aux, rate = np.empty((0, 0)), 1000.0  # no samples, so any rate gives no time
     else:
         lvd = load_lvd(aux_file, mmap=True)
         aux, rate = lvd.data, lvd.scan_rate
@@ -480,7 +480,7 @@ def open_recording(
 
     def shutter_opens() -> float:
         signal = channel(shutter_channel if shutter_channel in names else 0)
-        return (get_iframe_times(np.zeros((2, 1)), signal, 1).shutter_open[0, 0] - 1) / rate
+        return (get_iframe_times(np.zeros((2, 1)), signal, 1, scan_rate=rate).shutter_open[0, 0] - 1) / rate
 
     for p in eyes:
         name = p.name[len(aux_file.stem):].replace(".", " ").strip()
