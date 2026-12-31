@@ -160,7 +160,10 @@ class Picture(ImageView):
         self._grey = color_tables()["Grey"]
         self._area.scene().sigMouseClicked.connect(self._on_click)
         self._zoomed = False
-        self.view.sigRangeChangedManually.connect(lambda _: setattr(self, "_zoomed", True))
+        self.partners: list[Picture] = []
+        """Images that show the same place: zooming and moving one of them counts for all. pyqtgraph's own links of the axes
+        shift the range while the images get their size, and an image whose pixels are not square is then tiny."""
+        self.view.sigRangeChangedManually.connect(lambda _: self._zoom())
         self.view.sigResized.connect(lambda _: self.fit())
 
     def histogram_width(self) -> int:
@@ -177,9 +180,16 @@ class Picture(ImageView):
         if not self._zoomed and self.values is not None:
             self.view.autoRange(padding=0)
 
+    def _zoom(self) -> None:
+        self._zoomed = True
+        for p in self.partners:
+            p._zoomed = True
+            p.view.setRange(self.view.viewRect(), padding=0)
+
     def _on_click(self, event) -> None:
         if event.double():
-            self.fit(always=True)
+            for p in (self, *self.partners):
+                p.fit(always=True)
         elif event.button() == Qt.MouseButton.LeftButton and self.view.sceneBoundingRect().contains(event.scenePos()):
             at = self.view.mapSceneToView(event.scenePos())
             self.clicked.emit(at.x(), at.y())
@@ -299,13 +309,12 @@ class TwoPhotonPage(QWidget):
         for part in (self.verdict, self.bar, self.text, self.averaging_field, self.look_button, self.calculate_button, self.save_button, self.discard_button,
                      self.undo_button, self.why_not):
             panel.body.addWidget(part)
-        panel.body.addStretch(1)
         panel.body.addWidget(qt.label("What was done to this registration"))
         self.history = QPlainTextEdit()
         self.history.setReadOnly(True)
-        self.history.setMaximumHeight(130)
+        self.history.setMinimumHeight(130)
         set_kind(self.history, "log")
-        panel.body.addWidget(self.history)
+        panel.body.addWidget(self.history, 1)
         return panel
 
     # ------------------------------------------------------------------ another experiment
@@ -366,7 +375,7 @@ class TwoPhotonPage(QWidget):
             self.frame = look.frame
             for p in self._all_pictures():
                 p.new_data()
-        self.history.setPlainText("\n".join(reversed(check.history)) or "Nothing since it was registered.")
+        self.history.setPlainText("\n\n".join(reversed(check.history)) or "Nothing since it was registered.")
         self.frame_box.blockSignals(True)
         self.frame_box.setRange(1, check.n_frames)
         self.frame_box.setSuffix(f" of {check.n_frames}")
@@ -386,14 +395,11 @@ class TwoPhotonPage(QWidget):
             p.setParent(None)
             p.deleteLater()
         self.pictures = [[Picture("", square=True) for _ in range(n)] for _ in range(2)]
-        master = self.pictures[0][0]
         for row in self.pictures:
             for p in row:
                 p.setParent(self.tiles)
                 p.show_histogram(self.contrast.isChecked())
-                if p is not master:
-                    p.view.setXLink(master.view)
-                    p.view.setYLink(master.view)
+                p.partners = [other for other in self._all_pictures() if other is not p]
 
     def show_new(self) -> None:
         """Show the saved registration, and beside it the new one if there is one."""
@@ -910,9 +916,7 @@ class WidefieldPage(QWidget):
         if mode == SIDE:
             self.right.set_title(name + (", not registered" if tform is None else ", registered"))
             self.right.show_grey(moving, ("moving", kind))
-        for p in (self.right,):  # both images zoom together if they show the same place
-            p.view.setXLink(None if marking else self.left.view)
-            p.view.setYLink(None if marking else self.left.view)
+        self.left.partners, self.right.partners = ([], []) if marking else ([self.right], [self.left])  # if they show the same place
         value = {"New": self.new.similarity if self.new else np.nan, "Saved": pair.similarity}.get(which, np.nan)
         self.match_text.setText("" if np.isnan(value) else f"Match {value:.2f}")
         self._draw_points()

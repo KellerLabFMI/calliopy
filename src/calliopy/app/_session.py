@@ -814,14 +814,14 @@ class CalliopySession:
 
     def history(self, exp_ids: Sequence[int]) -> str:
         """What was done to the adata files of experiments (:func:`calliopy.io.read_history`), the last change first."""
-        from ..io import history_line, read_history
+        from ..io import history_text, read_history
 
         parts = []
         for e in exp_ids:
             path = self.site.adata_path(int(e))
-            lines = [history_line(x) for x in reversed(read_history(path))] if path.is_file() else ["not registered yet"]
-            parts.append("\n".join([f"Experiment {int(e)}", *(lines or ["nothing recorded"])]))
-        return "\n\n".join(parts)
+            lines = [history_text(x) for x in reversed(read_history(path))] if path.is_file() else ["not registered yet"]
+            parts.append("\n\n".join([f"Experiment {int(e)}", *(lines or ["nothing recorded"])]))
+        return "\n\n\n".join(parts)
 
     def reload_adata(self) -> None:
         """MATLAB ``ReloadadataButtonPushed``: list the adata files again and recolour."""

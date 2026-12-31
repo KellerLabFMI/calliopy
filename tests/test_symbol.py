@@ -61,9 +61,9 @@ def test_the_wings_stay_wings_and_on_their_tile(closing):
     assert pixels_of(film)[0, 0, 3] == 0  # the corners are round
 
 
-@pytest.mark.parametrize(("closing", "moves"), [(False, [1, -1, 1]), (True, [1, -1, 1, -1])])
+@pytest.mark.parametrize(("closing", "moves"), [(False, [1, -1, 1]), (True, [1, -1])])
 def test_they_beat_once(closing, moves):
-    """Up, down, up; and down to fold."""
+    """Up, down, up. At the end up, and with one stroke down to rest."""
     film, heights = symbol.Film(closing), []
     for i in range(len(film.pictures)):
         film.picture = i
@@ -71,6 +71,16 @@ def test_they_beat_once(closing, moves):
         heights.append(-round(np.nonzero(wings)[0].mean()))  # of the middle of the wings
     steps = [s for s in np.sign(np.diff(heights)) if s]
     assert [a for a, b in zip(steps, steps[1:] + [0], strict=True) if a != b] == moves
+
+
+def test_the_last_stroke_slows_down():
+    film, heights = symbol.Film(closing=True), []
+    for i in range(len(film.pictures)):
+        film.picture = i
+        heights.append(np.nonzero(drawn(pixels_of(film)))[0].mean())
+    down = np.diff(heights[int(np.argmin(heights)):])
+    third = len(down) // 3
+    assert down[:third].sum() > 3 * down[-third:].sum() and down[-3:].max() < 0.2 * down.max()
 
 
 def test_they_come_to_rest():

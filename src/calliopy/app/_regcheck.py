@@ -18,7 +18,7 @@ import numpy as np
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
-from ..io import Adata, MatStruct, history_line, read_history
+from ..io import Adata, MatStruct, history_text, read_history
 from ..projmeta._struct import as_cell_list
 from ..twophoton import (
     Averaging,
@@ -193,7 +193,7 @@ def _two_photon(exp_id: int, path: Path, adata: Adata) -> TwoPhotonCheck:
     starts = np.concatenate([[0], np.cumsum(counts // len(dx))[:-1]]).astype(int).tolist() if counts.size else [0]
     return TwoPhotonCheck(exp_id, dx, dy, _layers(adata, "template"), _layers(adata, "act_map"),
                           [t if t.ndim == 2 else np.nanmean(t, axis=2) for t in _layers(adata, "template_sec")],
-                          [s for s in starts if s < dx[0].size], [history_line(e) for e in read_history(path)], has_roi_activity(path))
+                          [s for s in starts if s < dx[0].size], [history_text(e) for e in read_history(path)], has_roi_activity(path))
 
 
 def _widefield(site: Site, exp_id: int, path: Path, adata: Adata) -> WidefieldCheck:

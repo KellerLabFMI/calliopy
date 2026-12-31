@@ -22,6 +22,7 @@ from calliopy.io import (
     MatStruct,
     WritableAdata,
     history_line,
+    history_text,
     load_mat,
     read_history,
     recording,
@@ -62,6 +63,9 @@ def test_an_entry_says_who_when_where_and_how(tmp_path, ending):
     assert set(load_mat(path)) == {"dx", HISTORY_VARIABLE} and load_mat(path)["dx"] == 2.0
     line = history_line(read_history(path)[0])
     assert f"usera on {HERE}  |  Register (channel: 2, stacks: [1, 3], frames: [0, 1, 2])  |  saved dx" in line
+    lines = history_text(read_history(path)[0]).splitlines()
+    assert lines[0] == "Register" and lines[1].endswith(f", usera on {HERE}")
+    assert lines[2:] == ["  channel: 2", "  stacks: [1, 3]", "  frames: [0, 1, 2]", "  Saved: dx", f"  Version: {calliopy.__version__}"]
 
 
 @pytest.mark.parametrize("ending", ["mat", "h5"])
@@ -146,9 +150,9 @@ def test_history_in_the_window(people, tmp_path):  # noqa: F811
         win.on_history()
     finally:
         win.close()
-    assert shown[0] == "Experiment 30\nnot registered yet"
-    title, last, first = shown[1].splitlines()
-    assert title == "Experiment 30" and "usera on" in last and "Fix" in last and "Register" in first
+    assert shown[0] == "Experiment 30\n\nnot registered yet"
+    title, last, first = shown[1].split("\n\n")
+    assert title == "Experiment 30" and "usera on" in last and last.startswith("Fix\n") and first.startswith("Register\n")
 
 
 def test_all_adata_files_are_written_with_a_history():
