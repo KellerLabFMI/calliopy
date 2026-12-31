@@ -50,7 +50,8 @@ beside the clone. `calliopy.bat` then only calls that file, with the same argume
 ## Look at a recording
 
 Load on the Data tab opens the files of the selected types in the data viewer: the images and the aux traces move together,
-text files have a tab of their own. A bar shows how far the opening is. The viewers close with calliopy. It also opens by itself, with any number of files:
+text files have a tab of their own. A bar shows how far the opening is, also in the list of jobs.
+The viewers close with calliopy. Playback goes on from the beginning at the end. It also opens by itself, with any number of files:
 
 ```
 uv run --all-extras python -m calliopy.dataviewer S1-T1234.lvd S1-T1234_ch525.bin S1-T1234.eye

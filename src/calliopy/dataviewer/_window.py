@@ -8,7 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -55,6 +55,9 @@ _TEXT_LIMIT = 2_000_000  # characters of a text file
 
 class ViewerWindow(QMainWindow):
     """Images and aux traces of a recording, moved together; see :func:`calliopy.dataviewer.open_viewer`."""
+
+    opening_at = Signal(str, int)  # what is read while a recording opens, and percent (-1: not known)
+    opening_ended = Signal()  # it is open, or an error is shown
 
     def __init__(self, paths, parent=None, *, adata_file=None, stack_ids=None):
         super().__init__(parent)
@@ -244,10 +247,12 @@ class ViewerWindow(QMainWindow):
         self.opening.setVisible(progress is not None)
         self.main_split.setVisible(progress is None)
         if progress is None:
+            self.opening_ended.emit()
             return
         known = bool(progress.what and progress.total)
         self.opening_bar.setRange(0, 100 if known else 0)  # 0: a bar that moves
         self.opening_bar.setValue(progress.percent if known else 0)
+        self.opening_at.emit(progress.what, progress.percent if known else -1)
         self.opening_text.setText(f"Opening the recording: {progress.what or 'Files'}"
                                   + (f", {progress.percent} %" if known else ""))
 
@@ -579,9 +584,8 @@ class ViewerWindow(QMainWindow):
         self._look_at_job()
         if self.position is None:
             return
-        if self.play_button.isChecked() and not self.position.play(
-                min(passed, 0.25) * _SPEEDS[self.speed.currentIndex()]):
-            self.play_button.setChecked(False)
+        if self.play_button.isChecked():
+            self.position.play(min(passed, 0.25) * _SPEEDS[self.speed.currentIndex()])
         frames = self.position.frames()
         self._read_images(frames)
         self._read_traces()
@@ -598,13 +602,13 @@ class ViewerWindow(QMainWindow):
         for panel in self.images:
             panel.show_position(frames[panel.series.name], self.registered)
         self.traces.show_time(self.position.time if self.position.by_time
-                              else next(iter(self.position.loose.values()), 0) + 1)
+                              else self.position.loose_frame + 1)
         self.slider.blockSignals(True)
         if self.position.by_time:
             self.slider.setValue(round(self.position.time * 1000))
             self.time_label.setText(f"{self.position.time:.3f} s of {self.position.rec.duration:.3f} s")
         else:
-            self.slider.setValue(next(iter(self.position.loose.values()), 0))
+            self.slider.setValue(self.position.loose_frame)
         self.slider.blockSignals(False)
 
     def _read_images(self, frames: dict[str, int | None]) -> None:

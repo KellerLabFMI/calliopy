@@ -519,6 +519,11 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
 # --- frame times ----------------------------------------------------------------------------
 
 
+# The camera runs on before and after the recording, and the shutter signal changes in the middle of a
+# frame. So one image more or less than there are pulses is usual and means no loss.
+_FRAMES_AT_EDGES = 1
+
+
 class FrameTimesWidefield(NamedTuple):
     """Result of :func:`frame_times_widefield` (MATLAB ``[frame_times, frame_times_timestamp]``)."""
 
@@ -573,14 +578,17 @@ def frame_times_widefield(trig_ch: Any, shutter_ch: Any, meta_info: Any,
     Warns
     -----
     UserWarning
-        Inter-frame interval below 0.8 of the median ("overcounting"), or different numbers
-        of frames in the two estimates. Dropped frames are logged (``logging`` warning).
+        Inter-frame interval below 0.8 of the median ("overcounting"), or numbers of frames in
+        the two estimates that differ by more than one. Dropped frames are logged (``logging`` warning).
 
     Notes
     -----
     Differences from MATLAB: a recording over midnight at the end of a month gets the right
     times (MATLAB counted days with the day of the month, so they jumped by a month; an
-    error, corrected). Errors instead of MATLAB index/size errors; messages go to
+    error, corrected). No warning if the numbers of frames differ by one (MATLAB warns): the
+    camera runs on before and after the recording, so one image more or less than there are
+    pulses is usual. If the image without a pulse is the first one, ``frame_times_timestamp`` is
+    late by one frame, as in MATLAB; the numbers cannot tell. Errors instead of MATLAB index/size errors; messages go to
     ``logging`` / :mod:`warnings`.
     """
     trig = np.asarray(trig_ch, dtype=np.float64)
@@ -628,6 +636,8 @@ def frame_times_widefield(trig_ch: Any, shutter_ch: Any, meta_info: Any,
     dt = mround((s - s[0]) * aux_sample_rate)
     fts = (dt + ft[0]).reshape(1, -1)
     if fts.size != ft.size:
+        logger.info("%i camera pulses while the shutter signal is high, %i images", ft.size, fts.size)
+    if abs(fts.size - ft.size) > _FRAMES_AT_EDGES:
         warnings.warn(f"Number of frames in frame_times and in frame_times_timestamp do not "
                       f"coincide. N_frame_times={ft.size}, "
                       f"N_frame_times_timestamp={fts.size}", stacklevel=2)

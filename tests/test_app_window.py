@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+import queue
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ from unprotected import raw_data_open
 
 import calliopy.app as kpkg
 from calliopy.app._dispatch import ExpResult
+from calliopy.app._jobs import ViewerOpening
 from calliopy.app._window import run
 
 
@@ -245,15 +247,13 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
     class Viewer:
         def __init__(self, code):
-            self.code, self.stdin = code, io.BytesIO()
+            self.code, self.stdin, self.stdout = code, io.BytesIO(), ['["Aux file", 40]\n'] + ['[null, 100]\n'] * (not code)
 
         def poll(self):
             return self.code
 
-        def wait(self, timeout):
-            if self.code is None:
-                raise subprocess.TimeoutExpired("viewer", timeout)
-            return self.code
+        def wait(self):
+            return self.code or 0
 
     code = [None]
     monkeypatch.setattr("calliopy.app._window.launch_viewer",
@@ -279,6 +279,46 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
 
 # ---------------------------------------------------------------- files, roi data
+def until(win, condition, seconds=20):
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end
+        process()
+        win.drain()
+        time.sleep(0.01)
+
+
+def test_a_viewer_that_opens_is_in_the_list_of_jobs(open_window, monkeypatch):
+    lines = queue.Queue()
+
+    class Viewer:
+        stdin, stdout = io.BytesIO(), iter(lines.get, None)
+        poll = wait = staticmethod(lambda: 0)
+
+    monkeypatch.setattr("calliopy.app._window.launch_viewer", lambda *_, **__: Viewer())
+    win = open_window(threaded=True)
+    choose(win, exp=30)
+    win.on_load()
+    until(win, lambda: win.job_list.texts() == ["Data viewer: 30"])
+    assert win.job_list.words() == ["opening"]
+    lines.put('["Times of the images, ch470", 62]')
+    until(win, lambda: win.job_list.words() == ["62 %"])
+    assert not win.jobs.active()  # it does not wait for the jobs, and they not for it
+    win.job_list.choose([0])
+    win._show_jobs()
+    assert win.remove_button.text() == "Close the viewer"
+    lines.put("[null, 100]")
+    until(win, lambda: win.job_list.texts() == [])
+    win.openings.append(ViewerOpening(30))
+    win.openings[0].viewer = Viewer()
+    win._show_jobs()
+    win.job_list.choose([0])
+    win.on_remove_job()
+    assert Viewer.stdin.closed
+    win.openings.clear()
+    lines.put(None)
+
+
 def test_files_are_ticked(open_window):
     win = open_window()
     choose(win, exp=30)

@@ -23,6 +23,7 @@ from calliopy.dataviewer import (
     Trace,
     area_activity,
     average,
+    follow_opening,
     group_files,
     launch_viewer,
     load_channels,
@@ -58,6 +59,7 @@ def test_files_are_grouped_by_stack_id():
 def test_a_position_moves_every_file(recording):
     pos = Position(open_recording(recording))
     assert pos.time == pytest.approx(START, abs=0.01)
+    before_all = pos.time
     pos.go_to_time(5.02)
     assert pos.frames() == {"ch525": 40, "eye": 80}
     pos.step(1)
@@ -65,9 +67,13 @@ def test_a_position_moves_every_file(recording):
     pos.go_to_frame("eye", 100)
     assert pos.frames() == {"ch525": 50, "eye": 100} or pos.frames() == {"ch525": 49, "eye": 100}
     before = pos.time
-    assert pos.play(0.5) and pos.time == pytest.approx(before + 0.5)
+    pos.play(0.5)
+    assert pos.time == pytest.approx(before + 0.5)
     pos.go_to_time(99)
-    assert pos.time == 10 and pos.frames() == {"ch525": None, "eye": None} and not pos.play(1)
+    assert pos.time == 10 and pos.frames() == {"ch525": None, "eye": None}
+    pos.play(1)  # from the beginning again
+    assert pos.time == before_all
+    pos.go_to_time(99)
     pos.step(0)
     assert pos.frames()["ch525"] == 79
     pos.step(-1000)
@@ -84,9 +90,14 @@ def test_a_position_without_times(tmp_path):
     pos.go_to_frame("ch610", 3)
     pos.step(1)
     assert pos.frames() == {"ch525": 13, "ch610": 9}
-    assert pos.play(0.1) and pos.frames()["ch525"] == 14  # 1.5 frames, the half is kept
-    assert pos.play(0.1) and pos.frames()["ch525"] == 16
-    assert not pos.play(10) and pos.frames() == {"ch525": 19, "ch610": 9}
+    pos.play(0.1)
+    assert pos.frames()["ch525"] == 14  # 1.5 frames, the half is kept
+    pos.play(0.1)
+    assert pos.frames()["ch525"] == 16
+    pos.play(10)
+    assert pos.frames() == {"ch525": 19, "ch610": 9}
+    pos.play(0.1)
+    assert pos.frames() == {"ch525": 0, "ch610": 0}  # from the beginning again
 
 
 def test_the_contrast_is_for_the_whole_recording():
@@ -300,8 +311,11 @@ def test_window_shows_images_and_traces_of_the_same_time(recording, show):
     at = window.position.time
     wait(lambda: window.position.time > at + 0.1)
     window.go_to_time(9.99)
-    wait(lambda: not window.play_button.isChecked())  # stops at the end
-    assert window.images[0].image.isVisible() is False
+    wait(lambda: window.position.time < 5)  # goes on from the beginning
+    window.toggle_play()
+    assert not window.play_button.isChecked()
+    window.go_to_time(10)
+    wait(lambda: not window.images[0].image.isVisible())
     assert "scanrate" not in window.text_view.toPlainText() and "FrameGalvo" in window.text_view.toPlainText()
 
 
@@ -560,6 +574,9 @@ def test_the_viewer_closes_with_the_program_that_opened_it(recording, app, monke
             viewer.wait(wait or 0.01)  # it is open, or just opening
         viewer.stdin.close()
         assert viewer.wait(30) == 0
+        told = []
+        ended = follow_opening(viewer.stdout, lambda *at: told.append(at))
+        assert ended == (told[-1:] == [(None, 100)]) and (ended or not wait)
     finally:
         viewer.kill()
 

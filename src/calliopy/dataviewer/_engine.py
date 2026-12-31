@@ -143,17 +143,26 @@ class Position:
         known = [np.nanmin(rec.series[n].times) for n in self.linked]
         # the first image, or a little later, when all layers and what started with them have one
         self.time = float(max(t for t in known if t < min(known) + 1)) if known else 0.0
-        self._rest = 0.0
+        self._start, self._rest = self.time, 0.0
 
     @property
     def by_time(self) -> bool:
         """False when there is nothing that a time could be matched with."""
         return bool(self.linked) or self.rec.duration > 0
 
+    @property
+    def end(self) -> float:
+        """Last time of the recording, seconds."""
+        return max([self.rec.duration] + [float(np.nanmax(self.rec.series[n].times)) for n in self.linked])
+
+    @property
+    def loose_frame(self) -> int:
+        """0-based frame of the longest series without times."""
+        return max(self.loose.values(), default=0)
+
     def go_to_time(self, time: float) -> None:
         """Set the time, kept within the recording."""
-        last = max([self.rec.duration] + [float(np.nanmax(self.rec.series[n].times)) for n in self.linked])
-        self.time = float(np.clip(time, 0.0, last))
+        self.time = float(np.clip(time, 0.0, self.end))
 
     def go_to_frame(self, name: str, frame: int) -> None:
         """Set the 0-based ``frame`` of one series, and with it the time if the frame has one."""
@@ -171,23 +180,22 @@ class Position:
     def step(self, n: int) -> None:
         """Move by ``n`` frames of the first linked series; without one, of those without times."""
         if not self.linked:
-            self.go_to_loose(next(iter(self.loose.values()), 0) + n)
+            self.go_to_loose(self.loose_frame + n)
             return
         times = self.rec.series[self.linked[0]].times
         times = times[np.isfinite(times)]
         k = int(np.searchsorted(times, self.time, side="right")) - 1
         self.go_to_time(float(times[np.clip(k + n, 0, times.size - 1)]))
 
-    def play(self, seconds: float) -> bool:
-        """Move on by ``seconds`` of the recording. False at the end."""
+    def play(self, seconds: float) -> None:
+        """Move on by ``seconds`` of the recording. After the end it goes on where the recording was opened."""
         if self.by_time:
-            before = self.time
-            self.go_to_time(self.time + seconds)
-            return self.time > before
+            self.go_to_time(self.time + seconds if self.time < self.end else self._start)
+            return
         self._rest += seconds * _UNLINKED_RATE
         n, self._rest = int(self._rest), self._rest % 1
-        self.go_to_loose(next(iter(self.loose.values()), 0) + n)
-        return any(k < self.rec.series[name].n_frames - 1 for name, k in self.loose.items())
+        last = max((self.rec.series[name].n_frames for name in self.loose), default=1) - 1
+        self.go_to_loose(self.loose_frame + n if self.loose_frame < last or not n else 0)
 
     def frames(self) -> dict[str, int | None]:
         """The 0-based frame of every series, None where there is no image at this time."""
