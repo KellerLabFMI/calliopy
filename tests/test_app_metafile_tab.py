@@ -305,6 +305,30 @@ def test_a_refusal_comes_before_the_calculation(open_tab, raw_site, monkeypatch)
     assert "no such project" in errors(tab.win)[-1]
 
 
+def test_the_lab_notes_of_the_mice(open_tab, raw_site):
+    asked = []
+    raw_site.lab_notes = lambda mice: (asked.append(mice), {"AA_1": ["# Surgery\nwent well – 5 µl", "a second page"]})[1]
+    tab = open_tab(raw_site)
+    answer_all(tab)
+    tab.on_new()
+    folder = raw_site.adata_dir / "_metaData"
+    assert asked == [["AA_1"]]
+    assert np.ravel(load_metafile(folder / "PRA_M0001.h5")[0, 0].lab_notes).tolist() == ["# Surgery\nwent well – 5 µl", "a second page"]
+
+    raw_site.lab_notes = lambda mice: {}
+    tab.on_new()
+    assert np.ravel(load_metafile(folder / "PRA_M0002.h5")[0, 0].lab_notes).tolist() == ["No lab notes found"]
+    assert not any("lab notes" in c[2] for c in tab.win.dialogs.kinds("msgbox"))
+
+    def away(mice):
+        raise OSError("the lab book is away")
+
+    raw_site.lab_notes = away
+    tab.on_new()  # it is made all the same, and says so
+    assert "could not be read" in np.ravel(load_metafile(folder / "PRA_M0003.h5")[0, 0].lab_notes)[0]
+    assert any("PRA_M0003.h5 has no lab notes" in c[2] and "the lab book is away" in c[2] for c in tab.win.dialogs.kinds("msgbox"))
+
+
 def test_a_merged_dataset_that_cannot_be_saved_is_not_lost(open_tab, raw_site, monkeypatch):
     tab = open_tab(raw_site, q={"New merged dataset": "Try again"})
     answer_all(tab)
