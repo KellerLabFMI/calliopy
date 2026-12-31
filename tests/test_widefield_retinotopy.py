@@ -148,7 +148,7 @@ def test_stimulus_triggers_types_and_indices():
     stim[40:50] = 1.04
     stim[50:53] = 0.53  # after the second trigger, inside its one-second window
     stim[58:] = 3.5  # trigger near the end: shorter window
-    st = retinotopy_stimulus_triggers(stim, 5)
+    st = retinotopy_stimulus_triggers(stim, 5, raw_framerate=100)
     np.testing.assert_array_equal(st.trigs + 1, _find_rising(stim))
     np.testing.assert_array_equal(st.trigs, [9, 39, 57])
     # window: 20 samples after the trigger (round(100/5)); median rounded to 0.1
@@ -162,12 +162,12 @@ def test_stimulus_triggers_types_and_indices():
 def test_stimulus_type_rounds_half_away():
     stim = np.zeros(30)
     stim[5:] = 1.25  # median 1.25 -> round(.., 1) = 1.3 (half away from zero)
-    st = retinotopy_stimulus_triggers(stim, 10)
+    st = retinotopy_stimulus_triggers(stim, 10, raw_framerate=100)
     assert st.trig_type.tolist() == [1.3]
 
 
 def test_stimulus_triggers_none():
-    st = retinotopy_stimulus_triggers(np.zeros(10), 5)
+    st = retinotopy_stimulus_triggers(np.zeros(10), 5, raw_framerate=100)
     assert st.trigs.size == 0 and st.trigger_types.shape == (1, 0)
 
 
@@ -181,7 +181,7 @@ def test_response_maps_match_literal_windows():
     types = [2.0, 0.5, 2.0, 1.0, 0.5, 1.0, 3.0]
     ref, ref_types = _ref_response_maps(data, trigs_1b, types, 5, 1.5)
     got = retinotopy_response_maps(
-        data, np.array(trigs_1b) - 1, types, downs_factor=5, resp_avg_seconds=1.5
+        data, np.array(trigs_1b) - 1, types, downs_factor=5, resp_avg_seconds=1.5, raw_framerate=100
     )
     np.testing.assert_array_equal(got.trigger_types, ref_types.reshape(1, -1))
     np.testing.assert_allclose(got.resp_maps, ref, rtol=1e-12, equal_nan=True)
@@ -195,22 +195,22 @@ def test_response_maps_analytic_step():
     n = 30  # round(100 * 1.5 / 5)
     data[:, :, t + 3 :] = 110.0
     data[:, :, t : t + 3] = 999.0  # the trigger frame and the two after it are excluded
-    got = retinotopy_response_maps(data, [t], [2.0])
+    got = retinotopy_response_maps(data, [t], [2.0], raw_framerate=100)
     np.testing.assert_allclose(got.resp_maps[:, :, 0], 0.1, rtol=1e-12)
     # post window: n frames from t+3; frames after it do not count
     data2 = np.full((1, 1, 60), 100.0)
     data2[0, 0, t + 3 : t + 3 + n] = 50.0
-    got2 = retinotopy_response_maps(data2, [t], [1.0])
+    got2 = retinotopy_response_maps(data2, [t], [1.0], raw_framerate=100)
     np.testing.assert_allclose(got2.resp_maps[0, 0, 0], -0.5, rtol=1e-12)
 
 
 def test_response_maps_trigger_beyond_movie():
     with pytest.raises(IndexError):
-        retinotopy_response_maps(np.ones((2, 2, 10)), [12], [1.0])
+        retinotopy_response_maps(np.ones((2, 2, 10)), [12], [1.0], raw_framerate=100)
 
 
 def test_response_maps_no_triggers():
-    got = retinotopy_response_maps(np.ones((2, 3, 10)), [], [])
+    got = retinotopy_response_maps(np.ones((2, 3, 10)), [], [], raw_framerate=100)
     assert got.resp_maps.shape == (2, 3, 0) and got.trigger_types.shape == (1, 0)
 
 
@@ -256,11 +256,11 @@ def test_disk_filter_kernel_and_errors():
 
 def test_online_retinotopy_core():
     data, aux, labels = _recording()
-    res = online_retinotopy(data, aux, labels, downs_factor=5, resp_avg_seconds=1.5)
+    res = online_retinotopy(data, aux, labels, downs_factor=5, resp_avg_seconds=1.5, raw_framerate=100)
     ref_ft = _find_rising(aux[1], aux[2])[::5]
     np.testing.assert_array_equal(res.frame_trigs + 1, ref_ft)
     stim = aux[3, np.array(ref_ft) - 1]
-    st = retinotopy_stimulus_triggers(stim, 5)
+    st = retinotopy_stimulus_triggers(stim, 5, raw_framerate=100)
     np.testing.assert_array_equal(res.trigs, st.trigs)
     np.testing.assert_array_equal(res.trigger_types, [[0.5, 1.0, 2.0]])
     ref, _ = _ref_response_maps(data, list(st.trigs + 1), list(st.trig_type), 5, 1.5)
@@ -270,16 +270,16 @@ def test_online_retinotopy_core():
     table = np.empty((4, 2), dtype=object)
     for i, lab in enumerate(labels):
         table[i] = (i + 1, lab.lower())  # labels are matched case-insensitively
-    res2 = online_retinotopy(data, aux, table)
+    res2 = online_retinotopy(data, aux, table, raw_framerate=100)
     np.testing.assert_array_equal(res2.resp_maps, res.resp_maps)
 
 
 def test_online_retinotopy_missing_channel():
     data, aux, labels = _recording()
     with pytest.raises(ValueError, match="StimulusID"):
-        online_retinotopy(data, aux, labels[:3] + ["Other"])
+        online_retinotopy(data, aux, labels[:3] + ["Other"], raw_framerate=100)
     with pytest.raises(ValueError, match="CamExp"):
-        online_retinotopy(data, aux, ["CamExp", "CamExp", "Shutter", "StimulusID"])
+        online_retinotopy(data, aux, ["CamExp", "CamExp", "Shutter", "StimulusID"], raw_framerate=100)
 
 
 def _write_wid(path, imgs):
@@ -310,10 +310,13 @@ def test_online_retinotopy_from_files(tmp_path):
     _write_ach(tmp_path / "S1-T1.ach", labels)
     ach = parse_ach(tmp_path / "S1-T1.ach")
     assert [str(x) for x in ach["aux_chans"][:, 1]] == labels
+    with pytest.raises(ValueError, match="pass raw_framerate, images/s of the recording"):
+        online_retinotopy_from_files(tmp_path / "S1-T1.wid", tmp_path / "S1-T1.lvd", tmp_path / "S1-T1.ach")
+    (tmp_path / "S1-T1.wii").write_text("FrameRate = 100\n")
     got = online_retinotopy_from_files(
         tmp_path / "S1-T1.wid", tmp_path / "S1-T1.lvd", tmp_path / "S1-T1.ach", downs_factor=5
     )
-    want = online_retinotopy(data, aux, labels, downs_factor=5)
+    want = online_retinotopy(data, aux, labels, downs_factor=5, raw_framerate=100)
     for a, b in zip(got, want, strict=True):
         np.testing.assert_array_equal(a, b)
 
@@ -325,7 +328,7 @@ def test_crop_rect_and_figure():
     np.testing.assert_array_equal(crop_rect_from_points(-0.5, 0.49, 1.0, 2.0), [0, 0, 2, 2])
     np.testing.assert_array_equal(crop_rect_from_points(3.0, 3.0, 0.5, 0.5), [3, 3, -3, -3])
     data, aux, labels = _recording()
-    res = online_retinotopy(data, aux, labels)
+    res = online_retinotopy(data, aux, labels, raw_framerate=100)
     fig = plot_online_retinotopy(
         res.resp_maps, res.trigger_types, res.anatomy, [1, 0, 4, 3], sp_filter_size_px=1,
         stack_id=7,

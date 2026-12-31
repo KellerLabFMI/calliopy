@@ -375,7 +375,7 @@ def test_metafile_with_camera_files(cameras):
     rd = pm[0, 0].rd
     assert rd.shape == (2, 2)
     ws = load_exp(800, types, el, raw_data_dir=raw, adata_dir=adir)
-    times = get_iframe_times(ws.imeta_data, ws.aux_data[0], [20, 20]).iframe_times
+    times = get_iframe_times(ws.imeta_data, ws.aux_data[0], [20, 20], scan_rate=1000).iframe_times
     for side in ("", "R"):
         found = find_saccades(np.array(ws["idata" + side]))
         want = map_eye_data_to_frame_times(found.pupil_diam, found.pupil_pos, found.blink, found.facial_mov,
@@ -413,13 +413,13 @@ def test_lick_functions():
     aux[0, 10:50] = aux[0, 60:90] = 5
     lmeta = np.array([[0.0] * 3, [1000, 1010.6, 1020.2], [0] * 3, [0] * 3])
     # MATLAB: sample 10 is the last closed one
-    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55]), [10, 21, 30])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55], scan_rate=1000), [10, 21, 30])
     np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55], scan_rate=2000), [10, 31, 50])
-    np.testing.assert_array_equal(get_lick_times(lmeta, aux, [2, 1]), [10, 21, 60])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux, [2, 1], scan_rate=1000), [10, 21, 60])
     with pytest.raises(ValueError, match="2 shutter openings in the aux data for 1 stack"):
-        get_lick_times(lmeta, aux)
+        get_lick_times(lmeta, aux, scan_rate=1000)
     with pytest.raises(ValueError, match="shutter"):
-        get_lick_times(lmeta, np.zeros((1, 100)))
+        get_lick_times(lmeta, np.zeros((1, 100)), scan_rate=1000)
     with pytest.raises(ValueError, match="31 rows"):
         lick_times_video(np.zeros((30, 5, 2)))
 

@@ -98,20 +98,20 @@ def test_pulsed_to_continuous():
     out = pulsed_to_continuous(x, 1000, 2)
     assert np.all(out[999:1111] == 5) and out[998] == 0 and out[1111] == 0
     assert np.all(out[5999:6011] == 5) and out[6011] == 0
-    np.testing.assert_array_equal(pulsed_to_continuous(np.zeros(10)), np.zeros(10))
+    np.testing.assert_array_equal(pulsed_to_continuous(np.zeros(10), 1000), np.zeros(10))
     y = np.r_[np.ones(5) * 5, np.zeros(5)]  # an offset before any onset only
-    np.testing.assert_array_equal(pulsed_to_continuous(y), y)
-    assert pulsed_to_continuous(x.reshape(1, -1)).shape == (1, 10000)
+    np.testing.assert_array_equal(pulsed_to_continuous(y, 1000), y)
+    assert pulsed_to_continuous(x.reshape(1, -1), 1000).shape == (1, 10000)
 
 
 def test_lick_times_and_velocity(fake_analysis):
     np.testing.assert_array_equal(get_lick_times_thrsh([0, 0, 1, 1, 0, 1]), [2, 5])  # 1-based
     data = np.array([0, 1, 2, 9.5, -9, 0])
-    res = get_vel_ind_from_adata(data)
+    res = get_vel_ind_from_adata(data, sample_rate=1000)
     np.testing.assert_allclose(res.vel_raw, [1, 1, 7.5, 1.5, 9])  # wrap-around of a +/-10 V encoder
     np.testing.assert_allclose(res.vel_smoothed, 2 * res.vel)
     assert res.vel_ind.all()
-    res5 = get_vel_ind_from_adata(np.array([0, 4, -4]))  # max 4 -> scale 5
+    res5 = get_vel_ind_from_adata(np.array([0, 4, -4]), sample_rate=1000)  # max 4 -> scale 5
     np.testing.assert_allclose(res5.vel_raw, [4, 2])
     with pytest.raises(ValueError):
         get_vel_ind_from_adata(np.array([5.0]))
@@ -120,12 +120,12 @@ def test_lick_times_and_velocity(fake_analysis):
 def test_assign_processed_aux(fake_analysis):
     x = np.zeros(1000)
     x[100:105] = 1
-    (name, ext), = assign_processed_aux(x, ["extend_trig_to_200ms"], "Reward")
+    (name, ext), = assign_processed_aux(x, ["extend_trig_to_200ms"], "Reward", sample_rate=1000)
     assert name == "Reward_extended"
     assert ext[100] == 1 and np.all(ext[101:301] == 0.5) and ext[301] == 0 and ext.size == 1000
     y = np.zeros(150)
     y[140:] = 1
-    (_, same), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward")
+    (_, same), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward", sample_rate=1000)
     assert same.size == 150 and same[149] == 1  # the trace keeps its length
     (_, fast), = assign_processed_aux(np.repeat(x, 10), ["extend_trig_to_200ms"], "Reward", None, 10_000)
     np.testing.assert_array_equal(fast[1000:3000], 0.5 + 0.5 * (np.arange(2000) == 0))  # 200 ms, not 200 samples
@@ -134,17 +134,24 @@ def test_assign_processed_aux(fake_analysis):
     assert [o[0] for o in out] == ["Lick", "lickTimes", "vis_speed"]
     np.testing.assert_array_equal(out[1][1], [[2]])
     vr = np.array([0, 1, 5, 6, 0.5, 1.5])
-    (name, v), = assign_processed_aux(vr, ["VR_pos_to_vel_smoothed"], "VRx")
+    (name, v), = assign_processed_aux(vr, ["VR_pos_to_vel_smoothed"], "VRx", sample_rate=1000)
     assert name == "VRx_vel_smoothed"
     np.testing.assert_allclose(v, 2 * np.array([1, 0, 1, 0, 1]))  # steps above 2 removed
     names = [o[0] for o in assign_processed_aux(np.zeros(10), ["pos_to_vel", "pos_to_vel_smoothed",
                                                                 "pulsed_to_continuous", "extract_pulse_envelope"],
-                                                "Running")]
+                                                "Running", sample_rate=1000)]
     assert names == ["Running", "Running_smoothed", "Running_cont", "Running"]
     with pytest.raises(NotImplementedError):
         assign_processed_aux(np.zeros(10), ["decodeFrequency"], "TonotopyID")
     with pytest.warns(UserWarning):
         assert assign_processed_aux(np.zeros(3), ["bogus"], "x") == []
+
+
+def test_no_rate_is_assumed(fake_analysis):
+    for call in (lambda: assign_processed_aux(np.zeros(10), ["pos_to_vel"], "Running"), lambda: get_vel_ind_from_adata(np.zeros(10)),
+                 lambda: pulsed_to_continuous(np.zeros(10))):
+        with pytest.raises(ValueError, match="pass sample_rate, samples/s of the auxiliary recording.*aux_rate_hz"):
+            call()
 
 
 def test_assign_load_ftypes():

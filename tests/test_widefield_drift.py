@@ -81,6 +81,10 @@ def three_stacks(tmp_path_factory):
     write_wid(paths[0], make_stack(base, (0, 0), late_shift=(6, 0), late_from=140, seed=1))
     write_wid(paths[1], make_stack(base, (3, -2), seed=2))
     write_wid(paths[2], make_stack(base, (7, 0), seed=3))
+    with pytest.raises(ValueError, match="pass frame_rate, images/s of the recording .a.wii does not say it"):
+        stack_drift(paths)
+    for p in paths:
+        p.with_suffix(".wii").write_text("FrameRate = 100\n")
     info = stack_drift(paths, drift_every=50, exp_id=42, fname_field="wid_fnames_ch525")
     gc.collect()
     return info
@@ -160,7 +164,7 @@ def test_number_format_like_fprintf():
 def test_stack_drift_single_stack_and_quiet(tmp_path):
     p = tmp_path / "s.wid"
     write_wid(p, make_stack(blobs(H, W, seed=3), (0, 0), seed=4))
-    info = stack_drift(p, drift_every=200)
+    info = stack_drift(p, drift_every=200, frame_rate=100)
     gc.collect()
     assert info.stack_dx == 0.0 and info.stack_dy == 0.0
     assert np.shape(info.stack_dx) == ()
@@ -178,7 +182,7 @@ def test_stack_drift_short_file_raises(tmp_path):
     p = tmp_path / "short.wid"
     write_wid(p, np.full((8, 10, 20), 100, dtype=np.uint16))
     with pytest.raises(ValueError):
-        stack_drift(p)
+        stack_drift(p, frame_rate=100)
     gc.collect()
 
 
