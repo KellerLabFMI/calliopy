@@ -332,7 +332,7 @@ class WritableAdata(Adata):
       table (see the module docstring).
     - The raw-data lock of ``save_changes`` needs the ExpLog ``RawDataStatus``; it is
       applied only when the value is passed (``raw_data_status``).
-    - Existing files are always changed in place (:func:`calliopy.io.update_mat`); MATLAB
+    - Existing files are always changed, not made anew (:func:`calliopy.io.update_mat`); MATLAB
       rewrites the whole file when the changed variables exceed 10 MB
       (``size_threshold_mb``), which also compacts it. calliopy cannot do that for files
       holding MATLAB objects (tables, transforms) and writes uncompressed, so a rewrite

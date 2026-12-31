@@ -105,8 +105,9 @@ class _Existing:
     since, it is protected, unless calliopy has opened it there (:func:`keep_changeable`).
     """
 
-    def __init__(self, folder: str | os.PathLike):
+    def __init__(self, folder: str | os.PathLike, only: str | os.PathLike | None = None):
         self.folder, self.roots = os.path.abspath(os.fspath(folder)), _roots(folder)
+        self.only = None if only is None else _roots(only)
         self.records = os.path.join(self.folder, RECORDS)
         self.made: dict[str, set[tuple[int, float]]] = {}  # by path in the folder
         self.open: dict[str, str] = {}  # written by this process since the last save_records
@@ -116,6 +117,8 @@ class _Existing:
         self.read: dict[str, int] = {}
 
     def below(self, keys: list[str]) -> str | None:
+        if self.only is not None and all(_below(k, r) is None for k in keys for r in self.only):
+            return None
         return next((b for k in keys for r in self.roots if (b := _below(k, r)) is not None), None)
 
     def read_records(self) -> None:
@@ -215,8 +218,8 @@ def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
             if os.path.lexists(path) and not place.ours(name, path):
                 what = "folder" if os.path.isdir(path) else "file"
                 raise ProtectedError(
-                    f"this {what} exists already: {path}. This is a testing version of calliopy. It makes new files, "
-                    "but does not change those that it has not made itself, or that another program has changed since")
+                    f"this {what} exists already: {path}. calliopy is set up to make new files here, "
+                    "but it does not change those that it has not made itself, or that another program has changed since")
             if note and folder:
                 place.folders.add(name)
             elif note:
@@ -340,16 +343,19 @@ def protect_raw_data(*folders: str | os.PathLike) -> None:
         _raw.extend(r for f in folders for r in _roots(f) if r not in _raw)
 
 
-def protect_existing(folder: str | os.PathLike) -> None:
+def protect_existing(folder: str | os.PathLike, *, only: str | os.PathLike | None = None) -> None:
     """From now on only files that calliopy has made can be changed in this folder.
+
+    ``only``: a folder in it; what is elsewhere in ``folder`` can be changed.
 
     What calliopy makes is noted down in its folder :data:`RECORDS`, so that it can be changed later
     and by others too, for example the score sheet of a new mouse.
     """
     with _lock:
         _install()
-        if not any(set(place.roots) & set(_roots(folder)) for place in _existing):
-            _existing.append(_Existing(folder))
+        new = _Existing(folder, only)
+        if not any(set(place.roots) & set(new.roots) and place.only in (None, new.only) for place in _existing):
+            _existing.append(new)
 
 
 def check_write(path: str | os.PathLike) -> None:
@@ -380,7 +386,7 @@ def mark_for_deletion(path: str | os.PathLike) -> str:
     Raises
     ------
     ProtectedError
-        This is a testing version (:func:`protect_existing`).
+        Files are protected with :func:`protect_existing`, as in a testing version.
     FileExistsError
         There is a file with the new name already.
     ValueError

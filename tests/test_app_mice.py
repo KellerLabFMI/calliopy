@@ -474,7 +474,7 @@ def test_testing_version_keeps_existing_score_sheets(tab, site, monkeypatch):
     before = t.mice[0].sheet.read_bytes()
     t.weights[GOOD].set_text("19.6")
     t.on_record()
-    assert "testing version" in errors(t.win)[0] and t.mice[0].sheet.read_bytes() == before
+    assert "exists already" in errors(t.win)[0] and t.mice[0].sheet.read_bytes() == before
     opened = []  # the other program gets a copy: it could save its changes
     monkeypatch.setattr(mice_module.subprocess, "Popen", lambda args, **_: opened.append(args[-1]))
     monkeypatch.setattr(mice_module.os, "startfile", opened.append, raising=False)
