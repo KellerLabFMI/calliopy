@@ -60,7 +60,7 @@ from . import _report as report
 from . import _stage
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._dispatch import inspect_adata
-from ._jobs import RUNNING, Job, JobList, duration_text
+from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._pages import Pages
@@ -162,7 +162,8 @@ class CalliopyWindow(qt.Window):
         speeds = {k: float(self._speeds.value(k)) for k in self._speeds.childKeys()}
         self.jobs = JobList(lambda job: self._queue.put(("job", job)), speeds, threaded=threaded)
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
-        self._shown_jobs: list[Job] = []
+        self._shown_jobs: list[Job | ViewerOpening] = []
+        self.openings: list[ViewerOpening] = []  # data viewers that are not open yet
         self.closing = False  # calliopy closes when no job is left
         self.stopped = False  # calliopy closes as soon as no file is being saved
         self._worker: threading.Thread | None = None  # of the last step
@@ -596,8 +597,10 @@ class CalliopyWindow(qt.Window):
         if not self.threaded:
             self.drain()
 
-    def _job_line(self, job: Job) -> tuple[str, tuple[str, str]]:
+    def _job_line(self, job: Job | ViewerOpening) -> tuple[str, tuple[str, str]]:
         """Text of a job, and the word at its right end with its role."""
+        if isinstance(job, ViewerOpening):
+            return f"{job.title}: {job.exp_ids[0]}", ("opening" if job.percent is None else f"{job.percent} %", "active")
         n, failed = len(job.exp_ids), sum(r.error is not None for r in job.results)
         if job.state == RUNNING:
             text = f"{job.title}: {min(job.n_done + 1, n)} of {n}, {job.whose}"
@@ -614,14 +617,15 @@ class CalliopyWindow(qt.Window):
         if self.registration is not None and self.registration.exists():
             self.registration.jobs_changed()
         chosen = [self._shown_jobs[i] for i in self.job_list.chosen() if i < len(self._shown_jobs)]
-        self._shown_jobs = jobs = list(self.jobs.jobs)
+        self._shown_jobs = jobs = [*self.openings, *self.jobs.jobs]
         lines = [self._job_line(j) for j in jobs]
         self.job_list.fill([text for text, _ in lines], [state for _, state in lines])
         self.job_list.choose([i for i, j in enumerate(jobs) if j in chosen])
         for i, job in enumerate(jobs):
             ids = [str(e) for e in job.exp_ids]
             more = f" and {len(ids) - 20} more" if len(ids) > 20 else ""
-            self.job_list.topLevelItem(i).setToolTip(0, f"ExpID {', '.join(ids[:20])}{more}")
+            step = f": {job.what}" if isinstance(job, ViewerOpening) else ""
+            self.job_list.topLevelItem(i).setToolTip(0, f"ExpID {', '.join(ids[:20])}{more}{step}")
         active = self.jobs.active()
         if not active:
             text = "Long steps run here, one after the other. The window can be used meanwhile."
@@ -632,14 +636,18 @@ class CalliopyWindow(qt.Window):
                     f"All done in about {duration_text(left)}, {end:%H:%M}" + (f" on {end:%d %b}" if end.date() != datetime.date.today() else ""))
         self.jobs_text.setText(text)
         job = chosen[0] if chosen and chosen[0] in jobs else None
-        self.remove_button.setText("Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
+        self.remove_button.setText("Close the viewer" if isinstance(job, ViewerOpening) else
+                                   "Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
         self.remove_button.setEnabled(job is not None and not job.stopping)
 
     def on_remove_job(self) -> None:
         """Take the selected job off the list; one that runs stops after the present experiment."""
-        for i in self.job_list.chosen():
-            self.note_action(self._shown_jobs[i].title, self._shown_jobs[i].left, state="taken off the jobs")
-            self.jobs.remove(self._shown_jobs[i])
+        for job in [self._shown_jobs[i] for i in self.job_list.chosen()]:
+            if isinstance(job, ViewerOpening):
+                job.stop()
+                continue
+            self.note_action(job.title, job.left, state="taken off the jobs")
+            self.jobs.remove(job)
         self._show_jobs()
         self._update_buttons()
 
@@ -944,7 +952,12 @@ class CalliopyWindow(qt.Window):
         if changed:
             self._show_info()
         self._end_jobs()
-        if self.jobs.active():
+        for opening in [o for o in self.openings if o.ended]:
+            self.openings.remove(opening)
+            self._show_jobs()
+            if opening.error is not None:
+                self._error("Load", opening.error)
+        if self.jobs.active() or self.openings:
             self._show_jobs()
 
     def _finish(self) -> None:
@@ -1203,15 +1216,15 @@ class CalliopyWindow(qt.Window):
         def view() -> int:
             files = self.session.files_to_view()
             site = self.session.site
-            viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]),
-                                   attached=True)
+            opening = ViewerOpening(exp[0])
+            viewer = opening.viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]),
+                                                    attached=True)
             self.viewers = [v for v in self.viewers if v.poll() is None] + [viewer]
-            try:
-                code = viewer.wait(2)
-            except subprocess.TimeoutExpired:
-                code = 0  # it is open
-            if code:
-                raise RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
+            self.openings.append(opening)
+            if self.threaded:
+                threading.Thread(target=opening.follow, name="calliopy-viewer", daemon=True).start()
+            else:
+                opening.follow()
             return len(files)
 
         self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"), exp_ids=exp)
