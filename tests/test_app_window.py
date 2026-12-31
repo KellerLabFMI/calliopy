@@ -541,3 +541,11 @@ def test_start_does_not_look_at_all_adata_folders(open_window, site, monkeypatch
     choose(win, exp=30)
     assert "blue" in win.session.exp_colours
     win.on_reload_adata()
+
+
+def test_a_walkthrough_that_was_seen_is_kept(open_window):
+    win = open_window()
+    assert win.files is None or not win.known("roiquest")
+    win.mark("roiquest")
+    win.mark("another")
+    assert win.known("roiquest") and win.known("another") and not win.known("a third")

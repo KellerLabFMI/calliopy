@@ -110,6 +110,13 @@ def test_propose_calculate_compare_save_undo(window, registered):
     assert page.new is not None and page.save_button.isVisible() and not page.calculate_button.isVisible()
     assert all(p.isVisible() for p in page._all_pictures()) and r.list.words()[0] == "new, not saved"
     np.testing.assert_array_equal(shifts(registered)[1], old[1])  # only shown
+    assert not page.marks.any() and page.jumps_text.text() == "no jumps" and not page.next_button.isEnabled()  # of the new one
+    assert "0 frames jump, was 2" in page.text.text() and len(page.match_curves) == 4
+    assert page.plots[1].vb.viewRange()[1][1] < 20 and page.match_curves[3].yData.min() > 0.5
+    page.whose.set_text("Jumps of the saved one")
+    page.mark()
+    page.next_jump(1)
+    assert page.frame == 50 and page.jumps_text.text() == "2 frames" and page.plots[1].vb.viewRange()[1][1] > 25
     page.which.set_text("New, larger")
     page.place()
     assert [p.isVisible() for p in page._all_pictures()] == [False, False, True, True]

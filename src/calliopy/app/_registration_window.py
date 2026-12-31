@@ -62,6 +62,7 @@ BLINK_MS = 500
 TEMPLATE, ACTIVITY, SECOND, FRAMES, OVER = (
     "Template", "Activity map", "Template, second channel", "Frames at the cursor", "Frames over the template")
 AVERAGES = (1, 3, 5, 9, 15, 31)
+JUMPS_NEW, JUMPS_SAVED = "Jumps of the new one", "Jumps of the saved one"
 BOTH, SAVED_ONLY, NEW_ONLY = "Saved and new", "Saved, larger", "New, larger"
 OVERLAY, SIDE = "One over the other", "Side by side"
 
@@ -264,11 +265,15 @@ class TwoPhotonPage(QWidget):
         self.limit.valueChanged.connect(lambda _: self.mark())
         self.previous_button = qt.button("Previous jump", lambda: self.next_jump(-1))
         self.next_button = qt.button("Next jump", lambda: self.next_jump(1))
+        self.whose = qt.Choice((JUMPS_NEW, JUMPS_SAVED))
+        self.whose.setToolTip("Which jumps are marked, and where Previous and Next jump go. The scale is that of this registration.")
+        self.whose.picked.connect(lambda _: self.mark())
+        self.jumps_text = qt.label("", "numbers")
         self.normal_range = QCheckBox("Leave jumps out of the scale")
         self.normal_range.toggled.connect(lambda _: self.scale())
         shifts = Panel("Shifts (pixels) by frame: click to see the images there")
         shifts.body.addLayout(qt.row(self.frame_box, qt.label("A jump is more than"), self.limit, qt.label("from the median"),
-                                     self.previous_button, self.next_button, self.normal_range))
+                                     self.whose, self.jumps_text, self.previous_button, self.next_button, self.normal_range))
         self.area = pyqtgraph.GraphicsLayoutWidget()
         self.area.scene().sigMouseClicked.connect(self._clicked)
         shifts.body.addWidget(self.area, 1)
@@ -409,6 +414,8 @@ class TwoPhotonPage(QWidget):
                 p.set_title(f"Layer {k + 1}" + (f", {what}" if new is not None else ""))
         self.place()
         self.now[1] = None
+        if new is None:
+            self.whose.set_text(JUMPS_NEW)  # for the next one
         self._draw_shifts()
         self.mark()
         self._modes()
@@ -475,7 +482,7 @@ class TwoPhotonPage(QWidget):
         legend = pyqtgraph.LegendItem(colCount=6)
         self.area.addItem(legend, row=0, col=0)
         legend.setFixedHeight(SIZE["control_height"] // 2 + 4)
-        rows = c.n_layers + bool(self.look.matches)
+        rows = c.n_layers + bool(self.look.matches or new is not None)
         for k in range(rows):
             plot = self.area.addPlot(row=k + 1, col=0)
             plot.hideButtons()
@@ -509,11 +516,16 @@ class TwoPhotonPage(QWidget):
                     legend.addItem(points, "Jump")
                 self.mark_points.append(points)
             else:
-                self.match_curves = [plot.plot(pen=plot_pen(j), symbol="o", symbolSize=4, symbolPen=None,
-                                               symbolBrush=plot_pen(j).color()) for j in range(c.n_layers)]
+                for faint in (True, False) if new is not None else (False,):  # saved, new
+                    for j in range(c.n_layers):
+                        pen = plot_pen(j)
+                        color = pen.color()
+                        color.setAlphaF(0.4 if faint else 1)
+                        pen.setColor(color)
+                        self.match_curves.append(plot.plot(pen=pen, symbol="o", symbolSize=4, symbolPen=None, symbolBrush=color))
                 if c.n_layers > 1:
                     legend = plot.addLegend(offset=(10, -2), colCount=c.n_layers)
-                    for j, curve in enumerate(self.match_curves):
+                    for j, curve in enumerate(self.match_curves[-c.n_layers :]):
                         legend.addItem(curve, f"Layer {j + 1}")
             for i, start in enumerate(c.starts[1:]):
                 line = pyqtgraph.InfiniteLine(start + 0.5, pen=_line("border", 1, Qt.PenStyle.DashLine),
@@ -535,23 +547,33 @@ class TwoPhotonPage(QWidget):
         curve.setClipToView(True)
         return curve
 
+    def _marked(self) -> rc.TwoPhotonCheck | rc.NewRegistration:
+        """The registration whose jumps are marked."""
+        return self.new if self.new is not None and self.whose.text() == JUMPS_NEW else self.check
+
     def mark(self) -> None:
-        """Find the jumps of the saved registration with the limit that is set."""
+        """Find the jumps with the limit that is set: of the new registration if there is one, or of the saved one if that is chosen."""
         c = self.check
         if c is None:
             return
-        self.marks = rc.find_jumps(c.dx, c.dy, self.limit.value())
+        self.whose.setVisible(self.new is not None)
+        shown = self._marked()
+        self.marks = rc.find_jumps(shown.dx, shown.dy, self.limit.value())
+        n = int(self.marks.any(axis=0).sum())
+        self.jumps_text.setText("no jumps" if not n else "1 frame" if n == 1 else f"{n} frames")
         for b in (self.previous_button, self.next_button):
             b.setEnabled(bool(self.marks.any()))
         self.scale()
+        self.show_fix()
 
     def scale(self) -> None:
         c = self.check
         if c is None:
             return
+        shown = self._marked()
         for k, plot in enumerate(self.plots[: c.n_layers]):
             keep = ~self.marks[k] if self.normal_range.isChecked() and not self.marks[k].all() else slice(None)
-            values = np.concatenate([c.dx[k][keep, 0], c.dy[k][keep, 0]])
+            values = np.concatenate([shown.dx[k][keep, 0], shown.dy[k][keep, 0]])
             low, high = min(values.min(), -1), max(values.max(), 1)
             plot.setYRange(low, high, padding=0.1)
             found = rc.runs(self.marks[k])
@@ -560,16 +582,23 @@ class TwoPhotonPage(QWidget):
             plot.setYRange(0, 1, padding=0.08)
 
     def draw_match(self) -> None:
-        if self.look is None or not self.look.matches:
+        """Show how well the images fit their template: of the saved registration, and of the new one if there is one."""
+        if self.look is None:
+            return
+        new = self.new
+        known = [self.look.matches.copy() or (new.matches[0] if new is not None else {}), *([new.matches[1]] if new is not None else [])]
+        if not known[0]:
             return
         if not self.match_curves:  # the first values: now there is a plot for them
             self._draw_shifts()
             self.scale()
             return
-        found = sorted(self.look.matches.copy().items())
-        frames = np.array([f for f, _ in found]) + 1
-        for k, curve in enumerate(self.match_curves):
-            curve.setData(frames, np.array([v[k] for _, v in found]))
+        n = self.check.n_layers
+        for i, matches in enumerate(known):
+            found = sorted(matches.items())
+            frames = np.array([f for f, _ in found]) + 1
+            for k, curve in enumerate(self.match_curves[i * n : (i + 1) * n]):
+                curve.setData(frames, np.array([v[k] for _, v in found]))
 
     # ------------------------------------------------------------------ the place in the recording
     def _show_frames(self) -> None:
@@ -678,9 +707,12 @@ class TwoPhotonPage(QWidget):
         kinds = {"good": ("ok", "No fix needed"), "fix": ("warning", "Fix suggested"), "dim": ("warning", "Too dim to register")}
         if new is not None:
             self.verdict.set_status("warning", "New registration, not saved")
-            lines = [f"Layer {k + 1}: match {a:.2f}, was {b:.2f}" for k, (b, a) in enumerate(zip(*new.match, strict=True))]
+            was, now = (rc.find_jumps(x.dx, x.dy, self.limit.value()).sum(axis=1) for x in (c, new))
+            lines = [f"Layer {k + 1}: match {a:.2f}, was {b:.2f}" + (f"\n   {n} frames jump, was {m}" if n or m else "")
+                     for k, (b, a, n, m) in enumerate(zip(new.match[0], new.match[1], now, was, strict=True))]
             worse = [k + 1 for k, (b, a) in enumerate(zip(*new.match, strict=True)) if a < b - 0.01]
-            lines += ["", "Compare the images, saved and new, at a few places." if not worse else
+            lines += ["", "Compare the images, saved and new, at a few places. Those where the saved one jumped are under "
+                      f"\u201c{JUMPS_SAVED}\u201d." if not worse else
                       f"It fits worse in layer {', '.join(map(str, worse))}: compare the images before you save it."]
             if c.has_activity:
                 lines += ["", "ROIs stay where they are. Their activity has to be calculated again after saving."]

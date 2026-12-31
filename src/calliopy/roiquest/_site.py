@@ -253,18 +253,46 @@ class SiteCells:
             self._change(z, [*self.cells[z], *cells])
         return list(range(before, len(self.cells[z])))
 
-    def outline(self, e: int, z: int, row: float, column: float, *, activity: bool = False) -> np.ndarray | None:
-        """The pixels of the cell at a place of an image that is no cell yet; None if there is nothing like one."""
+    def images(self, e: int, z: int) -> list[np.ndarray]:
+        """The mean image of a layer, and its activity map if the file has one."""
         exp = self.experiments[e]
-        px = outline_at((exp.act_map if activity else exp.template)[z], row, column, diameter=self.diameter, pixel=self.pixel,
-                        taken=self.taken(e, z), valid=exp.valid[:, :, z])
+        return [exp.template[z], *([exp.act_map[z]] if len(exp.act_map) > z and np.shape(exp.act_map[z]) == self.shape else [])]
+
+    def outline(self, e: int, z: int, row: float, column: float, also: Sequence[np.ndarray] = ()) -> np.ndarray | None:
+        """The pixels of the cell at a place that is no cell yet, by the mean image and the activity map together.
+
+        A person says that there is a cell: where no outline fits, it is a disk of the usual size. None if there is no room for one,
+        beside the other cells and those in ``also``.
+        """
+        taken = self.taken(e, z)
+        for px in also:
+            px = self.visible(px, e, z)
+            taken[px[:, 0], px[:, 1]] = True
+        free = ~taken & self.experiments[e].valid[:, :, z]
+        at = np.floor([row + 0.5, column + 0.5]).astype(int)
+        if not ((at >= 0) & (at < self.shape)).all() or not free[tuple(at)]:
+            return None
+        px = outline_at(self.images(e, z), row, column, diameter=self.diameter, pixel=self.pixel, taken=~free)
+        if len(px) < MIN_PIXELS or not (px == at).all(1).any():
+            r, c = np.ogrid[: self.shape[0], : self.shape[1]]
+            px = np.argwhere(((r - row) ** 2 + ((c - column) * self.pixel) ** 2 <= (self.diameter / 2) ** 2) & free)
         return px if len(px) >= MIN_PIXELS else None
+
+    def traces(self, e: int, z: int, which: Iterable[int]) -> dict[int, np.ndarray]:
+        """The activity of cells as it is in the file; without those that have none. Reads the file."""
+        exp = self.experiments[e]
+        if not exp.has_activity:
+            return {}
+        number = {c.key: k for k, c in enumerate(exp.saved[z])} if exp.saved else {}
+        stored = _layers_of(load_mat(exp.path, [_var(var_names(exp.path), "ROIs")]), self.n_layers)[z]
+        found = {k: np.ravel(stored[number[key]].get("activity", ())) for k in which if (key := self.cells[z][k].key) in number}
+        return {k: v for k, v in found.items() if np.isfinite(v).any()}
 
     def suggest(self, z: int, e: int | None = None) -> CellCandidates:
         """Cells that are not in the list yet, the most likely first. Nothing is changed, so this can run in a thread."""
         k = self.first if e is None else e
-        exp = self.experiments[k]
-        return find_cells(exp.template[z], exp.act_map[z] if exp.act_map else None, pixel=self.pixel,
+        exp, images = self.experiments[k], self.images(k, z)
+        return find_cells(images[0], images[1] if len(images) > 1 else None, pixel=self.pixel,
                           taken=self.taken(k, z), valid=exp.valid[:, :, z], min_pixels=MIN_PIXELS)
 
     def delete(self, z: int, which: Iterable[int]) -> None:
@@ -293,6 +321,10 @@ class SiteCells:
         cell = self.cells[z][k]
         by = np.round(np.array([row, column]) - cell.center(e)).astype(int)
         self._edit(z, [k], lambda c: c.changed(e, pixels=c.pixels[e] + by, here=True, match=np.inf))
+
+    def shift(self, z: int, which: Iterable[int], e: int, by: tuple[int, int]) -> None:
+        """Move cells by pixels in one experiment."""
+        self._edit(z, which, lambda c: c.changed(e, pixels=c.pixels[e] + np.array(by), here=True, match=np.inf))
 
     def resize(self, z: int, k: int, by: int) -> None:
         """Make a cell larger or smaller by ``by`` rows of pixels at its edge, in all experiments."""
