@@ -4,7 +4,7 @@ calc_widefield_act,12_Widefield,calc_widefield_act; roi_activity; corner_rois; s
 check_recording_widefield,12_Widefield,,,deferred,,lab infrastructure (database writes / site configuration): out of scope for the public package; see the lab-infrastructure issue
 compare_wid_frames,12_Widefield,compare_wid_frames,calliopy.widefield,ported,,returns a Figure; diverging matplotlib colormap instead of bluewhitered (not in the code base)
 extract_wii_file_platform,12_Widefield,load_wii_data,calliopy.io,elsewhere,,ported earlier with the readers
-get_frame_times_widefield,12_Widefield,frame_times_widefield,calliopy.widefield,ported,,"outputs 1-based aux samples as stored; bug corrected (user decision 2026-12-30), so it differs from MATLAB: times over midnight at the end of a month were off by a month"
+get_frame_times_widefield,12_Widefield,frame_times_widefield,calliopy.widefield,ported,,"outputs 1-based aux samples as stored; bug corrected (user decision 2026-12-30), so it differs from MATLAB: times over midnight at the end of a month were off by a month; no warning if images and camera pulses differ by one (user decision 2026-12-31)"
 inspect_widefield,12_Widefield,,,deferred,,lab infrastructure (database writes / site configuration): out of scope for the public package; see the lab-infrastructure issue; its median division is median_divide_video
 median_divide_video,12_Widefield,median_divide_video,calliopy.widefield,ported,,
 online_retinotopy,12_Widefield,online_retinotopy; online_retinotopy_from_files; plot_online_retinotopy; filter_with_disk_kernel,calliopy.widefield,ported,,last-recorded-stack lookup deferred; crop rectangle is a 0-based argument instead of ginput; returned trigger indices 0-based
