@@ -292,3 +292,27 @@ def test_widefield_two_channels(wsite):  # noqa: F811
         rois[0, k] = MatStruct(indices_ch525=indices, indices_ch610=indices, name=f"r{k}")
     write_adata(wsite.adata_path(300), {"ROIs": tw._as_cell(rois)}, "Save ROIs")
     assert _chain.run_chain(wsite, [300], quiet=0)[300].step == "done"
+
+
+def test_the_testing_version_can_change_the_notes_of_another_program(site, good, monkeypatch):  # noqa: F811
+    """Files of the adata folder that this process has not made are protected, but not the notes of the steps."""
+    from calliopy import protect
+
+    _chain.run_chain(site, [10], quiet=0)
+    lock = _chain._state_file(site, 10).with_suffix(".lock")
+    lock.touch()
+    os.utime(lock, (1, 1))
+    other = site.adata_dir / "other.txt"
+    other.touch()
+    monkeypatch.setattr(protect, "_existing", [])
+    protect.protect_existing(site.adata_dir)
+    _chain.try_again(site, 10)
+    assert _chain._read(_chain._state_file(site, 10))["step"] == "wait" and not lock.exists()
+    with pytest.raises(protect.ProtectedError):
+        other.write_text("x")
+    assert _chain.last_round(site)
+
+
+def test_an_experiment_that_cannot_be_read_does_not_stop_the_others(site, good):  # noqa: F811
+    found = _chain.run_chain(site, [987654, 10], quiet=0)
+    assert found[987654].step == "problem" and found[10].step == "cells"

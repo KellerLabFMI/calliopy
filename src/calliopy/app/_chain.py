@@ -283,11 +283,11 @@ def _copied(site: Site, exp_id: int, files: Mapping[str, int]) -> bool:
 
 
 # ---------------------------------------------------------------------------------- the steps
-def _register(site: Site, exp_id: int, stop) -> None:
+def _register(site: Site, exp_id: int) -> None:
     _dispatch.register_exp(site, exp_id, reg_on_ch=_channel(site, exp_id) or 1)
 
 
-def _judge(site: Site, exp_id: int, stop) -> None:
+def _judge(site: Site, exp_id: int) -> None:
     """Judge a registration, and calculate a better two-photon one if it is bad."""
     path = site.adata_path(exp_id)
     before = file_state(path)
@@ -299,10 +299,10 @@ def _judge(site: Site, exp_id: int, stop) -> None:
         kind = "fix" if bad else "good"
         text = " ".join(f"The images do not match ({p.name}, similarity {p.similarity:.2f})." for p in bad)
     else:
-        found = _regcheck.suggest(site, check, stop=stop)
+        found = _regcheck.suggest(site, check)
         kind, text = found.kind, found.text
         if kind == "fix":
-            new = _regcheck.register_robust(site, check, found.plan, stop=stop)
+            new = _regcheck.register_robust(site, check, found.plan)
             if file_state(path) != before:
                 raise RuntimeError(f"{path.name} was changed during the calculation")
             _keep_suggestion(site, exp_id, new)
@@ -311,7 +311,7 @@ def _judge(site: Site, exp_id: int, stop) -> None:
     write_adata(path, {VERDICT: MatStruct(verdict=kind, text=text)}, JUDGE, settings={"verdict": kind})
 
 
-def _activity(site: Site, exp_id: int, stop) -> None:
+def _activity(site: Site, exp_id: int) -> None:
     from ._twophoton import has_roi_activity
     from ._widefield import calc_widefield_act_exp
 
@@ -321,7 +321,7 @@ def _activity(site: Site, exp_id: int, stop) -> None:
         _dispatch.calc_act(site, exp_id, calc_on_ch=_channel(site, exp_id) or 1, override=has_roi_activity(site.adata_path(exp_id)))
 
 
-def _check(site: Site, exp_id: int, stop) -> None:
+def _check(site: Site, exp_id: int) -> None:
     from ._widefield import _wid_check
 
     path = site.adata_path(exp_id)
@@ -517,10 +517,8 @@ def _advance(site: Site, exp_id: int, quiet: float, stop: Callable[[], bool]) ->
             log.info("exp %d: %s", exp_id, found.step)
             try:
                 with recording(automatic=True):
-                    _RUN[found.step](site, exp_id, stop)
+                    _RUN[found.step](site, exp_id)
             except Exception as err:
-                if stop():
-                    return found
                 log.exception("exp %d: %s failed", exp_id, found.step)
                 state["error"] = f"{found.step}: {err}"
                 if isinstance(err, OSError):  # a file server that is away: not the fault of the experiment
@@ -547,19 +545,20 @@ def run_chain(site: Site, exp_ids: Iterable[int], *, quiet: float = QUIET_S, sto
     quiet
         Seconds for which the raw files must not have changed. The first round only notes their sizes.
     stop
-        Asked between steps, and in long ones; True ends the round.
+        Asked between steps; True ends the round. A step that has begun is finished.
 
     Returns
     -------
     dict
         What comes next for each experiment afterwards; those another computer works on are left out.
     """
+    _note_round(site)
     found: dict[int, Next] = {}
     for e in dict.fromkeys(int(e) for e in exp_ids):
         if stop():
             return found
-        file = _state_file(site, e)
         try:
+            file = _state_file(site, e)
             with _lock(file):
                 state = _read(file)
                 found[e] = _look(site, e, state, quiet)
@@ -570,25 +569,29 @@ def run_chain(site: Site, exp_ids: Iterable[int], *, quiet: float = QUIET_S, sto
             log.exception("exp %d", e)
             found[e] = Next("problem", str(err))
             with contextlib.suppress(OSError, LookupError):
-                _note(site, e, _read(file), found[e])
+                _note(site, e, _read(_state_file(site, e)), found[e])
     waiting: set[int] = set()
     todo = sorted((e for e, n in found.items() if n.automatic), key=lambda e: (_ORDER.index(found[e].step), e))
     while todo:
         for e in todo:
             if stop():
                 return found
+            _note_round(site)
             try:
                 found[e] = _advance(site, e, quiet, stop)
             except _Busy:
                 waiting.add(e)
+            except Exception as err:  # its files or notes cannot be read at this moment: the next round tries it again
+                log.exception("exp %d", e)
+                found[e] = Next("problem", str(err))
         # an experiment may have waited for the first one of its site
         done = set(todo)
         todo = []
         for e, n in list(found.items()):
             if n.step == "wait" and e not in done and e not in waiting and not n.text.startswith(("Stack", "The raw")):
-                again = next_step(site, e)
-                if again.automatic:
-                    todo.append(e)
+                with contextlib.suppress(Exception):  # the next round says it
+                    if next_step(site, e).automatic:
+                        todo.append(e)
         waiting |= set(todo)
     save_records()
     return found
@@ -618,6 +621,16 @@ def to_check(site: Site, user: str = "") -> list[ToCheck]:
         if s.get("step") in PERSON:
             out.append(ToCheck(int(s["exp"]), s["user"], s["mouse"], s["project"], s["step"], s["text"], s["since"]))
     return sorted(out, key=lambda t: (t.since, t.exp_id))
+
+
+def _note_round(site: Site) -> None:
+    _write(site.adata_dir / FOLDER / "last_round.json",
+           {"time": datetime.datetime.now().isoformat(timespec="seconds"), "computer": socket.gethostname()})
+
+
+def last_round(site: Site) -> str:
+    """When :func:`run_chain` last began to work on something, ``YYYY-MM-DDTHH:MM:SS``."""
+    return str(_read(site.adata_dir / FOLDER / "last_round.json").get("time", ""))
 
 
 def is_used(site: Site) -> bool:

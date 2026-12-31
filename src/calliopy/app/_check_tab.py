@@ -52,13 +52,15 @@ class CheckTab(QWidget):
         self.win, self.site = win, win.session.site
         self.entries: list[_chain.ToCheck] = []
         self.checks: dict[int, int] = {}
-        self._user, self._reading = None, False
+        self._user, self._reading, self._ran = None, False, ""
         left = Panel("Waiting for you")
         self.list = qt.TextList()
         self.list.changed.connect(self._show)
         left.body.addWidget(self.list, 1)
         self.count = qt.label("")
         left.body.addWidget(self.count)
+        self.ran = qt.label("")
+        left.body.addWidget(self.ran)
 
         right = Panel("What to do")
         right.setFixedWidth(380)
@@ -123,7 +125,7 @@ class CheckTab(QWidget):
                     before()
                 for e in _chain.to_check(site, user):  # what was done in the window since
                     _chain.look_again(site, e.exp_id)
-                got = user, _chain.to_check(site, user), _chain.unsaved_checks(site, user)
+                got = user, _chain.to_check(site, user), _chain.unsaved_checks(site, user), _chain.last_round(site)
             except Exception as err:  # noqa: BLE001 - shown in the window
                 got = err
             self._read.emit(got)
@@ -138,7 +140,7 @@ class CheckTab(QWidget):
         if isinstance(got, Exception):
             self.win._error("To check", got)
             return
-        user, entries, checks = got
+        user, entries, checks, self._ran = got
         if user != self.user():  # another one was selected meanwhile
             self.reload()
             return
@@ -161,7 +163,8 @@ class CheckTab(QWidget):
     def _show(self) -> None:
         entry, n = self.chosen(), len(self.entries)
         whose = f" of {self._user}" if self._user else ""
-        self.count.setText(f"{n} experiment{'s' * (n != 1)}{whose}" if n else f"No experiment{whose} waits. All others go on by themselves.")
+        self.count.setText(f"{n} experiment{'s' * (n != 1)}{whose}" if n else f"No experiment{whose} waits.")
+        self.ran.setText(f"The automatic steps last ran on {_since(self._ran)}." if self._ran else "")
         self.title.setText(f"Exp {entry.exp_id}, {entry.mouse}" if entry else "")
         self.text.setText(entry.text if entry else "Select an experiment." if n else "")
         self.open_button.setVisible(entry is not None)

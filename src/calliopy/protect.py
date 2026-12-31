@@ -37,6 +37,7 @@ __all__ = ["ProtectedError", "check_write", "keep_changeable", "mark_for_deletio
 log = logging.getLogger(__name__)
 
 RECORDS = "_calliopy_testing"
+_OWN = (RECORDS, "_calliopy_chain")  # folders in which all files are calliopy's own; the second is that of calliopy.app.run_chain
 """Folder in a folder with protected files: which files calliopy has made there."""
 
 DELETE = "-DELETE"
@@ -209,7 +210,7 @@ def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
         _refuse_raw(path)
     for place in _existing:
         name = place.below(keys)
-        if name is None or name.split(os.sep)[0] == RECORDS:
+        if name is None or name.split(os.sep)[0] in _OWN:
             continue
         with _lock:
             if os.path.lexists(path) and not place.ours(name, path):
