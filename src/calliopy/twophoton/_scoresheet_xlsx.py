@@ -841,10 +841,13 @@ def _formula_results(wb, now: datetime.datetime | None) -> dict[str, dict[tuple[
 
 
 def _write_cells(path: Path, cells: Mapping[str, Any],
-                 now: datetime.datetime | None = None) -> None:
+                 now: datetime.datetime | None = None, before: bytes | None = None) -> None:
     """Write cells of the first worksheet and the recomputed results of all formulas, keeping
-    the rest of the workbook. Nothing is written when a formula cannot be computed."""
+    the rest of the workbook. Nothing is written when a formula cannot be computed, or when the
+    file is no longer ``before``, the content from which the cells were chosen."""
     import openpyxl
+
+    before = path.read_bytes() if before is None else before
 
     wb = openpyxl.load_workbook(path, rich_text=True, keep_links=True)
     try:
@@ -858,6 +861,8 @@ def _write_cells(path: Path, cells: Mapping[str, Any],
         try:
             wb.save(tmp)
             store_formula_results(tmp, tmp2, results)
+            if path.read_bytes() != before:
+                raise RuntimeError(f"{path.name} was changed by another program at the same time. Nothing was saved; try again")
             os.replace(tmp2, path)
         finally:
             for t in (tmp, tmp2):
@@ -929,6 +934,8 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
     UnsupportedFormulaError
         A formula of the first sheet uses a function calliopy cannot compute (a
         ``ValueError``); the sheet is left unchanged.
+    RuntimeError
+        Another program has saved the sheet since it was read here; what it saved is kept.
 
     Notes
     -----
@@ -965,6 +972,7 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
     late_messages: list[str] = []
     for sheet in score_sheets:
         path = Path(sheet)
+        before = path.read_bytes()
         xl = read_score_sheet(path, short_date_format=short_date_format, now=now)
         _check_layout(xl, path.name)
         num, txt = xl.num, xl.txt
@@ -995,7 +1003,7 @@ def update_score_sheet(score_sheets: str | os.PathLike | Sequence[str | os.PathL
                                  f"{col}2": _days(obs_date, start)}
         cells.update({f"{col}{r}": v for r, v in rows.items()})
         try:
-            _write_cells(path, cells, now)
+            _write_cells(path, cells, now, before)
         except OSError as err:
             logger.warning("Writing to score sheet %s failed - it might be open (%s)",
                            path.name, err)

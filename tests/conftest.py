@@ -33,9 +33,11 @@ def _protection_of_one_test():
     """What a test protects (each Site does) ends with it. There is no such way in calliopy itself."""
     from calliopy import protect
 
-    raw, existing = protect._raw[:], protect._existing[:]
+    raw, existing, locks = protect._raw[:], protect._existing[:], protect._locks.copy()
     yield
     protect._raw[:], protect._existing[:] = raw, existing
+    protect._locks.clear()
+    protect._locks.update(locks)
 
 
 @pytest.fixture(scope="session")

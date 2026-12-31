@@ -167,13 +167,13 @@ def test_register_runs_beside_the_window(open_window, monkeypatch):
         time.sleep(0.02)
     assert "Now processing an exp" in info_text(win) and not win.busy
     assert state(win, "load") == state(win, "register") == "normal"
-    assert win.job_list.texts() == ["Register data: 1 of 6, AA_1"]
+    assert win.job_list.texts() == ["Register data: 1 of 5, AA_1"]
     gate.set()
     win.wait()
     assert state(win, "register") == "normal" and win.job_list.words()[0].startswith("done ")
-    assert [args[1] for args, _ in rec.calls] == [[10], [20], [30], [32], [40], [50]]
+    assert [args[1] for args, _ in rec.calls] == [[20], [30], [32], [40], [50]]  # exp 10 is locked
     assert rec.calls[0][1] == {"reg_on_ch": 1, "missing": "error", "stop_on_error": True}
-    assert "done: 6 ExpIDs, 0 failed" in info_text(win)
+    assert "done: 5 ExpIDs, 0 failed" in info_text(win)
 
 
 def test_only_selected(open_window, monkeypatch):
@@ -184,7 +184,8 @@ def test_only_selected(open_window, monkeypatch):
     win.exp_list.choose([win.session.exp_ids.tolist().index(e) for e in (50, 10, 30)])
     win.on_exp_ids()
     win.on_register()
-    assert [args[1] for args, _ in rec.calls] == [[10], [30], [50]]
+    assert [args[1] for args, _ in rec.calls] == [[30], [50]]  # exp 10 is locked
+    assert "1 of 3 experiments are left out, because their adata is locked" in info_text(win)
 
 
 def test_a_job_goes_on_after_errors_and_says_which_failed(open_window, monkeypatch):
@@ -198,9 +199,9 @@ def test_a_job_goes_on_after_errors_and_says_which_failed(open_window, monkeypat
     choose(win, exp=30)
     win.on_register()
     assert errors(win)[-1].splitlines() == [
-        "Register data: 2 of 6 experiments failed",
+        "Register data: 2 of 5 experiments failed",
         "exp 20 failed: FileNotFoundError: raw files are missing: S1-T20.lvd", "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd"]
-    assert win.job_list.words()[0].startswith("2 failed") and "done: 6 ExpIDs, 2 failed" in info_text(win)
+    assert win.job_list.words()[0].startswith("2 failed") and "done: 5 ExpIDs, 2 failed" in info_text(win)
     assert "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd" in info_text(win)
 
 
@@ -248,10 +249,10 @@ def test_what_a_step_runs_on(open_window, monkeypatch):
     assert win.dialogs.kinds("questdlg")[-1][2] == ("Only selected (1)", "Only this animal (6)", "All project experiments (7)", "Cancel")
     win.dialogs.q["Check adata"] = "All project experiments (7)"
     win.on_check_adata()
-    assert [args[1] for args, _ in rec.calls[1:]] == [[e] for e in (10, 20, 30, 32, 40, 50, 80)]
+    assert [args[1] for args, _ in rec.calls[1:]] == [[e] for e in (20, 30, 32, 40, 50, 80)]  # exp 10 is locked
     win.dialogs.q["Check adata"] = "Cancel"
     win.on_check_adata()
-    assert len(rec.calls) == 8
+    assert len(rec.calls) == 7
 
 
 def test_load_list_failed_reload(open_window, monkeypatch):
