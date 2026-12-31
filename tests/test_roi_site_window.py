@@ -19,6 +19,7 @@ from test_roi_site import (  # noqa: F401
     centers,
     files,
     first_roi,
+    image,
     made,
     moved,
     with_activity,
@@ -364,3 +365,53 @@ def test_the_progress_says_what_is_missing_and_when_all_is_done(open_site):
     assert win.layer_list.words()[0] == "Done" and win.overall.text() == "Ready to save."
     win.save()
     assert "done and saved" in win.overall.text() and win.progress.value() == win.progress.maximum()
+
+
+@pytest.fixture
+def two_channels(files):  # noqa: F811
+    """The second channel has every second cell more, and each recording has two files, one of them without this channel."""
+    for day, (_, path) in enumerate(files):
+        bright = image(day, 2)
+        bright[:, : W // 2] = 200 + 10 * np.random.default_rng(day).standard_normal((H, W // 2))  # its cells are on the right only
+        update_mat(path, {"template_sec": cell([np.stack([bright, np.full((H, W), np.nan)], axis=2)]), "act_map_sec": cell([image(day, 3)])})
+    return files
+
+
+def test_two_channels_have_the_same_cells(two_channels, open_site):
+    win = open_site()
+    assert win.site.n_channels == 2 and win.site.channel == 0 and win.channel_bar.isVisibleTo(win)
+    first = win.picture.values.copy()
+    win.click(*centers()[0])
+    win.other_channel()
+    assert win.look_at.text() == "Channel 2" and win.site.channel == 0 and "channel 2" in win.picture.layout().itemAt(0).widget().text()
+    assert not np.array_equal(win.picture.values, first) and len(win.site.cells[0]) == 1
+    win.select_on.setCurrentIndex(1)
+    win.use_channel(1)
+    offered = win._offered()
+    assert len(offered) > 5 and np.mean([px[:, 1].mean() > W // 2 - 10 for px in offered]) > 0.8  # found on the second channel
+    win.take_suggested()
+    assert [c.channel for c in win.site.cells[0]] == [0] + [1] * len(offered)
+    win.show_page(1)
+    win.grab()
+    win.rest_right()
+    win.save()
+    assert first_roi(two_channels[1][1], 0)["channel"] == 1 and first_roi(two_channels[1][1], 1)["channel"] == 2
+    again = open_site()
+    assert again.site.channel == 1 and [c.channel for c in again.site.cells[0]] == [c.channel for c in win.site.cells[0]]
+
+
+def test_one_recording_without_the_second_channel(two_channels, made, open_site):  # noqa: F811
+    from calliopy.io import delete_mat_variables
+
+    delete_mat_variables(two_channels[2][1], ["template_sec", "act_map_sec"])
+    win = open_site()
+    assert win.site.n_channels == 1 and not win.channel_bar.isVisibleTo(win) and "second channel" in win.site.messages[0]
+
+
+def test_cells_are_followed_to_a_new_day_by_the_channel_they_were_selected_on(two_channels):
+    site = _site.read_site(two_channels[:2], 2 * RADIUS)
+    site.channel = 1
+    site.add(0, site.placed(0, 0, [p for p in site.suggest(0, 0).pixels[:5]]))
+    site.save(lambda path, variables, step: update_mat(path, variables))
+    new = _site.read_site(two_channels, 2 * RADIUS)
+    assert (0, 0, 2, 1) in new._maps and (0, 0, 2, 0) not in new._maps and new.channel == 1

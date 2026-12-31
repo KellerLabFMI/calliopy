@@ -5,6 +5,9 @@ every experiment, so cell ``k`` is the same cell in all files. It can be marked 
 has the ROI field ``present`` = 0 and its activity is NaN. ``doubtful`` = 1 says that a person should still look whether it is the
 same cell. Files without these fields are read as 1 and 0.
 
+Files with two channels have one list of cells for both, because they have the same registration. The ROI field ``channel`` (1 or 2, missing = 1)
+says on which one a cell was selected; that one is used to follow it.
+
 Nothing here needs a person: :func:`select_automatically` finds the cells of a new site and follows them.
 
 Positions are 0-based ``(row, column)`` pixels; what is stored in the files keeps MATLAB's 1-based indices.
@@ -58,7 +61,7 @@ USUAL_DIAMETER = 0.033
 """Diameter of a cell by the height of the image, until there are cells to measure."""
 MIN_PIXELS = 20
 _TRACES = ("activity", "activity_fissa_corrected")
-_OWN = ("indices", "shift", "type", "present", "doubtful", *_TRACES)
+_OWN = ("indices", "shift", "type", "present", "doubtful", "channel", *_TRACES)
 
 
 class SiteProblem(RuntimeError):
@@ -78,6 +81,8 @@ class Cell:
     checked: bool = False
     """A person has looked at all days."""
     tag: float = 0.0
+    channel: int = 0
+    """The channel (0-based) on whose images it was selected; its pixels are for both."""
     key: int = field(default_factory=itertools.count().__next__)
     """Stays the same when the cell is changed."""
 
@@ -120,6 +125,8 @@ class Experiment:
     """The file has ROIs, but they are not those of the other files."""
     written: int = 0
     """When the file was changed last."""
+    second: tuple[list[np.ndarray], list[np.ndarray]] | None = None
+    """``template`` and ``act_map`` of the second channel, which has the same registration; None if the file has none."""
     indices: list[list[list[float]]] = field(default_factory=list)
     """The pixels of the ROIs in the file, to see whether something else has changed them."""
 
@@ -155,7 +162,9 @@ class SiteCells:
         if not self.diameter:
             found = [c.pixels[self.first] for layer in self.cells for c in layer]
             self.diameter = typical_diameter(found, self.pixel) or USUAL_DIAMETER * self.shape[0]
-        self._maps: dict[tuple[int, int, int], DayMap] = {}
+        self.channel = 0
+        """The channel (0-based) on whose images cells are suggested, outlined and followed."""
+        self._maps: dict[tuple[int, int, int, int], DayMap] = {}
         self._undo: list[list[list[Cell]]] = []
         self._redo: list[list[list[Cell]]] = []
 
@@ -167,6 +176,11 @@ class SiteCells:
     @property
     def n_layers(self) -> int:
         return len(self.cells)
+
+    @property
+    def n_channels(self) -> int:
+        """2 if every experiment has images of a second channel."""
+        return 2 if all(e.second is not None for e in self.experiments) else 1
 
     @property
     def first(self) -> int:
@@ -245,29 +259,30 @@ class SiteCells:
         self.cells = here.pop()
         return True
 
-    def day_map(self, z: int, ref: int, e: int) -> DayMap:
+    def day_map(self, z: int, ref: int, e: int, channel: int | None = None) -> DayMap:
         """The deformation of a layer from one experiment to another. Takes a second when it is needed first."""
-        key = (z, ref, e)
+        channel = self.channel if channel is None else channel
+        key = (z, ref, e, channel)
         if key not in self._maps:
-            self._maps[key] = DayMap(self.experiments[ref].template[z], self.experiments[e].template[z],
+            self._maps[key] = DayMap(self.images(ref, z, channel)[0], self.images(e, z, channel)[0],
                                      diameter=self.diameter, pixel=self.pixel)
         return self._maps[key]
 
     def placed(self, z: int, ref: int, outlines: Sequence[np.ndarray], to: Iterable[int] | None = None,
-               base: Sequence[Cell] | None = None) -> list[Cell]:
+               base: Sequence[Cell] | None = None, channel: int | None = None) -> list[Cell]:
         """Cells with these pixels in experiment ``ref``, found in the experiments ``to`` (all others if None).
 
-        ``base``: the same cells as they are; what is not in ``to`` stays. Nothing is changed, so this can run in a thread.
+        ``base``: the same cells as they are; what is not in ``to`` stays. ``channel``: whose images are used, else ``self.channel``. Nothing is changed, so this can run in a thread.
         """
-        n = len(self.experiments)
+        n, channel = len(self.experiments), self.channel if channel is None else channel
         targets = [e for e in range(n) if e != ref] if to is None else [e for e in to if e != ref]
         out = list(base) if base is not None else [
-            Cell((px,) * n, (True,) * n, (np.inf,) * n) for px in outlines]
+            Cell((px,) * n, (True,) * n, (np.inf,) * n, channel=channel) for px in outlines]
         if not out:
             return out
         centers = np.array([px.mean(0) for px in outlines])
         for e in targets:
-            found = self.day_map(z, ref, e).follow(centers)
+            found = self.day_map(z, ref, e, channel).follow(centers)
             step = np.hypot(*((found.displacement - found.surround) * (1, self.pixel)).T) / self.diameter
             contrast = found.contrast[:, 1] / np.maximum(found.contrast[:, 0], 0.1)
             match = np.min([found.similarity / LEAST_SIMILAR, contrast / LEAST_CONTRAST, MOST_STEP / np.maximum(step, 1e-3)], axis=0)
@@ -286,10 +301,11 @@ class SiteCells:
             self._change(z, [*self.cells[z], *cells])
         return list(range(before, len(self.cells[z])))
 
-    def images(self, e: int, z: int) -> list[np.ndarray]:
-        """The mean image of a layer, and its activity map if the file has one."""
+    def images(self, e: int, z: int, channel: int | None = None) -> list[np.ndarray]:
+        """The mean image of a layer, and its activity map if the file has one. ``channel``: 0 or 1, else ``self.channel``."""
         exp = self.experiments[e]
-        return [exp.template[z], *([exp.act_map[z]] if len(exp.act_map) > z and np.shape(exp.act_map[z]) == self.shape else [])]
+        mean, act = exp.second if (self.channel if channel is None else channel) == 1 and exp.second is not None else (exp.template, exp.act_map)
+        return [mean[z], *([act[z]] if len(act) > z and np.shape(act[z]) == self.shape else [])]
 
     def outline(self, e: int, z: int, row: float, column: float, also: Sequence[np.ndarray] = ()) -> np.ndarray | None:
         """The pixels of the cell at a place that is no cell yet, by the mean image and the activity map together.
@@ -444,6 +460,8 @@ class SiteCells:
                 index = np.sort(px[:, 0] + px[:, 1] * self.shape[0]) + 1.0
                 roi = MatStruct(indices=index.reshape(-1, 1), shift=(np.round(by) - common).reshape(1, 2), type=float(c.tag),
                                 present=float(c.here[e]), doubtful=float(c.doubts()[e]))
+                if self.n_channels > 1:
+                    roi["channel"] = c.channel + 1.0
                 roi.update({k: v for k, v in old.items() if k not in _OWN})
                 if traces is not None:
                     source = traces[z][number[c.key]]
@@ -498,17 +516,22 @@ def read_experiment(exp_id: int, path: Path) -> Experiment:
     names = var_names(path)
     if "template" not in names or not {"dx", "dy"} <= names:
         raise SiteProblem("no two-photon images")
-    wanted = [n for n in ("template", "act_map", "dx", "dy") if n in names]
+    wanted = [n for n in ("template", "act_map", "template_sec", "act_map_sec", "dx", "dy") if n in names]
     if _has_var(names, "ROIs"):
         wanted.append(_var(names, "ROIs"))
     m = load_mat(path, wanted)
     template = [np.asarray(t, float) for t in _cells(m["template"])]
     act = [np.asarray(t, float) for t in _cells(m["act_map"])] if "act_map" in m else []
+    mean2, act2 = ([np.asarray(t, float) for t in _cells(m[n])] if n in m else [] for n in ("template_sec", "act_map_sec"))
+    # one plane for each recorded file; NaN for a file without this channel
+    mean2 = [t if t.ndim == 2 else np.nanmean(t, axis=2) for t in mean2 if t.ndim in (2, 3)]
+    second = (mean2, act2) if len(mean2) == len(template) and all(t.shape == template[0].shape for t in mean2) else None
     valid = valid_area(m["dx"], m["dy"], template[0].shape) if "dx" in m and "dy" in m else np.ones((*template[0].shape, len(template)), bool)
     rois = _layers_of(m, len(template))
     active = any("activity" in s and np.size(s["activity"]) for layer in rois for s in layer)
     stored = [[{k: v for k, v in s.items() if k not in _TRACES} for s in layer] for layer in rois]
-    return Experiment(exp_id, path, template, act, valid, stored, has_activity=active, follows=not any(stored), written=written, indices=_indices(stored))
+    return Experiment(exp_id, path, template, act, valid, stored, has_activity=active, follows=not any(stored), written=written, second=second,
+                      indices=_indices(stored))
 
 
 def _pixels(roi: Mapping[str, Any], rows: int) -> np.ndarray:
@@ -552,18 +575,38 @@ def build_site(experiments: list[Experiment], diameter: float = 0.0) -> SiteCell
                 at.append(px if len(px) else own)
                 here.append(bool(len(px)) and _number(s.get("present"), 1.0) != 0)
                 match.append(0.0 if _number(s.get("doubtful"), 0.0) else np.inf)
-            layer.append(Cell(tuple(at), tuple(here), tuple(match), tag=_number(roi.get("type"), 0.0)))
+            layer.append(Cell(tuple(at), tuple(here), tuple(match), tag=_number(roi.get("type"), 0.0),
+                              channel=int(_number(roi.get("channel"), 1.0) == 2)))
         cells.append(layer)
     for exp in experiments:
         if not exp.follows:
             exp.saved = [list(layer) for layer in cells]
-    return SiteCells(experiments, cells, diameter, messages, left_out)
+    site = SiteCells(experiments, cells, diameter, messages, left_out)
+    if site.n_channels == 1:
+        site.cells = cells = [[dataclasses.replace(c, channel=0) for c in layer] for layer in cells]
+        for exp in experiments:
+            exp.saved = [list(layer) for layer in cells] if exp.saved else exp.saved
+        if single := [str(e.exp_id) for e in experiments if e.second is None] if any(e.second is not None for e in experiments) else []:
+            messages.append(f"Exp {', '.join(single)} has no images of a second channel, so only channel 1 can be used for this site.")
+    else:
+        on = [c.channel for layer in cells for c in layer]
+        site.channel = int(sum(on) > len(on) / 2)
+    return site
 
 
 def follow_new_days(site: SiteCells) -> list[list[Cell]]:
     """The cells of each layer, placed in the experiments whose files have no ROIs. Can run in a thread."""
     to = [k for k, e in enumerate(site.experiments) if e.follows]
-    return [site.placed(z, site.first, [c.pixels[site.first] for c in layer], to, layer) for z, layer in enumerate(site.cells)]
+    out = []
+    for z, layer in enumerate(site.cells):
+        new = list(layer)
+        for channel in {c.channel for c in layer}:
+            which = [k for k, c in enumerate(layer) if c.channel == channel]
+            found = site.placed(z, site.first, [layer[k].pixels[site.first] for k in which], to, [layer[k] for k in which], channel)
+            for k, c in zip(which, found, strict=True):
+                new[k] = c
+        out.append(new)
+    return out
 
 
 def read_site(files: Sequence[tuple[int, Path]], diameter: float = 0.0) -> SiteCells:

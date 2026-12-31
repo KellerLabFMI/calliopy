@@ -75,6 +75,7 @@ MAP_HEIGHT = 170  # pixels on the screen
 LEFT, EDGE = 110, 5  # width of what is left of the images, and space around the rows
 PINK = 3  # of the plot colours, for suggested cells: no other outline and no status has it
 TEMPLATE, EVEN, MIXED, ACTIVITY = "Mean image", "Mean image, even brightness", "Mean image and activity map mixed", "Activity map"
+CHANNELS = ("Channel 1", "Channel 2")
 DOUBTFUL, ALL, PARTIAL = "To check", "All cells", "Not on all days"
 TILE, WIDEST, STRIP, TILES = 132, 170, 24, 8  # pixels of the small images, at least and at most, and of the answers below; rows
 """Size of a small image on the screen, and rows on a page."""
@@ -410,6 +411,7 @@ class SiteWindow(qt.Window):
         self.pending: list[tuple[int, int, np.ndarray]] = []  # layer, day and pixels of cells that are being followed
         self.site: SiteCells | None = None
         self.day = self.layer = 0
+        self.shown_channel = 0  # what is looked at; site.channel is the one that cells are selected on
         self.chosen: set[int] = set()
         self.without_cells: set[int] = set()  # layers in which there are none, as the person said
         self.suggested: dict[int, CellCandidates] = {}
@@ -417,8 +419,8 @@ class SiteWindow(qt.Window):
         self.rows: list[int] = []
         self._corrected: set[int] = set()  # keys of cells that stay in the list until the person says that the row is right
         self._middles: dict[tuple[int, int], np.ndarray] = {}  # key and day: what the small image shows stays, only the outline moves
-        self._images: dict[tuple[int, int, str], np.ndarray] = {}
-        self._levels: dict[tuple[int, int, str], tuple[float, float]] = {}
+        self._images: dict[tuple[int, int, int, str], np.ndarray] = {}
+        self._levels: dict[tuple[int, int, int, str], tuple[float, float]] = {}
         self._pool = ThreadPoolExecutor(1, "roi-site")
         self._waiting: list[tuple[Future, Callable[[Any], None], str, Callable[[], None]]] = []
         self._build()
@@ -441,6 +443,16 @@ class SiteWindow(qt.Window):
         set_kind(bar, "bar")
         line = QHBoxLayout(bar)
         line.addWidget(self.title_text)
+        self.select_on, self.look_at = qt.Choice(CHANNELS), qt.Choice(CHANNELS)
+        self.select_on.picked.connect(lambda _: self.use_channel(self.select_on.currentIndex()))
+        self.look_at.picked.connect(lambda _: self.show_channel(self.look_at.currentIndex()))
+        self.channel_bar = QWidget()
+        choices = qt.row(qt.label("Select cells on"), self.select_on, qt.label("Show (C)"), self.look_at)
+        choices.setContentsMargins(SIZE["gap"], 0, 0, 0)
+        self.channel_bar.setLayout(choices)
+        self.channel_bar.setToolTip("Both channels have the same ROIs. New cells are suggested, outlined and followed by the images of the first choice.")
+        self.channel_bar.hide()
+        line.addWidget(self.channel_bar)
         line.addStretch(1)
         for part in (self.state, self.walk_button, self.undo_button, self.save_button):
             line.addWidget(part)
@@ -505,7 +517,7 @@ class SiteWindow(qt.Window):
                           ("-", lambda: self.resize_cell(-1)), ("Escape", lambda: self.choose(set())), ("Return", self.row_right), ("Enter", self.row_right),
                           ("Up", lambda: self.arrow(-1, 0)), ("Down", lambda: self.arrow(1, 0)), ("Left", lambda: self.arrow(0, -1)),
                           ("Right", lambda: self.arrow(0, 1)), ("Ctrl+A", self.choose_all), ("O", self.pen_button.click),
-                          ("Space", self.blink), ("N", self.toggle_here)):
+                          ("Space", self.blink), ("N", self.toggle_here), ("C", self.other_channel)):
             QShortcut(QKeySequence(keys), self, lambda act=act: act() if self.isEnabled() else None)
 
     def _select_page(self) -> QWidget:
@@ -683,6 +695,10 @@ class SiteWindow(qt.Window):
             self.site = site
             ids = [e.exp_id for e in site.experiments]
             self.day = ids.index(shown) if shown in ids and any(site.cells) else site.first
+            self.channel_bar.setVisible(site.n_channels > 1)
+            self.shown_channel = site.channel
+            for box in (self.select_on, self.look_at):
+                box.setCurrentIndex(site.channel)
             for text in site.messages:
                 self.problem("Files", text)
             self._make_tiles()
@@ -870,19 +886,42 @@ class SiteWindow(qt.Window):
             self.list_rows()
         self.show_guide()
 
+    def use_channel(self, channel: int) -> None:
+        """Select cells by the images of this channel, and show it."""
+        if self.site is None or channel == self.site.channel:
+            return
+        self.site.channel = channel
+        self.suggested.clear()
+        self.show_channel(channel)
+        self.suggest()
+
+    def show_channel(self, channel: int) -> None:
+        """Look at a channel. The cells are the same on both."""
+        self.shown_channel = channel
+        self.look_at.setCurrentIndex(channel)
+        self.refresh()
+
+    def other_channel(self) -> None:
+        if self.site is not None and self.site.n_channels > 1:
+            self.show_channel(1 - self.shown_channel)
+
+    def levels_of(self, e: int, z: int, kind: str) -> tuple[float, float]:
+        self.image_of(e, z, kind)
+        return self._levels[e, z, self.shown_channel, kind]
+
     def image_of(self, e: int, z: int, kind: str) -> np.ndarray:
-        """An image as it is shown; kept, because the even brightness takes a moment."""
-        key = (e, z, kind)
+        """An image of the channel that is shown; kept, because the even brightness takes a moment."""
+        key = (e, z, self.shown_channel, kind)
         if key not in self._images:
-            exp, images = self.site.experiments[e], self.site.images(e, z)
+            images = self.site.images(e, z, self.shown_channel)
             if kind == ACTIVITY and len(images) > 1:
                 im = images[1]
             elif kind == MIXED:
                 im = mixture(images, self.site.diameter, self.site.pixel)
             elif kind == EVEN:
-                im = filter_template(exp.template[z], default_filter_size(self.site.shape))
+                im = filter_template(images[0], default_filter_size(self.site.shape))
             else:
-                im = exp.template[z]
+                im = images[0]
             self._images[key], self._levels[key] = im, limits(im)
         return self._images[key]
 
@@ -891,16 +930,18 @@ class SiteWindow(qt.Window):
         site, key = self.site, (self.day, self.layer, self.kind.text())
         im = self.image_of(*key)
         self.picture.set_values(im)
-        self.picture.set_levels(*self._levels[key])
+        self.picture.set_levels(*self.levels_of(*key))
         where = f"Day {self.day + 1}, exp {site.experiments[self.day].exp_id}, layer {self.layer + 1}"
-        self.picture.layout().itemAt(0).widget().setText(where)
-        has_map = len(site.images(self.day, self.layer)) > 1
+        channel = f", channel {self.shown_channel + 1}" if site.n_channels > 1 else ""
+        self.picture.layout().itemAt(0).widget().setText(where + channel)
+        self.second.layout().itemAt(0).widget().setText(f"Activity map{channel}")
+        has_map = len(site.images(self.day, self.layer, self.shown_channel)) > 1
         self.beside_box.setEnabled(has_map)
         self.second.setVisible(has_map and self.beside_box.isChecked())
         self.picture.fill_place()
         if self.second.isVisibleTo(self):
             self.second.set_values(self.image_of(self.day, self.layer, ACTIVITY))
-            self.second.set_levels(*self._levels[self.day, self.layer, ACTIVITY])
+            self.second.set_levels(*self.levels_of(self.day, self.layer, ACTIVITY))
             self._same_part(self.picture, self.second)
         self.draw_cells()
 
@@ -966,12 +1007,13 @@ class SiteWindow(qt.Window):
     def suggest(self) -> None:
         """Look for cells in this layer, beside the window."""
         z, e, site = self.layer, self.day, self.site
+        channel = site.channel
         if z in self.suggested:
             return
         self.suggest_state.set_status("active", "Looking for cells")
 
         def done(found: CellCandidates) -> None:
-            if e != self.day:
+            if e != self.day or channel != site.channel:
                 return
             self.suggested[z] = found
             if z == self.layer:
@@ -1181,7 +1223,7 @@ class SiteWindow(qt.Window):
         for e, day in enumerate(self.maps):
             self.map_grid.setColumnMinimumWidth(e + 1, size)
             im = self.image_of(e, z, EVEN)
-            day.show_day((e, z), im, self._levels[e, z, EVEN], site.pixel, site.shifts(z, e), None if now is None else now.center(e), site.diameter, size)
+            day.show_day((e, z, self.shown_channel), im, self.levels_of(e, z, EVEN), site.pixel, site.shifts(z, e), None if now is None else now.center(e), site.diameter, size)
         self.rows_widget.row = None if now is None else self.row - start + 1
         self.rows_widget.update()
         for r in range(TILES):
@@ -1196,7 +1238,7 @@ class SiteWindow(qt.Window):
                 im = self.image_of(e, z, EVEN)
                 middle = self._middles.setdefault((c.key, e), c.center(e))
                 near = [o.pixels[e] for i, o in enumerate(cells) if i != k and np.abs((o.center(e) - middle) * (1, site.pixel)).max() < 2 * half]
-                tile.show_cell(k, e, im, self._levels[e, z, EVEN], middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e], size)
+                tile.show_cell(k, e, im, self.levels_of(e, z, EVEN), middle, half, site.pixel, c.pixels[e], near, c.here[e], c.doubts()[e], size)
         self.right_button.setEnabled(bool(self.rows))
         self.drop_button.setEnabled(bool(self.rows))
         self.rest_button.setEnabled(self.which.text() == DOUBTFUL and bool(self.rows))
