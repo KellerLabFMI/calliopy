@@ -3,7 +3,8 @@
 The calliope hummingbird has the name of the muse. As in the symbol of pyRIS everything is a stiff line that
 turns about a pin: the feathers of each wing, whose pins lie along its arm. The outer feather is the longest
 and forms the front edge, the others get shorter towards the body. The wings slope down at first, open and
-beat once, the front edge ahead and the other feathers after it. At the end they beat once more and fold down again.
+beat once, the front edge ahead and the other feathers after it. At the end they rise
+once more, and the stroke down gets slower until they are folded again.
 
 This module is not in :mod:`calliopy.app`, because it has to be there before that is loaded, which takes longest.
 """
@@ -38,7 +39,7 @@ FOLDED, FOLDED_FAN = -45, 47  # the same at the start and the end: still spread,
 SIDE = 320  # px on the screen
 PICTURE = 16  # ms from one picture to the next
 SIZES = 16, 24, 32, 48, 64, 128, 256  # px of the pictures in calliopy.ico
-FADE, STILL, OPENING, FOLDING, OPEN = 120, 60, 1400, 1500, 300  # ms: comes up, stands still, opens or folds, stays open if it opened, goes
+FADE, STILL, OPENING, FOLDING, OPEN = 120, 60, 1400, 1200, 300  # ms: comes up, stands still, opens or folds, stays open if it opened, goes
 
 
 @cache
@@ -54,6 +55,9 @@ def feathers(small: bool = False) -> list[tuple[float, float, float]]:
 
 def _smooth(x: float) -> float:
     return (1 - math.cos(math.pi * min(max(x, 0), 1))) / 2
+
+
+RAISED = 0.3  # time within the beat at which the wings are highest
 
 
 def _beat(time: float) -> float:
@@ -119,7 +123,7 @@ def save_icon(path: str | PathLike, sizes: Sequence[int] = SIZES) -> None:
 
 
 class Film(QtWidgets.QWidget):
-    """The wings opening and beating once, or when ``closing`` beating once and folding.
+    """The wings opening and beating once, or when ``closing`` rising once and folding.
 
     A small window without a frame. A click ends it.
     """
@@ -154,7 +158,8 @@ class Film(QtWidgets.QWidget):
         picture = QtGui.QPicture()
         p = QtGui.QPainter(picture)
         if closing:
-            paint_symbol(p, 1 - _smooth((progress - 0.6) / 0.4), 1.1 * progress / 0.73)
+            down = max(progress - 0.25, 0) / 0.75
+            paint_symbol(p, 1 - _smooth(down**0.6), RAISED * min(progress / 0.25, 1))  # fast at first, then ever slower
         else:
             paint_symbol(p, _smooth(progress / 0.45), 1.1 * max(progress - 0.2, 0) / 0.8)
         p.end()
