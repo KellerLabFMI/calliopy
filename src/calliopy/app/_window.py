@@ -72,6 +72,8 @@ from ._session import (
     SAVE,
     TAB_FUNCTIONS,
     CalliopySession,
+    ExpGroupCode,
+    code_name,
     exp_group_codes,
 )
 from ._site import SaveReport, Site
@@ -1281,21 +1283,29 @@ class CalliopyWindow(qt.Window):
             answer = self.ask_code(self, project, len(ids), codes, chosen)
             if answer is None:
                 return
-            code, new = answer
-            if new or code and not next(c for c in codes if c.code == code).defined:
-                define(codes, code)
-            else:
-                self.check_and_save(CODE_TITLE, "set_exp_group_code", {"exp_ids": ids, "code": code}, self.reload_experiments)
-
-        def define(codes, code):
-            form = self.ask_definition(self, project, codes, code)
-            if form is None:
-                read(code)
+            code, change = answer
+            if change or code and not next(c for c in codes if c.code == code).defined:
+                self.define_code(project, codes, code, read)
                 return
-            again = lambda: read(form["code"])
-            self.check_and_save("Define exp group code", "define_exp_group_code", form, again, again)
+            form = {"projectid": project, "exp_ids": ids, "code": code}
+            self.check_and_save(CODE_TITLE, "set_exp_group_code", form, self.reload_experiments,
+                                entered=[("Exp group code", code_name(project, code) or "none")])
 
         read()
+
+    def define_code(self, project: str, codes: Sequence[ExpGroupCode], code: str, then: Callable[[str], None]) -> None:
+        """Ask what a new code (``code`` empty) or one without a definition stands for, or for another description, and save it.
+
+        ``then(code)`` runs at the end, also when it was given up.
+        """
+        form = self.ask_definition(self, project, codes, code)
+        if form is None:
+            then(code)
+            return
+        again = lambda: then(form["code"])
+        known = any(c.code == code and c.defined for c in codes)
+        title, function = ("Change exp group code", "reword_exp_group_code") if known else ("Define exp group code", "define_exp_group_code")
+        self.check_and_save(title, function, form, again, again)
 
     def _set_status(self, title: str, status: int | None) -> None:
         form = {"status": {e: status for e in self.session.selected_exp_ids.tolist()}}

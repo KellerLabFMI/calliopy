@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -18,17 +19,20 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
-from ..labstyle import SIZE
+from ..labstyle import COLOR, SIZE
+from ._session import code_name, code_number
 
 if TYPE_CHECKING:
     from ._metafiles import Experiment
     from ._session import ExpGroupCode
 
-__all__ = ["CODE_TIP", "CODE_TITLE", "ask_code", "ask_definition", "ask_experiments"]
+__all__ = ["CODE_TIP", "CODE_TITLE", "CodeTable", "ask_code", "ask_definition", "ask_experiments", "edit_text"]
 
 CODE_TITLE = "Set exp group code"
 CODE_TIP = "Experiments with the same code are analyzed together, including their controls."
-NO_CODE = "No code"
+TBD = "TBD"
+TBD_TIP = "In use, but nobody has said yet what it stands for"
+DEFINE, REWORD = "Define", "Change description"
 EVERY_MOUSE = "All mice"
 
 
@@ -49,44 +53,103 @@ def _buttons(layout: QVBoxLayout, *parts: QWidget) -> None:
     layout.addLayout(line)
 
 
+class CodeTable(QTreeWidget):
+    """The exp group codes of a project: what each stands for and how many experiments have it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setRootIsDecorated(False)
+        qt.quiet_selection(self)
+        self.setHeaderLabels(["Code", "Stands for", "Experiments"])
+        header = self.header()
+        header.setStretchLastSection(False)
+        for column, mode in enumerate((QHeaderView.ResizeMode.ResizeToContents, QHeaderView.ResizeMode.Stretch,
+                                       QHeaderView.ResizeMode.ResizeToContents)):
+            header.setSectionResizeMode(column, mode)
+        self.codes: list[ExpGroupCode] = []
+
+    def fill(self, project: str, codes: Sequence[ExpGroupCode]) -> None:
+        self.clear()
+        self.codes = list(codes)
+        for c in codes:
+            words = " ".join(c.description.split())
+            item = QTreeWidgetItem([code_name(project, c.code), words if c.defined else TBD, str(c.experiments)])
+            item.setToolTip(1, c.description if c.defined else TBD_TIP)
+            item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if not c.defined:
+                item.setForeground(1, QColor(COLOR["warning"]))
+            self.addTopLevelItem(item)
+
+    @property
+    def chosen(self) -> ExpGroupCode | None:
+        rows = [self.indexOfTopLevelItem(item) for item in self.selectedItems()]
+        return self.codes[rows[0]] if rows else None
+
+    def choose(self, code: str) -> None:
+        """Select ``code``, or nothing if it is not in the list."""
+        self.clearSelection()
+        for c, item in zip(self.codes, map(self.topLevelItem, range(len(self.codes)))):
+            if c.code == code:
+                self.setCurrentItem(item)
+
+
 def ask_code(parent: QWidget, project: str, count: int, codes: Sequence[ExpGroupCode], chosen: str = "") -> tuple[str, bool] | None:
-    """Which code the experiments get: ``(code, False)``, with ``''`` for none, or ``('', True)`` to define a new one.
+    """Which code the experiments get: ``(code, False)``, with ``''`` for none. ``(code, True)`` to change what ``code``
+    stands for first, or with ``''`` to define a new one.
 
     None if it was closed. A code without a definition can be picked; the caller asks for the definition then.
     """
     top, layout = _dialog(parent, CODE_TITLE, f"Which code do the {count} selected experiments of {project} get? {CODE_TIP}"
                           if count != 1 else f"Which code does the selected experiment of {project} get? {CODE_TIP}")
-    box = qt.TextList()
-    box.fill([f"{c.code}   {' '.join(c.description.split()) or '(no description)'}   ({c.experiments} experiment{'s' * (c.experiments != 1)})"
-              for c in codes] + [NO_CODE], [("", "") if c.defined else ("not defined yet", "warning") for c in codes])
-    names = [c.code for c in codes]
-    box.choose([names.index(chosen)] if chosen in names else [])
-    layout.addWidget(box, 1)
-    new = []
+    table = CodeTable()
+    table.fill(project, codes)
+    table.choose(chosen)
+    layout.addWidget(table, 1)
+    answer = []
 
-    def define():
-        new.append(True)
+    def close(code, change=False):
+        answer.append((code, change))
         top.accept()
 
-    ok = qt.button("Continue", top.accept, "primary")
-    _buttons(layout, qt.button("Define a new code", define), qt.button("Cancel", top.reject, "quiet"), ok)
-    ok.setEnabled(bool(box.chosen()))
-    box.itemSelectionChanged.connect(lambda: ok.setEnabled(bool(box.chosen())))
-    top.resize(620, 420)
-    if top.exec() != QDialog.DialogCode.Accepted:
-        return None
-    return ("", True) if new else ([*names, ""][box.chosen()[0]], False)
+    ok = qt.button("Continue", lambda: close(table.chosen.code), "primary")
+    edit = qt.button(DEFINE, lambda: close(table.chosen.code, True))
+    line = QHBoxLayout()
+    for part in (qt.button("New code", lambda: close("", True)), edit, qt.button("No code", lambda: close(""))):
+        line.addWidget(part)
+    line.addStretch(1)
+    for part in (qt.button("Cancel", top.reject, "quiet"), ok):
+        line.addWidget(part)
+    layout.addLayout(line)
+
+    def update():
+        ok.setEnabled(table.chosen is not None)
+        edit.setEnabled(table.chosen is not None)
+        edit.setText(edit_text(table.chosen))
+
+    table.itemSelectionChanged.connect(update)
+    update()
+    top.resize(760, 460)
+    return answer[0] if top.exec() == QDialog.DialogCode.Accepted else None
+
+
+def edit_text(code: ExpGroupCode | None) -> str:
+    """What the button says that defines ``code`` or changes its description."""
+    return DEFINE if code is not None and not code.defined else REWORD
 
 
 def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode], code: str = "") -> dict[str, str] | None:
-    """The form ``projectid``, ``code``, ``description`` of a new code, or of ``code``, which is in use without a definition."""
-    text = (f"Code {code} of {project} is in use, but nobody has said yet what it stands for." if code
+    """The form ``projectid``, ``code``, ``description`` of a new code, or of ``code``: what it stands for, or a better description."""
+    old = next((c for c in codes if c.code == code), None) if code else None
+    known = old is not None and old.defined
+    name = code_name(project, code)
+    text = (f"What {name} stands for." if known else f"{name} is in use, but nobody has said yet what it stands for." if code
             else f"A new code of {project}. The number after the last one is suggested.")
-    top, layout = _dialog(parent, "Define exp group code", f"{text} {CODE_TIP}")
+    top, layout = _dialog(parent, "Change exp group code" if known else "Define exp group code", f"{text} {CODE_TIP}")
     names = {c.code for c in codes}
     number, words, problem = qt.Line(), qt.text_area(), qt.label("", wrap=True)
-    number.set_text(code or str(max((int(n) for n in names if n.isdecimal()), default=0) + 1))
+    number.set_text(name or code_name(project, str(max((int(n) for n in names if n.isdecimal()), default=0) + 1)))
     number.setEnabled(not code)
+    words.setPlainText(old.description if known else "")
     words.setPlaceholderText("In your own words: which experiments belong together here?")
     layout.addLayout(qt.field("Code", number))
     layout.addLayout(qt.field("Description", words))
@@ -94,15 +157,18 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
     ok = qt.button("Continue", top.accept, "primary")
     _buttons(layout, qt.button("Cancel", top.reject, "quiet"), ok)
 
+    def typed() -> str:
+        return code or number.text().strip().removeprefix(f"{project}-")
+
     def update():
-        typed = number.text().strip()
-        why = ""
-        if not code and not (typed.isascii() and typed.isdecimal() and str(int(typed)) == typed):
-            why = "The code has to be a whole number."  # generate_proj_meta selects by number
-        elif not code and typed in names:
-            why = f"Code {typed} exists already."
+        n, why = typed(), ""
+        if not code and not (n.isascii() and n.isdecimal() and str(int(n)) == n):
+            why = f"The code has to be a whole number, as in {project}-1."  # generate_proj_meta selects by number
+        elif not code and n in names:
+            why = f"{code_name(project, n)} exists already."
         problem.setText(why)
-        ok.setEnabled(not why and bool(words.toPlainText().strip()))
+        new = words.toPlainText().strip()
+        ok.setEnabled(not why and bool(new) and not (known and new == old.description.strip()))
 
     number.textChanged.connect(update)
     words.textChanged.connect(update)
@@ -110,7 +176,7 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
     top.resize(520, 320)
     if top.exec() != QDialog.DialogCode.Accepted:
         return None
-    return {"projectid": project, "code": number.text().strip(), "description": words.toPlainText().strip()}
+    return {"projectid": project, "code": typed(), "description": words.toPlainText().strip()}
 
 
 class _Item(QTreeWidgetItem):
@@ -144,7 +210,8 @@ def ask_experiments(parent: QWidget, title: str, text: str, experiments: Sequenc
     items = []
     for e in experiments:
         item = _Item([str(v) for v in e])
-        code = (0, int(e.code), "") if e.code.isdecimal() else (1, 0, e.code)
+        n = code_number(e.code)
+        code = (0, int(n), "") if n.isdecimal() else (1, 0, n)
         for column, key in enumerate((e.exp_id, e.mouse, e.site_id, _day(e.date), code, e.comment.lower())):
             item.setData(column, Qt.ItemDataRole.UserRole, key)
         item.setToolTip(5, e.comment)

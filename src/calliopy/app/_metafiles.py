@@ -31,7 +31,7 @@ from ..projmeta import (
     project_acodes,
 )
 from ..protect import DELETE
-from ._session import exp_group_codes, text_of
+from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
 
 if TYPE_CHECKING:
@@ -98,7 +98,7 @@ def _ids(text: str) -> set[int]:
 
 @dataclass(frozen=True)
 class Contents:
-    """What the description of a merged dataset says is in it. ``known``: its experiments and those that were left out."""
+    """What the description of a merged dataset says is in it. ``codes`` without the project. ``known``: its experiments and those that were left out."""
 
     codes: tuple[str, ...]
     mice: int
@@ -116,7 +116,7 @@ def contents(description: str) -> Contents | None:
     ids = _ids(counts[1][2]) if counts[1][2] else set()
     if len(ids) != int(counts[1][1]):  # without the list, or changed by hand: nothing can be said about new ones
         ids = set()
-    return Contents(tuple(c.strip() for c in lines[_CODES].split(",")), int(counts[0][1]), int(counts[1][1]),
+    return Contents(tuple(map(code_number, lines[_CODES].split(","))), int(counts[0][1]), int(counts[1][1]),
                     frozenset(ids | (_ids(left_out[1]) if left_out and ids else set())))
 
 
@@ -140,7 +140,8 @@ class Metafile:
         c = self.contents
         if c is None:
             return self.name
-        what = [f"{'codes' if len(c.codes) > 1 else 'code'} {', '.join(c.codes)}", f"{c.mice} {'mice' if c.mice != 1 else 'mouse'}",
+        codes = ", ".join(code_name(self.values["projectid"], code) for code in c.codes)
+        what = [f"{'codes' if len(c.codes) > 1 else 'code'} {codes}", f"{c.mice} {'mice' if c.mice != 1 else 'mouse'}",
                 f"{c.experiments} experiment{'s' * (c.experiments != 1)}"]
         return " - ".join([self.name, ", ".join(what), self.values["description"].split("\n", 1)[0].strip()])
 
@@ -291,9 +292,12 @@ class NewMetafile:
         """The chosen experiments, after :meth:`read`."""
         return [int(e) for e in self._selection.exp_ids[:, 1]]
 
+    def code_name(self, acode: float) -> str:
+        return code_name(self.project, f"{acode:g}")
+
     def experiments(self, acodes: Sequence[float]) -> list[Experiment]:
         """The experiments with these codes, by ExpID."""
-        code_of = {int(e): f"{a:g}" for a in acodes for e in self.codes[a]}
+        code_of = {int(e): self.code_name(a) for a in acodes for e in self.codes[a]}
         el, rows = self.exp_log, {}
         for i, e in enumerate(np.asarray(el["expid"]).astype(np.int64).tolist()):
             if e in code_of:
@@ -304,7 +308,7 @@ class NewMetafile:
     def codes_without(self, acodes: Sequence[float], exp_ids: Iterable[int]) -> list[str]:
         """Those of the codes that none of the experiments has."""
         chosen = set(exp_ids)
-        return [f"{a:g}" for a in acodes if chosen.isdisjoint(self.codes[a].tolist())]
+        return [self.code_name(a) for a in acodes if chosen.isdisjoint(self.codes[a].tolist())]
 
     def read(self, acodes: Sequence[float], exp_ids: Iterable[int] | None = None) -> None:
         """Look at the raw files of the experiments with these codes, or only of ``exp_ids`` of them.
@@ -359,7 +363,7 @@ class NewMetafile:
     def description(self, purpose: str, summary: str = "") -> str:
         """The text for the ExpLog: what the file is for, what is in it (:func:`contents` reads that), and ``summary``."""
         mice = sorted({str(a) for a in self._selection.animal_ids})
-        codes = ", ".join(map(str, self.acodes))
+        codes = ", ".join(map(self.code_name, self.acodes))
         many = f"{_EXPERIMENTS}: {len(self.exp_ids)}"
         lines = [f"{_CODES}: {codes}", f"{_MICE}: {len(mice)} ({', '.join(mice)})", f"{many} ({_id_text(self.exp_ids)})"]
         if self.left_out:
