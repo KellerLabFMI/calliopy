@@ -213,9 +213,14 @@ def test_wf_trim_stack_frames_char_comments():
     rd = make_rd(np.ones((818, 10)), [10])
     rd.comments = "single"
     rd.Running = np.arange(10.0).reshape(1, -1)
+    rd.frame_times = np.arange(1.0, 11).reshape(1, -1)
+    rd.Reward = np.arange(10.0, 20).reshape(1, -1)
+    rd.lickTimes = np.arange(10.0).reshape(1, -1)
     r = wf.wf_trim_stack_frames([make_site([rd])], 3)[0, 0].rd[0, 0]
     assert r.nbr_frames == 4
     np.testing.assert_array_equal(r.Running, [[3, 4, 5, 6]])
+    np.testing.assert_array_equal(r.Reward, [[13, 14, 15, 16]])  # every trace, not only those that MATLAB lists
+    assert r.lickTimes.size == 10  # times, not a trace
     r = wf.wf_trim_stack_frames([make_site([rd])], 5)[0, 0].rd[0, 0]
     assert r.nbr_frames == 0 and r.act.shape == (818, 0)
 
