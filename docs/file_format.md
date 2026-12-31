@@ -52,6 +52,14 @@ Every recording in a metafile (`rd`) says its rates, in Hz. Files made by MATLAB
 A pulse in these traces (e.g., rewards, air puffs, optogenetic stimulation) covers at least one sample. If it lies between two samples, it is at the
 later one, with its median height. Files made by MATLAB, or by calliopy before 2027, lack such pulses.
 
+These traces have the plain name of their channel. Files made by MATLAB have lengthened ones instead, which calliopy does not write:
+
+| MATLAB | calliopy |
+|---|---|
+| `<name>_extended` (rewards, air puffs: 200 ms after each onset) | `<name>`, e.g., `Reward` |
+| `<name>_cont` (stimulation: one block for each train) | `<name>`; `calliopy.projmeta.pulsed_to_continuous(trace, trace_rate_hz)` makes blocks |
+| `StimulationPower` as a line from pulse to pulse (one project) | `StimulationPower`: the height during each pulse, 0 between them |
+
 A new adata file has `aux_rate_hz` and `frame_rate_hz` too, with one value for each stack (`1 x nStacks`). NaN: there is no image file, or no file says
 the rate. Adata files that were made before do not get them.
 

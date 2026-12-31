@@ -53,7 +53,7 @@ from ._aux import (
     assign_aux_method,
     assign_load_ftypes,
     assign_processed_aux,
-    is_pulses,
+    pulse_threshold,
     sample_pulses,
 )
 from ._rois import _wf_endings, get_smoothed_rois, widefield_rois_for_proj_meta
@@ -891,7 +891,8 @@ def generate_proj_meta(
     - The sampling rates are stored (new fields), and a recording without one is an error. MATLAB stores
       none, and took the rate of the first stack for all stacks of an experiment.
     - A pulse (rewards, air puffs, stimulation, triggers) covers at least one sample of its trace. MATLAB takes the
-      value at each frame time, so a pulse between two frames of a layer is lost.
+      value at each frame time, so a pulse between two frames of a layer is lost. The traces that MATLAB lengthens against
+      that (``_extended``, ``_cont``, the envelope of ``StimulationPower``) are plain traces here (``Reward``, ``Stim``).
     - Every question is an argument; nothing is saved and ``pm_info`` is not run (call
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
     - ``exp_fields`` can take the place of the MetaInfo sheet. MATLAB writes an empty matrix where a value is missing, which
@@ -1065,7 +1066,7 @@ def generate_proj_meta(
                         pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None, aux_rate)
                     else:
                         pdata = [(name, np.full((1, aux_data.shape[1]), np.nan))]
-                    analysed.extend([*p, is_pulses(name) and hit.size > 0] for p in pdata)
+                    analysed.extend([*p, pulse_threshold(name) if hit.size else None] for p in pdata)
 
             frame_times = np.ravel(np.asarray(ws.get("frame_times", np.zeros(0)), dtype=np.float64))
             eyes = {side: _eye_values(ws, side, frame_times, e) for side in ("", "R") if lft["eye" + side]}
@@ -1136,24 +1137,24 @@ def generate_proj_meta(
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template
                     idx = ft_index.astype(np.int64) - 1
                     starts = _stack_starts(r.get("nbr_frames", 0), nbr_piezo_layers, zl)
-                    for name, data, pulses in analysed:
+                    for name, data, threshold in analysed:
                         if name in ("lickTimes", "rTMS_stim"):
                             r[name] = data
                         elif not is_empty(data):
                             d = np.asarray(data, dtype=np.float64).ravel()
-                            d = sample_pulses(d, idx, starts) if pulses else d[idx]
+                            d = sample_pulses(d, idx, starts, threshold) if threshold else d[idx]
                             r[re.sub(r"\s+", "_", name)] = d.astype(np.float32).reshape(1, -1)
                         else:
                             r[name] = data
                 else:
                     if aux_rate is not None:
                         r["trace_rate_hz"] = aux_rate / 10 if downsample_behavior else aux_rate
-                    for name, data, pulses in analysed:
+                    for name, data, threshold in analysed:
                         key = name.replace(" ", "_")
                         d = np.asarray(data)
                         if downsample_behavior:
                             row, d = d.ndim == 2 and d.shape[0] == 1, d.ravel()
-                            d = sample_pulses(d, np.arange(0, d.size, 10)) if pulses else d[::10]
+                            d = sample_pulses(d, np.arange(0, d.size, 10), threshold=threshold) if threshold else d[::10]
                             d = d.reshape(1, -1) if row else d
                         r[key] = d
                 for side, values in eyes.items():

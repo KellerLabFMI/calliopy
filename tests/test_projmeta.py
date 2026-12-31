@@ -42,7 +42,7 @@ from calliopy.projmeta import (
     trig2snps,
     widefield_rois_for_proj_meta,
 )
-from calliopy.projmeta._aux import is_pulses, sample_pulses
+from calliopy.projmeta._aux import pulse_threshold, sample_pulses
 from calliopy.projmeta._generate import _nbr_frames_widefield, _parse_comment
 from calliopy.projmeta._struct import grid_struct_array, struct_array
 
@@ -60,8 +60,6 @@ def fake_analysis(monkeypatch):
     monkeypatch.setattr(calliopy.analysis, "ftfil", lambda d, f, hi, lo: np.asarray(d, float), raising=False)
     monkeypatch.setattr(calliopy.analysis, "smooth2", lambda d, w, axis=None: np.asarray(d, float) * 2,
                         raising=False)
-    monkeypatch.setattr(calliopy.analysis, "extract_pulse_envelope", lambda s, **k: np.abs(np.ravel(s)),
-                        raising=False)
     return calls
 
 
@@ -77,15 +75,15 @@ def test_assign_aux_method():
     assert assign_aux_method("Running", "X") == ["pos_to_vel", "pos_to_vel_smoothed"]
     assert assign_aux_method("VRx", "X") == ["do_nothing", "VR_pos_to_vel_smoothed"]
     assert assign_aux_method("Lick", "X") == ["do_nothing", "get_lick_times"]
-    assert assign_aux_method("Reward", "X") == ["extend_trig_to_200ms"]
+    assert assign_aux_method("Reward", "X") == ["do_nothing"]
     assert assign_aux_method("nose_x", "X") == ["do_nothing"]
     assert assign_aux_method("nose_y_vel", "X") == ["pos_to_vel", "pos_to_vel_smoothed"]
     assert assign_aux_method("TonotopyID", "X") == ["decodeFrequency", "decodeLevel"]
-    assert assign_aux_method("opto", "APC") == ["do_nothing", "pulsed_to_continuous"]
-    assert assign_aux_method("STIM", "PLS") == ["do_nothing", "pulsed_to_continuous"]
+    assert assign_aux_method("opto", "APC") == ["do_nothing"]
+    assert assign_aux_method("STIM", "PLS") == ["do_nothing"]
     assert assign_aux_method("Stim", "CAT") == ["do_nothing"]
-    assert assign_aux_method("stim", "YBA") == ["pulsed_to_continuous"]
-    assert assign_aux_method("StimulationPower", "YBA") == ["extract_pulse_envelope"]
+    assert assign_aux_method("stim", "YBA") == ["do_nothing"]
+    assert assign_aux_method("StimulationPower", "YBA") == ["do_nothing"]
     assert assign_aux_method("VRmotorsensoryGain", "SNM") == ["do_nothing"]
     assert assign_aux_method("Stim", "ECT") == ["do_nothing"]
     with pytest.warns(UserWarning, match="new kind of aux channel"):
@@ -119,18 +117,6 @@ def test_lick_times_and_velocity(fake_analysis):
 
 
 def test_assign_processed_aux(fake_analysis):
-    x = np.zeros(1000)
-    x[100:105] = 1
-    (name, ext), = assign_processed_aux(x, ["extend_trig_to_200ms"], "Reward", sample_rate=1000)
-    assert name == "Reward_extended"
-    assert ext[100] == 1 and np.all(ext[101:301] == 0.5) and ext[301] == 0 and ext.size == 1000
-    y = np.zeros(150)
-    y[140:] = 1
-    (_, same), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward", sample_rate=1000)
-    assert same.size == 150 and same[149] == 1  # the trace keeps its length
-    (_, fast), = assign_processed_aux(np.repeat(x, 10), ["extend_trig_to_200ms"], "Reward", None, 10_000)
-    np.testing.assert_array_equal(fast[1000:3000], 0.5 + 0.5 * (np.arange(2000) == 0))  # 200 ms, not 200 samples
-    assert fast[3001] == 0
     out = assign_processed_aux(np.r_[0, 0, 1, 1, 0], ["do_nothing", "get_lick_times", "vis_speed"], "Lick")
     assert [o[0] for o in out] == ["Lick", "lickTimes", "vis_speed"]
     np.testing.assert_array_equal(out[1][1], [[2]])
@@ -138,10 +124,9 @@ def test_assign_processed_aux(fake_analysis):
     (name, v), = assign_processed_aux(vr, ["VR_pos_to_vel_smoothed"], "VRx", sample_rate=1000)
     assert name == "VRx_vel_smoothed"
     np.testing.assert_allclose(v, 2 * np.array([1, 0, 1, 0, 1]))  # steps above 2 removed
-    names = [o[0] for o in assign_processed_aux(np.zeros(10), ["pos_to_vel", "pos_to_vel_smoothed",
-                                                                "pulsed_to_continuous", "extract_pulse_envelope"],
+    names = [o[0] for o in assign_processed_aux(np.zeros(10), ["pos_to_vel", "pos_to_vel_smoothed"],
                                                 "Running", sample_rate=1000)]
-    assert names == ["Running", "Running_smoothed", "Running_cont", "Running"]
+    assert names == ["Running", "Running_smoothed"]
     with pytest.raises(NotImplementedError):
         assign_processed_aux(np.zeros(10), ["decodeFrequency"], "TonotopyID")
     with pytest.warns(UserWarning):
@@ -539,5 +524,10 @@ def test_a_stretched_pulse_begins_where_a_longer_one_does():
 
 
 def test_which_channels_are_pulses():
-    assert all(map(is_pulses, ("Reward", "AirPuff", "Opto", "stim", "LED", "ECTstim")))
-    assert not any(map(is_pulses, ("Running", "VRx", "GratID", "Lick", "StimulationPower", "screenPD", "CamExp", "Pitch")))
+    assert all(pulse_threshold(c) == 0.5 for c in ("Reward", "AirPuff", "Opto", "stim", "LED", "ECTstim"))
+    assert pulse_threshold("StimulationPower") == 0.03
+    assert not any(map(pulse_threshold, ("Running", "VRx", "GratID", "Lick", "screenPD", "CamExp", "Pitch")))
+    x = np.zeros(100)
+    x[33:38] = 0.1
+    np.testing.assert_allclose(sample_pulses(x, np.arange(0, 100, 20), threshold=0.03), [0, 0, 0.1, 0, 0])
+    np.testing.assert_allclose(sample_pulses(-x, np.arange(0, 100, 20), threshold=0.03), [0, 0, -0.1, 0, 0])
