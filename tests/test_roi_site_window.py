@@ -347,3 +347,20 @@ def test_a_cell_that_moved_unlike_the_others_stands_out(open_site):
     assert not win.picture.arrows[1].path().isEmpty()
     win.shift_box.setChecked(False)
     assert win.picture.arrows[1].path().isEmpty()
+
+
+def test_the_progress_says_what_is_missing_and_when_all_is_done(open_site):
+    win = open_site()
+    assert win.layer_list.words()[0] == "No cells yet" and "no cells yet in layer 1" in win.overall.text() and win.progress.value() == 0
+    win.none_box.click()
+    assert win.layer_list.words()[0] == "Done" and not win._open_layers()
+    win.none_box.click()
+    win.take_suggested()
+    n = len(win.site.cells[0])
+    assert f"{n} cells" in win.layer_list.texts()[0] and "to check" in win.layer_list.words()[0] and "cells to check" in win.overall.text()
+    assert not win.none_box.isEnabled()
+    win.show_page(1)
+    win.rest_right()
+    assert win.layer_list.words()[0] == "Done" and win.overall.text() == "Ready to save."
+    win.save()
+    assert "done and saved" in win.overall.text() and win.progress.value() == win.progress.maximum()

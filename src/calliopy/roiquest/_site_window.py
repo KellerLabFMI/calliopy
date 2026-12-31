@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -410,6 +411,7 @@ class SiteWindow(qt.Window):
         self.site: SiteCells | None = None
         self.day = self.layer = 0
         self.chosen: set[int] = set()
+        self.without_cells: set[int] = set()  # layers in which there are none, as the person said
         self.suggested: dict[int, CellCandidates] = {}
         self.row = 0
         self.rows: list[int] = []
@@ -453,12 +455,30 @@ class SiteWindow(qt.Window):
         days = Panel("Days")
         self.day_list = qt.TextList(several=False)
         self.day_list.changed.connect(self._day_chosen)
-        self.layer_box = qt.Choice()
-        self.layer_box.picked.connect(lambda _: self.show_layer(self.layer_box.currentIndex()))
-        self.count_text = qt.label("", "", wrap=True)
         days.body.addWidget(self.day_list, 1)
-        days.body.addLayout(qt.field("Layer", self.layer_box))
-        days.body.addWidget(self.count_text)
+        layers = self.layer_panel = Panel("Layers")
+        self.layer_list = qt.TextList(several=False)
+        self.layer_list.changed.connect(self._layer_chosen)
+        self.none_box = QCheckBox("This layer has no cells")
+        self.none_box.clicked.connect(self._none_here)
+        self.count_text = qt.label("", "", wrap=True)
+        layers.body.addWidget(self.layer_list, 1)
+        layers.body.addWidget(self.none_box)
+        layers.body.addWidget(self.count_text)
+        progress = self.progress_panel = Panel("Progress")
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.steps = [StatusDot("idle", "") for _ in range(3)]
+        self.overall = qt.label("", "", wrap=True)
+        for part in (self.overall, self.progress, *self.steps):
+            progress.body.addWidget(part)
+        left = QWidget()
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(SIZE["gap"])
+        column.addWidget(days, 1)
+        column.addWidget(layers, 1)
+        column.addWidget(progress)
         self.pages = QTabWidget()
         self.pages.addTab(self._select_page(), "Select cells")
         self.pages.addTab(self._check_page(), "Check days")
@@ -466,7 +486,7 @@ class SiteWindow(qt.Window):
         split = QSplitter()
         split.setChildrenCollapsible(False)
         split.setHandleWidth(SIZE["gap"])
-        split.addWidget(days)
+        split.addWidget(left)
         split.addWidget(self.pages)
         split.setStretchFactor(1, 1)
         split.setSizes([230, 1370])
@@ -661,8 +681,6 @@ class SiteWindow(qt.Window):
     def open(self, files: Sequence[tuple[int, Path]], shown: int | None = None) -> None:
         def done(site: SiteCells) -> None:
             self.site = site
-            self.layer_box.set_items([str(z + 1) for z in range(site.n_layers)])
-            self.layer_box.setCurrentIndex(0)
             ids = [e.exp_id for e in site.experiments]
             self.day = ids.index(shown) if shown in ids and any(site.cells) else site.first
             for text in site.messages:
@@ -711,7 +729,9 @@ class SiteWindow(qt.Window):
 
         steps = [
             Step(self.day_list, "The days of this site", "Each line is a recording. You choose the cells on one day, and they are placed on all "
-                 "others. Each layer has its own cells: go through all of them.", page(0)),
+                 "others.", page(0)),
+            Step(self.layer_panel, "Go through all layers", "Each layer has its own cells. Here you see how many each one has, and which are not done yet. "
+                 "The panel below says when everything is done.", page(0)),
             Step(self.find_panel, "Take the suggested cells", "The pink outlines are suggestions. Move the slider until they fit "
                  "most of the cells, then press the button. You can do that now.", page(0)),
             Step(self.picture, "Click the cells that are missing", "Click a cell that has no outline, here or in the activity map. Click an outline to "
@@ -726,8 +746,36 @@ class SiteWindow(qt.Window):
         self.walkthrough.finished.connect(over)
 
     def _open_layers(self) -> list[int]:
-        """The layers without cells."""
-        return [z for z, cells in enumerate(self.site.cells) if not cells]
+        """The layers without cells, if the person did not say that there are none."""
+        return [z for z, cells in enumerate(self.site.cells) if not cells and z not in self.without_cells]
+
+    def _layer_chosen(self) -> None:
+        if (rows := self.layer_list.chosen()) and rows[0] != self.layer:
+            self.show_layer(rows[0])
+
+    def _none_here(self, none: bool) -> None:
+        (self.without_cells.add if none else self.without_cells.discard)(self.layer)
+        self.refresh()
+
+    def show_progress(self) -> None:
+        """How far each layer is, and whether everything is done."""
+        site = self.site
+        doubts = [sum(any(c.doubts()) for c in layer) for layer in site.cells]
+        empty, n, left = self._open_layers(), site.n_layers, sum(doubts)
+        states = [("No cells yet", "warning") if z in empty else (f"{k} to check", "warning") if k else ("Done", "ok") for z, k in enumerate(doubts)]
+        self.layer_list.fill([f"Layer {z + 1}   {len(layer)} cells" for z, layer in enumerate(site.cells)], states)
+        self.layer_list.choose([self.layer])
+        self.none_box.setEnabled(not site.cells[self.layer])
+        self.none_box.setChecked(self.layer in self.without_cells and not site.cells[self.layer])
+        selected, checked = n - len(empty), sum(not k and z not in empty for z, k in enumerate(doubts))
+        ready, saved = not empty and not left, not site.to_save()
+        self.progress.setRange(0, 2 * n + 1)
+        self.progress.setValue(selected + checked + (ready and saved))
+        for dot, good, text in zip(self.steps, (not empty, ready, ready and saved), (
+                f"Cells selected: {selected} of {n} layers", f"Days checked: {checked} of {n} layers", "Saved" if saved and any(site.cells) else "Not saved"), strict=True):
+            dot.set_status("ok" if good else "idle", text)
+        self.overall.setText("Everything is done and saved." if ready and saved else "Ready to save." if ready else
+                             f"Still to do: no cells yet in layer {', '.join(str(z + 1) for z in empty)}." if empty else f"Still to do: cells to check: {left}.")
 
     def show_guide(self) -> None:
         """What to do next, by how far the cells are."""
@@ -739,6 +787,9 @@ class SiteWindow(qt.Window):
                 text = "Step 3 of 4: Is it the same cell on all days? If not, click where it is, or press Not here. When the row is right, press Enter."
             elif doubts:
                 text = "Step 3 of 4: Other layers have cells to check." if self.which.text() == DOUBTFUL else ""
+            elif empty:
+                text = "Step 3 of 4: Everything in the other layers is checked."
+                then = f"Next: layer {empty[0] + 1}"
             elif site.to_save():
                 text = "Step 4 of 4: Everything is checked. Save the cells."
         elif not site.cells[self.layer]:
@@ -753,6 +804,7 @@ class SiteWindow(qt.Window):
     def go_on(self) -> None:
         """To the next step."""
         if empty := self._open_layers():
+            self.pages.setCurrentIndex(0)
             self._to_layer(empty[0])
         else:
             self.show_page(1)
@@ -760,7 +812,6 @@ class SiteWindow(qt.Window):
                 self._next_layer()
 
     def _to_layer(self, z: int) -> None:
-        self.layer_box.setCurrentIndex(z)
         self.show_layer(z)
 
     # ------------------------------------------------------------------ what is shown
@@ -806,12 +857,13 @@ class SiteWindow(qt.Window):
         self.day_list.fill(rows, states)
         self.day_list.choose([self.day])
         every, some = site.counts()
-        self.count_text.setText(f"All layers: {every + some} cells.\n{every} on all days\n{some} not on all days"
+        self.count_text.setText(f"All layers: {every + some} cells, {some} of them not on all days"
                                 + "".join(f"\nLeft out: exp {e}, {why}" for e, why in site.left_out))
         self.title_text.setText(f"Site {site.experiments[0].exp_id}, {len(site.experiments)} days")
         doubts = sum(any(c.doubts()) for each in site.cells for c in each)
         self.pages.setTabText(1, f"Check days ({doubts})" if doubts else "Check days")
         self.show_state()
+        self.show_progress()
         if self.pages.currentIndex() == 0:
             self.draw()
         else:
