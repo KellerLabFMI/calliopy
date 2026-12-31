@@ -305,7 +305,8 @@ def test_calc_act_exp_equals_core(site, logs):
         np.testing.assert_array_equal(npl["indices"], core.np[k][0]["indices"])
         np.testing.assert_array_equal(npl["activity"], core.np[k][0]["activity"])
         for p in ("mean", "median", "max", "std"):
-            np.testing.assert_array_equal(_cells(ad["projections"][p])[k], core.projections[p][k])
+            got, want = _cells(ad["projections"][p])[k], core.projections[p][k]
+            np.testing.assert_allclose(got, want, rtol=1e-12 if p == "std" else 0)
     logs.clear()
     with _nullctx():
         calc_act_exp(site, 10)
@@ -330,6 +331,33 @@ def test_calc_act_exp_override_drops_stale_fissa_and_np_only_path(site, logs):
     calc_act_exp(site, 10, override=True)
     first = _items(_cells(load_mat(path)["ROIs"])[0])[0]
     assert np.any(first["activity"] != 0) and "activity_fissa_corrected" not in first
+
+
+def test_calc_act_exp_on_the_second_channel(site):
+    """ROI activity of the second channel; neuropil and projections of the main one."""
+    path = register_bin_exp(site, 10)
+    update_mat(path, {"ROIs": _rois()})
+    names = [f.replace("_ch525", "_ch610") for f in _raw(site, 10, 11)]
+    rng = np.random.default_rng(9)
+    with raw_data_open():
+        for name in names:
+            _write_bin(Path(name), _frames(rng, NF, np.zeros((NF, 2), dtype=int)))
+    info = site.exp_info(10)
+    info["sec_fnames"] = names
+    two = MatStruct(adata_path=site.adata_path, exp_info=lambda _: info)
+    calc_act_exp(two, 10, calc_on_ch=2)
+    ad = load_mat(path)
+    sec = []
+    b = load_bin(names, NL)
+    for k in range(NL):
+        d = shift_data(np.array(b.data[k]), np.ravel(_cells(ad["dx"])[k]), np.ravel(_cells(ad["dy"])[k]))
+        sec.append(correct_line_shift(d, d.astype(np.float64).mean(axis=2)).data)
+    core = calc_act(_registered(site, 10, (10, 11)), _cells(_rois()), sec_data=sec, calc_on_ch=2)
+    for k in range(NL):
+        for g, c in zip(_items(_cells(ad["ROIs"])[k]), core.ROIs[k], strict=True):
+            np.testing.assert_array_equal(g["activity"], c["activity"])
+        np.testing.assert_array_equal(_items(_cells(ad["np"])[k])[0]["activity"], core.np[k][0]["activity"])
+        np.testing.assert_array_equal(_cells(ad["projections"]["median"])[k], core.projections["median"][k])
 
 
 def test_calc_act_exp_missing_stack(site):

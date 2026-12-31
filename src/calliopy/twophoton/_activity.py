@@ -213,15 +213,20 @@ def stack_projections(data: Any) -> MatStruct:
         of an even number of frames), ``std`` (float64, N-1).
     """
     arr = np.asarray(data)
-    mean = arr.astype(np.float64).mean(axis=2)
-    med = np.median(arr.astype(np.float64), axis=2)
+    n = arr.shape[2]
+    mean, med, std = (np.zeros(arr.shape[:2]) for _ in range(3))
+    for r in range(arr.shape[0]):  # row by row: a float64 copy of the stack is several times its size
+        row = arr[r].astype(np.float64)
+        mean[r] = row.mean(axis=1)
+        if n > 1:
+            std[r] = row.std(axis=1, ddof=1)
+        med[r] = np.median(row, axis=1, overwrite_input=True)
     if arr.dtype.kind in "iu":
         med = matlab_cast(med, arr.dtype)
     elif arr.dtype == np.float32:
         med = med.astype(np.float32)
         mean = mean.astype(np.float32)
     mx = arr.max(axis=2)
-    std = arr.astype(np.float64).std(axis=2, ddof=1) if arr.shape[2] > 1 else np.zeros(arr.shape[:2])
     return MatStruct(mean=mean, median=med, max=mx, std=std)
 
 

@@ -36,8 +36,9 @@ from ..explog import exp_log_rows
 from ..io import Adata, MatStruct, load_bin, load_lvd
 from ..preprocessing import get_frame_times
 from ..twophoton import (
-    calc_act,
+    CalcActResult,
     fix_shift_outliers,
+    neuropil_indices,
     plot_check_registration,
     register_bin,
     register_exp_avgplanes,
@@ -54,6 +55,8 @@ from ..twophoton import (
     tpi_adata_check,
     tpi_adata_incomplete,
 )
+from ..twophoton._activity import _as_items, _indices
+from ..twophoton._activity_streaming import LayerTask, stream_activity
 from ..twophoton._registration import _file_frames, _ini_layer_settings, register_bin_frames
 from ..twophoton._streaming import BinFrames, open_bin_frames, register_layers
 from ..widefield._frames import shift_data
@@ -237,9 +240,21 @@ class _Registered(NamedTuple):
     """0-based rows of the loaded frames in the per-layer time line of the adata file."""
 
 
-def _load_registered(fnames: Sequence[str], aux_files: Sequence[str], adata: Adata, n_layers: int,
-                     missing: str, max_frames: int | None) -> _Registered:
-    """``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` for one channel: read, shift, correct line shift.
+class _RegisteredFiles(NamedTuple):
+    """The files of one channel and the shifts of the frames to read, see :func:`_registered_files`."""
+
+    present: list[int]
+    """0-based numbers of the files to read."""
+    counts: list[int]
+    """Frames to read of each of them, all layers together."""
+    rows: np.ndarray
+    shifts: list[np.ndarray]
+    """``[nFrames x 2]`` per layer of the adata file."""
+
+
+def _registered_files(fnames: Sequence[str], aux_files: Sequence[str], adata: Adata, n_layers: int,
+                      missing: str, max_frames: int | None) -> _RegisteredFiles:
+    """Which frames ``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` reads for one channel, and their shifts.
 
     Frames per file come from ``adata.nbr_frames`` after the check against the aux frame
     times; the shifts of the frames read are taken from ``adata.dx``/``adata.dy`` at the
@@ -251,31 +266,59 @@ def _load_registered(fnames: Sequence[str], aux_files: Sequence[str], adata: Ada
     wanted = [i for i in range(len(fnames)) if nbr[i] > 0]
     present = _present([fnames[i] for i in wanted], missing)
     present = [wanted[i] for i in present]
-    dx = [np.ravel(np.asarray(v, dtype=np.float64)) for v in _cells(adata["dx"])]
-    dy = [np.ravel(np.asarray(v, dtype=np.float64)) for v in _cells(adata["dy"])]
     offsets = np.concatenate([[0], np.cumsum(nbr)]) // n_layers
-    layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
-    rows = []
+    counts, rows = [], []
     for i in present:
         if i >= len(aux_files) or not Path(aux_files[i]).is_file():
             raise FileNotFoundError(f"no aux (.lvd) file for {Path(fnames[i]).name}")
         ft = get_frame_times(load_lvd(aux_files[i]).data[1])
         n_ok = _checked_frame_count(ft, int(nbr[i]), n_layers)
-        n_read = _frames_to_read(n_ok, n_layers, max_frames)
-        lay, _ = _read_layers(fnames[i], n_layers, n_read)
-        for k in range(n_layers):
-            layers[k].append(lay[k])
-        rows.append(np.arange(offsets[i], offsets[i] + n_read // n_layers))
+        per_layer = _frames_to_read(n_ok, n_layers, max_frames) // n_layers
+        counts.append(per_layer * n_layers)
+        rows.append(np.arange(offsets[i], offsets[i] + per_layer))
     rows_all = np.concatenate(rows)
+    shifts = [np.column_stack([np.ravel(np.asarray(v, dtype=np.float64))[rows_all] for v in xy])
+              for xy in zip(_cells(adata["dx"]), _cells(adata["dy"]), strict=True)]
+    return _RegisteredFiles(present, counts, rows_all, shifts)
+
+
+def _load_registered(fnames: Sequence[str], aux_files: Sequence[str], adata: Adata, n_layers: int,
+                     missing: str, max_frames: int | None) -> _Registered:
+    """``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` for one channel: read, shift, correct line shift."""
+    files = _registered_files(fnames, aux_files, adata, n_layers, missing, max_frames)
+    layers: list[list[np.ndarray]] = [[] for _ in range(n_layers)]
+    for i, count in zip(files.present, files.counts, strict=True):
+        for k, lay in enumerate(_rotate_layers(_read_layers(fnames[i], n_layers, count)[0], fnames)):
+            layers[k].append(lay)
     data = []
-    for k in range(min(n_layers, len(dx))):
+    for k in range(n_layers):
         d = np.concatenate(layers[k], axis=2) if len(layers[k]) > 1 else layers[k][0]
-        d = shift_data(d, dx[k][rows_all], dy[k][rows_all])
-        d = correct_line_shift(d, d.astype(np.float64).mean(axis=2)).data
+        layers[k] = []
+        if k < len(files.shifts):
+            d = shift_data(d, files.shifts[k][:, 0], files.shifts[k][:, 1])
+            d = correct_line_shift(d, d.mean(axis=2, dtype=np.float64)).data
         data.append(d)
-    for k in range(len(dx), n_layers):
-        data.append(np.concatenate(layers[k], axis=2))
-    return _Registered(data, rows_all)
+    return _Registered(data, files.rows)
+
+
+def _stream_registered(fnames: Sequence[str], aux_files: Sequence[str], adata: Adata, n_layers: int,
+                       missing: str, max_frames: int | None, rois: Sequence[Any], *, traces: bool,
+                       neuropil: bool, projections: bool) -> list:
+    """Activity of ``rois`` (per layer the pixels of every ROI, or None) in one channel.
+
+    As :func:`calliopy.twophoton.calc_act` for the stacks of :func:`_load_registered`, which are never
+    in memory as a whole.
+    """
+    files = _registered_files(fnames, aux_files, adata, n_layers, missing, max_frames)
+    source = open_bin_frames([fnames[i] for i in files.present], n_layers,
+                             order=_rotate_layers(list(range(n_layers)), fnames))
+    if any(have < count for have, count in zip(source.counts, files.counts, strict=True)):
+        raise ValueError("a raw data file has fewer frames than the adata file says")
+    source = BinFrames(source.paths, source.frame_shape, files.counts, n_layers, source.order)
+    tasks = [LayerTask(files.shifts[k] if k < len(files.shifts) else None, ix or [],
+                       neuropil and ix is not None, projections)
+             if projections or ix is not None else None for k, ix in enumerate(rois)]
+    return stream_activity(source, tasks, traces=traces)
 
 
 # ----------------------------------------------------------------------------- register_bin
@@ -613,8 +656,8 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
 
     Port of the ExpID shell of calliope ``11_TwoPhoton/calc_act.m`` for two-photon data:
     the checks on the adata file, ``load_exp(ExpID, {'.lvd', '<ch>.bin'})`` (raw frames
-    shifted with the adata's ``dx``/``dy`` and line-shift corrected),
-    :func:`calliopy.twophoton.calc_act` and
+    shifted with the adata's ``dx``/``dy`` and line-shift corrected), the values of
+    :func:`calliopy.twophoton.calc_act`, calculated while the files are read, a few frames at a time, and
     :func:`calliopy.twophoton.save_calc_act_results`.
 
     Parameters
@@ -707,19 +750,32 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     aux_files = _paths(info, "aux_files")
     present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
     n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
-    main = _load_registered(fnames, aux_files, adata, n_layers, missing, max_frames)
-    sec = None
-    if calc_on_ch == 2:
-        sec_fnames = _paths(info, "sec_fnames")
-        if not sec_fnames:
-            raise ValueError("calc_on_ch=2 but the experiment has no second channel")
-        sec = _load_registered(sec_fnames, aux_files, adata, n_layers, missing, max_frames).data
+    sec_fnames = _paths(info, "sec_fnames")
+    if calc_on_ch == 2 and not sec_fnames:
+        raise ValueError("calc_on_ch=2 but the experiment has no second channel")
     if not skip_act_calc:  # ROI_fissa is not run: drop a FISSA trace of an earlier run
         rois = [_without_field(r, "activity_fissa_corrected") for r in rois]
-    template0 = np.asarray(_cells(adata["template"])[0])
+    items = [_as_items(r) for r in rois]
+    indices = [[_indices(s) for s in layer] if layer and all("indices" in s for s in layer) else None for layer in items]
     log.info("Calculating activity")
-    res = calc_act(main.data, rois, sec_data=sec, calc_on_ch=calc_on_ch,
-                   n_pixels=int(template0.size), recalc_rois=not skip_act_calc)
+    # stored projections are kept (add_variable), so they are not calculated in vain
+    new_projections = "projections" not in names
+    read = (aux_files, adata, n_layers, missing, max_frames, indices)
+    main = _stream_registered(fnames, *read, traces=calc_on_ch == 1 and not skip_act_calc, neuropil=True,
+                              projections=new_projections)
+    act = main if calc_on_ch == 1 or skip_act_calc else _stream_registered(
+        sec_fnames, *read, traces=True, neuropil=False, projections=False)
+    n_pixels = np.asarray(_cells(adata["template"])[0]).size
+    out_np: list = []
+    for q, layer in enumerate(items):
+        if indices[q] is None:
+            out_np.append([])
+            continue
+        out_np.append([MatStruct(indices=neuropil_indices(n_pixels, layer), activity=main[q].neuropil)])
+        if not skip_act_calc:
+            items[q] = [MatStruct(s, activity=act[q].traces[:, i : i + 1].copy()) for i, s in enumerate(layer)]
+    res = CalcActResult(items, out_np, MatStruct(
+        (k, [layer.projections[k] for layer in main] if new_projections else []) for k in ("mean", "median", "max", "std")))
     check_unchanged(path, before)
     save_calc_act_results(path, res, rois_recalculated=not skip_act_calc)
     log.info("----Done calculating activity of Exp!----")
