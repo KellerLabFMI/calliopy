@@ -31,6 +31,7 @@ import scipy.ndimage
 from matplotlib.figure import Figure
 
 from calliopy._matlab import matlab_cast, mround
+from calliopy._rates import needed, wid_frame_rate
 
 __all__ = [
     "ANALOG_THR",
@@ -51,7 +52,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-RAW_FRAMERATE = 100  #: frame rate of the raw acquisition, Hz (MATLAB constant)
+RAW_FRAMERATE = 100  #: frame rate of the raw acquisition that MATLAB assumes, Hz; not used here
 ANALOG_THR = 0.25  #: threshold for binarising the aux voltage traces, V (MATLAB constant)
 
 _PANEL_GROUPS = (
@@ -159,7 +160,7 @@ def retinotopy_stimulus_triggers(
     downs_factor: int = 5,
     *,
     threshold: float = ANALOG_THR,
-    raw_framerate: float = RAW_FRAMERATE,
+    raw_framerate: float | None = None,
 ) -> StimulusTriggers:
     """Stimulus triggers and their types from the down-sampled StimulusID trace.
 
@@ -175,7 +176,7 @@ def retinotopy_stimulus_triggers(
     downs_factor
         Temporal down-sampling factor (integer >= 1).
     threshold, raw_framerate
-        MATLAB ``ANALOG_THR`` and ``RAW_FRAMERATE`` (Hz).
+        MATLAB ``ANALOG_THR`` and ``RAW_FRAMERATE`` (Hz; needed, MATLAB always takes 100).
 
     Returns
     -------
@@ -191,6 +192,7 @@ def retinotopy_stimulus_triggers(
     sid = np.asarray(stim_id, dtype=np.float64).reshape(-1)
     step = _check_downs_factor(downs_factor)
     trigs = _rising_edges(sid, threshold).astype(np.int64)
+    raw_framerate = needed(raw_framerate, "retinotopy_stimulus_triggers", "raw_framerate", "images/s of the recording", "frame_rate_hz")
     n_one_second = int(mround(raw_framerate / step))
     trig_type = np.zeros(trigs.size)
     for k, t in enumerate(trigs):
@@ -207,7 +209,7 @@ def retinotopy_response_maps(
     *,
     downs_factor: int = 5,
     resp_avg_seconds: float = 1.5,
-    raw_framerate: float = RAW_FRAMERATE,
+    raw_framerate: float | None = None,
 ) -> RetinotopyMaps:
     """Mean ``(post - pre) / pre`` response map per stimulus type.
 
@@ -227,7 +229,8 @@ def retinotopy_response_maps(
     trig_type
         Type of each trigger.
     downs_factor, resp_avg_seconds, raw_framerate
-        MATLAB ``opts.downs_factor``, ``opts.resp_avg_seconds`` (s), ``RAW_FRAMERATE`` (Hz).
+        MATLAB ``opts.downs_factor``, ``opts.resp_avg_seconds`` (s), ``RAW_FRAMERATE`` (Hz;
+        needed, MATLAB always takes 100).
 
     Returns
     -------
@@ -254,6 +257,7 @@ def retinotopy_response_maps(
     if t_all.shape != types_all.shape:
         raise ValueError("trigs and trig_type differ in length")
     step = _check_downs_factor(downs_factor)
+    raw_framerate = needed(raw_framerate, "retinotopy_response_maps", "raw_framerate", "images/s of the recording", "frame_rate_hz")
     n_avg = int(mround(raw_framerate * resp_avg_seconds / step))
     n_frames = d.shape[2]
     trigger_types = np.unique(types_all)
@@ -362,7 +366,7 @@ def _channel(aux: np.ndarray, labels: Sequence[str], name: str) -> np.ndarray:
 
 
 def online_retinotopy(
-    data, aux, aux_chans, *, downs_factor: int = 5, resp_avg_seconds: float = 1.5
+    data, aux, aux_chans, *, downs_factor: int = 5, resp_avg_seconds: float = 1.5, raw_framerate: float | None = None
 ) -> OnlineRetinotopy:
     """Retinotopy response maps from a down-sampled movie and its aux traces.
 
@@ -387,6 +391,8 @@ def online_retinotopy(
         Temporal down-sampling factor used when loading (integer >= 1).
     resp_avg_seconds
         Length of the pre- and post-stimulus windows, s.
+    raw_framerate
+        Images/s before the down-sampling. Needed (MATLAB always takes 100).
 
     Returns
     -------
@@ -405,14 +411,16 @@ def online_retinotopy(
     if aux_arr.ndim != 2:
         raise ValueError(f"aux must be [nChannels x nSamples], got shape {aux_arr.shape}")
     labels = _labels(aux_chans)
+    raw_framerate = needed(raw_framerate, "online_retinotopy", "raw_framerate", "images/s of the recording", "frame_rate_hz")
     anatomy = retinotopy_anatomy(data)
     frame_trigs = retinotopy_frame_triggers(
         _channel(aux_arr, labels, "CamExp"), _channel(aux_arr, labels, "Shutter"), downs_factor
     )
     stim_id = _channel(aux_arr, labels, "StimulusID")[frame_trigs]
-    st = retinotopy_stimulus_triggers(stim_id, downs_factor)
+    st = retinotopy_stimulus_triggers(stim_id, downs_factor, raw_framerate=raw_framerate)
     maps = retinotopy_response_maps(
-        data, st.trigs, st.trig_type, downs_factor=downs_factor, resp_avg_seconds=resp_avg_seconds
+        data, st.trigs, st.trig_type, downs_factor=downs_factor, resp_avg_seconds=resp_avg_seconds,
+        raw_framerate=raw_framerate,
     )
     return OnlineRetinotopy(
         maps.resp_maps, maps.trigger_types, anatomy, frame_trigs, st.trigs, st.trig_type
@@ -426,6 +434,7 @@ def online_retinotopy_from_files(
     *,
     downs_factor: int = 5,
     resp_avg_seconds: float = 1.5,
+    raw_framerate: float | None = None,
 ) -> OnlineRetinotopy:
     """:func:`online_retinotopy` from the ``.wid``, ``.lvd`` and ``.ach`` files of a stack.
 
@@ -439,6 +448,8 @@ def online_retinotopy_from_files(
     downs_factor, resp_avg_seconds
         As in :func:`online_retinotopy`; the movie is loaded with every ``downs_factor``-th
         frame.
+    raw_framerate
+        Images/s. By default that of the ``.wii`` file beside ``wid_path``.
 
     Returns
     -------
@@ -452,11 +463,13 @@ def online_retinotopy_from_files(
     from calliopy.io import load_lvd, load_wid_data, parse_ach
 
     step = _check_downs_factor(downs_factor)
+    if raw_framerate is None:
+        raw_framerate = wid_frame_rate([wid_path], "online_retinotopy_from_files", "raw_framerate")
     data = load_wid_data(wid_path, frames=step).wid_data
     aux = load_lvd(lvd_path).data
     ach = parse_ach(ach_path)
     return online_retinotopy(
-        data, aux, ach["aux_chans"], downs_factor=step, resp_avg_seconds=resp_avg_seconds
+        data, aux, ach["aux_chans"], downs_factor=step, resp_avg_seconds=resp_avg_seconds, raw_framerate=raw_framerate
     )
 
 

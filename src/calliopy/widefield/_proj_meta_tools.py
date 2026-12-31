@@ -40,6 +40,7 @@ import numpy as np
 import scipy.signal
 
 from calliopy._matlab import mround
+from calliopy._rates import needed
 from calliopy.io import MatStruct
 
 from ._flow import uv_img_to_linear, uv_linear_to_img, velocity_field_horn_schunck, wf_grid2vid
@@ -800,12 +801,26 @@ def _mmean_omitnan(a: np.ndarray, axis: int) -> np.ndarray:
         return np.nanmean(a, axis=axis, keepdims=True)
 
 
+def _common_frame_rate(sites, tps) -> float:
+    """``frame_rate_hz`` of the recordings; ValueError if one does not say it, or if they differ."""
+    rates = set()
+    for site in sites:
+        for tp in tps:
+            if tp < _rd_grid(site).size:
+                stored = _field(_rd_linear(site, tp), "frame_rate_hz")
+                rates.add(needed(None if _isempty(stored) else float(_vec(stored)[0]), "wf_commodore", "frame_rate",
+                                 "images/s of the recordings", "frame_rate_hz"))
+    if rates and max(rates) > min(rates) * 1.01:
+        raise ValueError(f"wf_commodore needs one frame rate, but the recordings have {min(rates):g} to {max(rates):g} images/s")
+    return min(rates) if rates else math.nan
+
+
 def wf_commodore(
     proj_meta,
     *,
     site_id=None,
     tp_list=None,
-    frame_rate: float = 100.0,
+    frame_rate: float | None = None,
     frequency_range=(1.0, 2.0),
     analysis_window: float = 60.0,
     average_over_psd: bool = True,
@@ -836,7 +851,8 @@ def wf_commodore(
         **0-based** timepoints (columns of ``rd``); default all of the first site.
     frame_rate, frequency_range, analysis_window, average_over_psd, average_over_time
         MATLAB ``'FrameRate'``, ``'FrequencyRange'`` (Hz), ``'AnalysisWindow'`` (s),
-        ``'AverageOverPsd'``, ``'AverageOverTime'``.
+        ``'AverageOverPsd'``, ``'AverageOverTime'``. ``frame_rate``: by default ``frame_rate_hz`` of the recordings,
+        which has to be the same in all; needed for metafiles without it (MATLAB: 100).
 
     Returns
     -------
@@ -871,6 +887,8 @@ def wf_commodore(
     tps = [int(t) for t in np.atleast_1d(tp_list).ravel()] if not isinstance(
         tp_list, list) else [int(np.asarray(t).ravel()[0]) for t in tp_list]
     ns = len(sites)
+    if frame_rate is None:
+        frame_rate = _common_frame_rate(sites, tps)
     results: list[np.ndarray] = []
     for tp in tps:
         lengths = np.zeros(ns, dtype=np.int64)

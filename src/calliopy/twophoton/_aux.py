@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from .._matlab import mround
+from .._rates import needed
 from ..preprocessing import get_frame_times
 
 __all__ = [
@@ -38,7 +39,7 @@ class IframeTimes(NamedTuple):
 
 
 def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = None, *,
-                     scan_rate: float = 1000) -> IframeTimes:
+                     scan_rate: float | None = None) -> IframeTimes:
     """Times of the frames of an image stream in aux samples (``get_iframe_times.m``, GK).
 
     The shutter channel is scanned for openings (first sample > 2.5 V) and closings (first
@@ -55,7 +56,7 @@ def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = N
         Frames per shutter opening. Default ``max(imeta_data.shape)`` (MATLAB
         ``length(imeta_data)``), i.e. one opening.
     scan_rate
-        Samples per second of the shutter trace.
+        Samples per second of the shutter trace. Needed.
 
     Returns
     -------
@@ -74,8 +75,9 @@ def get_iframe_times(imeta_data: Any, shutter_channel: Any, nbr_iframes: Any = N
 
     Differences from MATLAB: a shutter that never closes again ends the scan (MATLAB failed
     assigning an empty ``find``). MATLAB has no ``scan_rate`` and adds milliseconds to samples,
-    which is right only at the default of 1000 Hz.
+    which is right only at 1000 Hz.
     """
+    scan_rate = needed(scan_rate, "get_iframe_times", "scan_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     im = np.asarray(imeta_data, dtype=np.float64)
     sh = np.asarray(shutter_channel, dtype=np.float64).ravel()
     nb = np.atleast_1d(np.asarray(max(im.shape) if nbr_iframes is None else nbr_iframes, dtype=np.int64))

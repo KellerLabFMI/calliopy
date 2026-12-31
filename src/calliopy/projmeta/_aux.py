@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .._rates import needed
 from ..io import MatStruct
 from ._struct import analysis, mround, ntzo
 
@@ -147,7 +148,7 @@ def get_vel_ind_from_adata(data, scalefactor: float | None = None, sample_rate: 
     scalefactor : float, optional
         Half range of the encoder voltage: default 10 when ``round(max(data)) > 7``, else 5.
     sample_rate : float, optional
-        Samples per second, default 1000.
+        Samples per second. Needed (MATLAB: 1000 if it is not given).
 
     Returns
     -------
@@ -165,8 +166,7 @@ def get_vel_ind_from_adata(data, scalefactor: float | None = None, sample_rate: 
         raise ValueError("get_vel_ind_from_adata needs the aux trace (loading by ExpID is not ported)")
     if scalefactor is None:
         scalefactor = 10.0 if mround(np.max(x)) > 7 else 5.0
-    if sample_rate is None:
-        sample_rate = 1000.0
+    sample_rate = needed(sample_rate, "get_vel_ind_from_adata", "sample_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     vel = np.diff(x, axis=-1)
     vel = np.where(vel > scalefactor, vel - 2 * scalefactor, vel)
     vel = np.where(vel < -scalefactor, vel + 2 * scalefactor, vel)
@@ -190,7 +190,7 @@ def get_lick_times_thrsh(licktrace) -> np.ndarray:
     return np.flatnonzero(np.diff(b) == 1).astype(np.int64) + 1
 
 
-def pulsed_to_continuous(aux_trace, sample_rate: float = 1000, min_inter_trigger_seconds: float = 2
+def pulsed_to_continuous(aux_trace, sample_rate: float | None = None, min_inter_trigger_seconds: float = 2
                          ) -> np.ndarray:
     """Turn pulsed stimulation triggers into continuous blocks (``pulsed_to_continuous.m``).
 
@@ -202,7 +202,8 @@ def pulsed_to_continuous(aux_trace, sample_rate: float = 1000, min_inter_trigger
     ----------
     aux_trace : array
         Voltage trace of one channel (any shape; treated as a vector).
-    sample_rate : float, default 1000
+    sample_rate : float
+        Samples per second. Needed (MATLAB: 1000 if it is not given).
     min_inter_trigger_seconds : float, default 2
 
     Returns
@@ -215,6 +216,7 @@ def pulsed_to_continuous(aux_trace, sample_rate: float = 1000, min_inter_trigger
     When every offset precedes the first onset the trace is returned unchanged (MATLAB
     fails on an empty index).
     """
+    sample_rate = needed(sample_rate, "pulsed_to_continuous", "sample_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     a = np.asarray(aux_trace)
     x = a.ravel().astype(np.float64)
     d = np.diff((x > 0.5).astype(np.int8))
@@ -250,6 +252,9 @@ def _extend_trig_to_200ms(x: np.ndarray, sample_rate: float) -> np.ndarray:
     return ext
 
 
+_TIMED = {"pos_to_vel", "pos_to_vel_smoothed", "VR_pos_to_vel_smoothed", "extend_trig_to_200ms", "pulsed_to_continuous"}
+
+
 def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: float | None = None,
                          sample_rate: float | None = None) -> list[tuple[str, np.ndarray]]:
     """Process one aux channel with the methods of :func:`assign_aux_method` (``assign_processed_aux.m``).
@@ -272,7 +277,7 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
     scalefactor : float, optional
         Passed to :func:`get_vel_ind_from_adata`.
     sample_rate : float, optional
-        Default 1000.
+        Samples per second. Needed for the methods that filter or measure time (MATLAB: 1000 if it is not given).
 
     Returns
     -------
@@ -293,8 +298,8 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
       onset is less than 200 samples before the end.
     - Unknown method names are skipped with a warning (MATLAB leaves an empty row).
     """
-    if sample_rate is None:
-        sample_rate = 1000.0
+    if any(m in _TIMED for m in proc_methods):
+        sample_rate = needed(sample_rate, "assign_processed_aux", "sample_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     x = np.asarray(adata_ch, dtype=np.float64)
     out: list[tuple[str, np.ndarray]] = []
     for m in proc_methods:
