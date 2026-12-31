@@ -1,19 +1,21 @@
 """calliopy.app: the Metafile tab. The ExpLog and what saves in it are made up; metafiles are real files."""
 
+import hashlib
+
 import numpy as np
 import pytest
 from explog_client import FakeClient
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QRadioButton
 from qt_helpers import FakeDialogs, errors, process, qt
 from test_app_session import _exp_log
 from test_projmeta_generate import fakes, write_ach, write_lvd  # noqa: F401  (fixture)
 
 from calliopy.app import SaveReport, Site
 from calliopy.app import _window as window_module
-from calliopy.app._metafile_tab import Choice, ask_choices
-from calliopy.app._metafiles import NewMetafile, contents, next_dataset_name
+from calliopy.app._metafile_tab import Choice, ask_choices, ask_reason
+from calliopy.app._metafiles import NewMetafile, contents, file_state, next_dataset_name
 from calliopy.io import MatStruct, load_metafile, save_mat
 from calliopy.projmeta import pm_info
 
@@ -54,6 +56,29 @@ class Saves:
             self.names[form["uuid"]] = name
             self.client.meta.append({**dict.fromkeys(ROW), "metadataname": name, "projectid": form["projectid"], "description": form["description"]})
         return SaveReport([name], saved=not dry_run, name=name)
+
+
+class DeletingClient(Client):
+    """An ExpLog that records who made and who deleted a metafile."""
+
+    def metadata_files(self):
+        record = dict.fromkeys(("madeby", "madeat", "deletedby", "deletedat", "deletereason", "deletedsha256", "supersededby"))
+        return [{**record, "madeby": "usera", "madeat": "2027-01-04T10:00:00Z", **r} for r in self.meta]
+
+
+class DeletingSaves(Saves):
+    def delete_metafile(self, form, *, dry_run=True):
+        self.forms.append((form, dry_run))
+        if self.error:
+            return SaveReport(errors=[self.error])
+        if not dry_run:
+            row = next(r for r in self.client.meta if r["metadataname"] == form["metadataname"])
+            row.update(deletedby="usera", deletedat="2027-01-05T10:00:00Z", deletereason=form["reason"], deletedsha256=form["sha256"],
+                       supersededby=form["supersededby"] or None)
+        return SaveReport([form["metadataname"]], saved=not dry_run)
+
+    def locked_metafiles(self):
+        return {"prb_2_meta.mat"}
 
 
 def small_proj_meta():
@@ -396,3 +421,147 @@ def test_ask_choices(open_tab, site):
     QTimer.singleShot(50, press)
     answer = ask_choices(win, "Q", "Which?", [Choice("a", ["x", "y"]), Choice("b", ["z"], ["z"], needed=False)], "check", "entry")
     assert seen == [([], [0], False)] and answer == ([["y"], ["z"]], True, "abc")
+
+
+# ---------------------------------------------------------------------- deleting
+@pytest.fixture
+def deleting(site):
+    client = DeletingClient()
+    client.meta[1].update(metadataname="PRB_2_meta.mat", projectid="PRB")
+    client.meta.append({**ROW, "metadataname": "PRA_3_meta.mat"})
+    folder = site.adata_dir / "_metaData"
+    for name in ("PRB_2_meta.mat", "PRA_3_meta.mat"):
+        save_mat(folder / name, {"proj_meta": small_proj_meta()})
+    return Site(site.raw_data_dir, site.adata_dir, connection=client, saves=DeletingSaves(client))
+
+
+def test_delete_with_a_reason(open_tab, deleting):
+    site, tab = deleting, open_tab(deleting)
+    path = site.adata_dir / "_metaData" / "PRA_1_meta.mat"
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    asked = []
+
+    def ask(win, file, others):
+        asked.append((file.name, others))
+        return answer
+
+    tab.ask_reason, answer = ask, None
+    pick(tab, "PRA_1_meta.mat")
+    assert tab.delete_button.isEnabled() and tab.history.text() == "Made by usera on 04.01.2027."
+    tab.on_delete()  # closed without an answer
+    assert asked == [("PRA_1_meta.mat", ["PRA_3_meta.mat"])] and path.exists()
+    assert site.saves.forms == [({"metadataname": "PRA_1_meta.mat", "sha256": sha}, True)]  # before anybody was asked
+    answer = {"reason": "superseded by PRA_3_meta.mat", "supersededby": "PRA_3_meta.mat"}
+    tab.on_delete()
+    assert not path.exists() and not errors(tab.win)
+    assert site.saves.forms[-1] == ({"metadataname": "PRA_1_meta.mat", "sha256": sha, **answer}, False)
+    assert "PRA_1_meta.mat" not in [f.name for f in tab.shown]
+    tab.show_deleted.setChecked(True)
+    row = [f.name for f in tab.shown].index("PRA_1_meta.mat")
+    assert tab.list.words()[row] == "deleted"
+    tab.list.choose([row])
+    tab.on_select()
+    assert "Deleted by usera on 05.01.2027: superseded by PRA_3_meta.mat." in tab.history.text()
+    assert not any(b.isEnabled() for b in (tab.delete_button, tab.load_button, tab.save_button))
+
+
+def test_what_cannot_be_deleted(open_tab, deleting):
+    site, tab = deleting, open_tab(deleting)
+    tab.ask_reason = lambda *_: pytest.fail("asked for a reason")
+    pick(tab, "PRB_1_meta.mat")  # not described
+    assert not tab.delete_button.isEnabled()
+    pick(tab, "PRB_2_meta.mat")
+    assert not tab.delete_button.isEnabled() and "cannot be changed or deleted" in tab.history.text()
+    assert tab.list.words()[tab.list.chosen()[0]] == "locked"
+    pick(tab, "PRA_1_meta.mat")
+    site.saves.error = "only userb, who made it, can delete it"
+    tab.on_delete()
+    assert "only userb" in errors(tab.win)[-1]
+    site.saves.error = ""
+    path = site.adata_dir / "_metaData" / "PRA_1_meta.mat"
+    path.chmod(0o444)
+    tab.on_delete()
+    assert "read-only" in errors(tab.win)[-1] and path.exists()
+    with pytest.raises(PermissionError, match="new merged dataset"):
+        save_mat(path, {"proj_meta": 1})
+    path.chmod(0o644)
+    for name in ("../../raw/x.mat", "..\\x.mat", "C:x.h5", "pm_info", "notes.txt", "PRA_1_meta.mat/x.mat"):
+        with pytest.raises(ValueError, match="not the name"):
+            file_state(site, name)
+    assert not any(not dry for _, dry in site.saves.forms)
+
+
+def test_a_file_that_could_not_be_deleted_is_deleted_later(open_tab, deleting, monkeypatch):
+    site, tab = deleting, open_tab(deleting)
+    path = site.adata_dir / "_metaData" / "PRA_1_meta.mat"
+    tab.ask_reason = lambda *_: {"reason": "a test", "supersededby": ""}
+    pick(tab, "PRA_1_meta.mat")
+
+    def unlink(self, **_):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as m:
+        m.setattr(type(path), "unlink", unlink)
+        tab.on_delete()
+    assert "still there: in use" in errors(tab.win)[-1] and path.exists()
+    assert tab.selected.name == path.name and tab.selected.state == "deleted, file still there"
+    content, saved = path.read_bytes(), len(site.saves.forms)
+    path.write_bytes(b"another file")
+    tab.on_delete()
+    assert "content is different" in errors(tab.win)[-1] and path.exists()
+    path.write_bytes(content)
+    tab.ask_reason = lambda *_: pytest.fail("asked again")
+    tab.on_delete()
+    assert not path.exists() and len(site.saves.forms) == saved  # marked only once
+
+
+def test_a_file_that_changed_while_the_reason_was_typed_stays(open_tab, deleting):
+    site, tab = deleting, open_tab(deleting)
+    path = site.adata_dir / "_metaData" / "PRA_1_meta.mat"
+
+    def ask(*_):
+        path.write_bytes(b"new")
+        return {"reason": "a test", "supersededby": ""}
+
+    tab.ask_reason = ask
+    pick(tab, "PRA_1_meta.mat")
+    tab.on_delete()
+    assert "changed meanwhile" in errors(tab.win)[-1] and path.read_bytes() == b"new"
+    assert all(dry for _, dry in site.saves.forms)
+
+
+def test_the_question_for_the_reason(open_tab, deleting):
+    tab = open_tab(deleting)
+    pick(tab, "PRA_1_meta.mat")
+
+    def answer(do):
+        def act():
+            top = QApplication.activeModalWidget()
+            radio = {b.text(): b for b in top.findChildren(QRadioButton)}
+            go = next(b for b in top.findChildren(QPushButton) if b.text() == "Delete")
+            assert not go.isEnabled()  # no reason yet
+            do(top, radio)
+            go.click() if go.isEnabled() else top.reject()
+        QTimer.singleShot(0, act)
+        return ask_reason(tab.win, tab.selected, ["PRA_3_meta.mat"])
+
+    assert answer(lambda top, radio: radio["No longer needed"].click()) == {"reason": "no longer needed", "supersededby": ""}
+    assert answer(lambda top, radio: radio["Superseded by"].click()) is None  # by which one?
+
+    def successor(top, radio):
+        radio["Superseded by"].click()
+        top.findChildren(qt.Choice)[0].set_text("PRA_3_meta.mat")
+
+    assert answer(successor) == {"reason": "superseded by PRA_3_meta.mat", "supersededby": "PRA_3_meta.mat"}
+
+    def words(top, radio):
+        radio["Another reason"].click()
+        next(w for w in top.findChildren(qt.Line)).setText(" wrong dose ")
+
+    assert answer(words) == {"reason": "wrong dose", "supersededby": ""}
+
+
+def test_an_explog_without_deletion(open_tab, site):
+    tab = open_tab(site)
+    pick(tab, "PRA_1_meta.mat")
+    assert not tab.delete_button.isEnabled() and not tab.history.text()
