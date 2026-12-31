@@ -42,7 +42,6 @@ __all__ = [
     "tpi_adata_incomplete",
     "tpi_inspection_flags",
     "tpi_mean_roi_traces",
-    "tpi_roi_act_similarity",
 ]
 
 TPI_ACT_THRESHOLD = 0.9999
@@ -188,50 +187,6 @@ def tpi_act_similarity(rois: Sequence[Any], mean_traces: Sequence[Any]) -> np.nd
     for layer, mt in zip(rois, mean_traces, strict=True):
         vals.append(np.corrcoef(_stored_mean(layer), np.asarray(mt, dtype=np.float64).ravel())[0, 1])
     return np.asarray(vals, dtype=np.float64)[None, :]
-
-
-def tpi_roi_act_similarity(rois: Sequence[Any], traces: Sequence[Any]) -> list[np.ndarray]:
-    """Correlation of the stored and the recomputed activity of every ROI. New in Python.
-
-    :func:`tpi_act_similarity` compares the mean over the ROIs of a layer, as MATLAB does, in which one wrong
-    ROI among many is not seen.
-
-    Parameters
-    ----------
-    rois
-        One ROI list per layer, with ``activity``.
-    traces
-        Per layer ``[nFrames x nROIs]``, recomputed from the raw data.
-
-    Returns
-    -------
-    list of numpy.ndarray
-        Per layer one value per ROI. 1 for a trace that is constant or NaN in both; NaN for a ROI marked as absent
-        (``present`` = 0), which has no activity to compare; 0 where the two have different numbers of frames, or only one
-        is constant or has NaN in a frame.
-    """
-    out = []
-    for layer, recomputed in zip(rois, traces, strict=True):
-        items = _as_items(layer)
-        recomputed = np.asarray(recomputed, dtype=np.float64)
-        if recomputed.shape[1] != len(items):
-            raise ValueError(f"{len(items)} ROIs, but traces of {recomputed.shape[1]}")
-        values = np.zeros(len(items))
-        for k, s in enumerate(items):
-            a, b = np.asarray(_get(s, "activity", ()), dtype=np.float64).ravel(), recomputed[:, k]
-            present = _get(s, "present")
-            if present is not None and np.size(present) and float(np.ravel(present)[0]) == 0:
-                values[k] = np.nan
-            elif a.size != b.size or not np.array_equal(np.isnan(a), np.isnan(b)):
-                values[k] = 0
-            else:
-                a, b = a[~np.isnan(a)], b[~np.isnan(b)]
-                if not a.size or np.ptp(a) == 0 or np.ptp(b) == 0:
-                    values[k] = float(np.allclose(a, b))
-                else:
-                    values[k] = np.corrcoef(a, b)[0, 1]
-        out.append(values)
-    return out
 
 
 def tpi_adata_check(rois: Sequence[Any], data: Sequence[Any], *,

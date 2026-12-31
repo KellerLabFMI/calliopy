@@ -79,8 +79,9 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 ## Different on purpose, not an error
 
 - `11_TwoPhoton/tpi_adata_check.m`, `12_Widefield/wid_adata_check.m`: the adata check compares the mean over all ROIs (of a layer) with
-  the raw data. It is meant as a second approximation with other code than that which calculated the activity. calliopy compares every
-  ROI, so an experiment that passed in MATLAB can fail here (2026-12-31).
+  the raw data, as a second approximation with other code than that which calculated the activity. calliopy does the same with code of
+  its own (`app/_second_look.py`), and also compares each ROI in 1000 random frames, because one wrong ROI hardly changes the mean.
+  So an experiment that passed in MATLAB can fail here (2026-12-31).
 
 ## Open: error or intended?
 

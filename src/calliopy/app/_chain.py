@@ -210,7 +210,9 @@ def _text_of_check(adata: Adata) -> str:
     check = adata["check_raw"] if "check_raw" in adata.variables else {}
     parts = [f"{what} {np.min(np.asarray(check[k], dtype=np.float64)):.4f}" for k, what in (
         ("act_similarity", "activity"), ("roi_similarity", "ROIs"), ("img_similarity", "images")) if np.size(check.get(k, ()))]
-    return "The adata check failed. Similarity: " + ", ".join(parts) if parts else "The adata check failed."
+    wrong = int(np.sum(np.asarray(check.get("rois_wrong", 0), dtype=np.float64)))
+    return ("The adata check failed." + (" Similarity: " + ", ".join(parts) + "." if parts else "")
+            + (f" The activity of {wrong} ROI{'s' * (wrong > 1)} is not that of the raw data." if wrong else ""))
 
 
 # ---------------------------------------------------------------------------------- raw files

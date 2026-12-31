@@ -16,9 +16,8 @@ from unprotected import raw_data_open
 
 from calliopy.app import ProjectDefaults, _chain, _regcheck, adata_check, calc_act, register_exp
 from calliopy.app._twophoton import register_bin_exp
-from calliopy.io import MatStruct, load_mat, read_history, write_adata
+from calliopy.io import Adata, MatStruct, load_mat, read_history, write_adata
 from calliopy.io._update import delete_mat_variables
-from calliopy.twophoton import tpi_roi_act_similarity
 
 
 @pytest.fixture
@@ -217,8 +216,9 @@ def test_the_check_finds_one_wrong_roi(site):  # noqa: F811
     write_adata(path, {"ROIs": rois}, "Save ROIs")
     assert adata_check(site, 10)[0].passed is False  # and it replaces the earlier result
     check = load_mat(path)["check_raw"]
-    assert check["passed"] == 0 and np.ravel(check["act_similarity"])[0] > 0.9999 > np.ravel(check["act_similarity"])[1]
-    assert read_history(path)[-1]["settings"]["ROIs_wrong"] == 1
+    assert check["passed"] == 0 and np.ravel(check["rois_wrong"]).tolist() == [0, 1] and np.ravel(check["worst_roi"])[1] == 3
+    assert np.ravel(check["frames_wrong"]).tolist() == [0, 1]
+    assert "The activity of 1 ROI is not" in _chain._text_of_check(Adata(path))
     assert [t for t, _ in inspect_adata(site, 10).figures] == ["activity similarity"]
 
 
@@ -239,14 +239,6 @@ def test_the_check_takes_the_channel_of_the_activity(site):  # noqa: F811
     calc_act(site, 10, calc_on_ch=1, override=True)
     assert adata_check(site, 10)[0].passed is True
     assert [e["settings"].get("channel") for e in read_history(path) if e["step"] == "Check adata"] == [2, 1]
-
-
-def test_similarity_of_each_roi():
-    t = np.random.default_rng(0).normal(size=(50, 1))
-    rois = [[MatStruct(activity=t), MatStruct(activity=np.full((50, 1), np.nan), present=0.0), MatStruct(activity=t[:40]),
-             MatStruct(activity=np.zeros((50, 1))), MatStruct(activity=np.zeros((50, 1)))]]
-    again = np.column_stack([t, t, t, np.zeros(50), t])
-    np.testing.assert_allclose(tpi_roi_act_similarity(rois, [again])[0], [1, np.nan, 0, 1, 0])
 
 
 # ------------------------------------------------------------------ widefield

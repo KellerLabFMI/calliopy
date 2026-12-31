@@ -308,12 +308,10 @@ def _paths(p: Any) -> list:
 
 
 def _channel_act_similarity(items: list, wid_fnames: Any, index_field: str, act_field: str,
-                            chunk_frames: int | None, each_roi: bool = False) -> float:
+                            chunk_frames: int | None) -> float:
     if not all(act_field in s for s in items):
         raise ValueError(f"Activity not calculated yet (no ROIs field {act_field!r})")
     indices = [s.get(index_field, np.empty((0, 0))) for s in items]
-    if each_roi:
-        return _lowest_similarity(items, wid_fnames, indices, act_field, chunk_frames)
     traces = []
     for path in _paths(wid_fnames):
         data = load_wid_data(path).wid_data
@@ -323,30 +321,11 @@ def _channel_act_similarity(items: list, wid_fnames: Any, index_field: str, act_
     return activity_similarity([s[act_field] for s in items], trace)
 
 
-def _lowest_similarity(items: list, wid_fnames: Any, indices: list, act_field: str, chunk_frames: int | None) -> float:
-    """The lowest correlation of the stored activity of a ROI with that from the ``.wid`` files."""
-    from ..twophoton import tpi_roi_act_similarity
-
-    parts = []
-    for path in _paths(wid_fnames):
-        data = load_wid_data(path).wid_data
-        parts.append(_roi_means(data, indices, chunk_frames=chunk_frames))
-        del data
-    traces = np.concatenate(parts, axis=1).T
-    # ROIs without pixels in the image (no indices, or all 1) have no activity
-    used = [k for k, ix in enumerate(indices) if np.size(ix) and np.any(np.asarray(ix) != 1)]
-    if not used:
-        raise ValueError("no ROI activity")
-    values = tpi_roi_act_similarity([[MatStruct(activity=items[k][act_field], present=items[k].get("present", 1.0)) for k in used]],
-                                    [traces[:, used]])[0]
-    return float(np.min(values[~np.isnan(values)], initial=1.0))
-
-
 def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tform: Any = None,
                     site_first_frame: Any = None, is_site: bool = False,
                     img_similarity: float | None = None,
                     rng: np.random.Generator | None = None,
-                    chunk_frames: int | None = None, each_roi: bool = False) -> MatStruct:
+                    chunk_frames: int | None = None, act_similarity: float | None = None) -> MatStruct:
     """Check stored ROI activity and registration of a widefield adata file.
 
     Port of the computation in ``wid_adata_check.m`` (calliope ``12_Widefield``) for one
@@ -383,9 +362,8 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
         For the random snippets of :func:`image_similarity_snippets`.
     chunk_frames
         Frames read at a time from a ``.wid`` file.
-    each_roi
-        Compare every ROI, and return the lowest similarity as ``act_similarity``. MATLAB compares the
-        mean over the ROIs, in which one wrong ROI is not seen.
+    act_similarity
+        The activity similarity, if it is known already; the ``.wid`` files are not read then.
 
     Returns
     -------
@@ -409,12 +387,14 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
     """
     items = _struct_list(rois)
     two_ch = isinstance(wid_fnames, dict)
-    if two_ch:
+    if act_similarity is not None:
+        act = act_similarity
+    elif two_ch:
         act = min(_channel_act_similarity(items, wid_fnames[ch], f"indices_{ch}",
-                                          f"activity_{ch}", chunk_frames, each_roi)
+                                          f"activity_{ch}", chunk_frames)
                   for ch in ("ch525", "ch610"))
     else:
-        act = _channel_act_similarity(items, wid_fnames, "indices", "activity", chunk_frames, each_roi)
+        act = _channel_act_similarity(items, wid_fnames, "indices", "activity", chunk_frames)
 
     if img_similarity is None:
         if is_site:

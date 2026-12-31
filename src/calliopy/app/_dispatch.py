@@ -356,8 +356,9 @@ def _worst_activity_figure(site: Site, exp_id: int):
     from ._twophoton import worst_activity
 
     adata = Adata(site.adata_path(exp_id))
-    values = adata["check_raw"].get("act_similarity", ()) if "check_raw" in adata.variables else ()
-    if not np.size(values) or np.min(np.asarray(values, dtype=np.float64)) > TPI_ACT_THRESHOLD:
+    check = adata["check_raw"] if "check_raw" in adata.variables else {}
+    good = np.size(check.get("act_similarity", ())) == 0 or np.min(np.asarray(check["act_similarity"], dtype=np.float64)) > TPI_ACT_THRESHOLD
+    if good and not any(np.any(np.asarray(check.get(k, 0), dtype=np.float64)) for k in ("rois_wrong", "frames_wrong")):
         return None
     try:
         return plot_tpi_activity_similarity(*worst_activity(site, exp_id))
