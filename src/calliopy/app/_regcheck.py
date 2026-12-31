@@ -279,6 +279,8 @@ class NewRegistration(NamedTuple):
     averaging: Averaging
     match: np.ndarray
     """Mean correlation of the registered images with their template, ``[old, new] x [layers]``."""
+    matches: tuple[dict[int, list[float]], dict[int, list[float]]]
+    """What ``match`` is the mean of: at some frames one value per layer, for the old and the new registration."""
 
 
 def averaging_text(averaging: Averaging) -> str:
@@ -339,11 +341,12 @@ def register_robust(site: Site, check: TwoPhotonCheck, plan: RobustPlan, averagi
     dx, dy = robust_shifts(source, plan, averaging=averaging, like=(check.dx, check.dy), progress=lambda f: progress(0.6 * f), stop=stop)
     images = with_shifts(site, check.exp_id, dx, dy, range(check.n_layers), opened)
     progress(0.95)
-    match = []
+    matches = []
     for x, y, t in ((check.dx, check.dy, check.template), (dx, dy, images["template"])):
         raw = RawImages(site, replace(check, dx=x, dy=y, template=t), source)
-        match.append(np.nanmean([v for _, v in raw.match(places=40, stop=stop)], axis=0))
-    return NewRegistration(dx, dy, images, averaging, np.array(match))
+        matches.append(dict(raw.match(places=80, stop=stop)))
+    match = np.array([np.nanmean(list(m.values()), axis=0) for m in matches])
+    return NewRegistration(dx, dy, images, averaging, match, tuple(matches))
 
 
 def save_registration(path: Path, new: NewRegistration) -> None:
