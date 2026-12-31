@@ -140,7 +140,7 @@ def site(tmp_path):
         "paradigm": _obj([""] * 3),
         "siteid": np.array([10, 10, 10]),
         "expgroupcode": _obj([""] * 3),
-        "rawdatastatus": np.array([np.nan, np.nan, 2.0]),
+        "rawdatastatus": np.array([np.nan, np.nan, 1.0]),
         "animalid": _obj(["AA_1"] * 3),
         "project": _obj(["PRA"] * 3),
         "location": _obj(["V1"] * 3),

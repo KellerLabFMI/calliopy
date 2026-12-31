@@ -553,10 +553,18 @@ class CalliopyWindow(qt.Window):
                 done: Callable[[list], None] | None = None) -> None:
         """Put a long step into the list of jobs. It runs beside the window, after the jobs before it.
 
-        Experiments that a waiting or running job of the same ``kind`` still has are left out. ``done(results)``
+        Experiments that a waiting or running job of the same ``kind`` still has are left out, and those whose adata is locked (:meth:`Site.locked`). ``done(results)``
         replaces what the window does when a job has ended.
         """
         site, session = self.session.site, self.session
+        locked = {int(e): why for e in exp_ids if (why := site.locked(int(e)))}
+        if locked:
+            text = f"{len(locked)} of {len(exp_ids)} experiments are left out, because their adata is locked. For example, {next(iter(locked.values()))}."
+            session.update_info(f"{title}: {text}")
+            exp_ids = [e for e in exp_ids if int(e) not in locked]
+            if not exp_ids:
+                self.dialogs.msgbox(title, text, "warn")
+                return
         held = self.jobs.held(exp_ids, kind)
         ids = [int(e) for e in exp_ids if int(e) not in held]
         if not ids:

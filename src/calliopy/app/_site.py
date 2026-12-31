@@ -32,7 +32,7 @@ from ..explog import (
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
-from ..protect import protect_existing, protect_raw_data
+from ..protect import lock_files, protect_existing, protect_raw_data
 
 __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
 
@@ -229,6 +229,7 @@ class Site:
             protect_existing(self.adata_dir)
             if not self.mouse_dir.is_relative_to(self.adata_dir):
                 protect_existing(self.mouse_dir)
+        lock_files(self.adata_dir, self._why_locked)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -438,6 +439,31 @@ class Site:
         user = str(np.asarray(el["pi"])[rows][0])
         mouse = str(np.asarray(el["animalid"])[rows][0])
         return adata_file_path(self.adata_dir, user, mouse, int(exp_id))
+
+    def locked(self, exp_id: int) -> str:
+        """Why the adata of an experiment must not be changed any more, empty if it can be (MATLAB ``Adata.is_raw_data_available``).
+
+        It is locked from raw-data status 2 on, when its raw files are marked for deletion or deleted, and with a status
+        that is not known. An experiment that is not in the ExpLog is not locked.
+        """
+        if self._exp_log is None and self.explog is None and self.connection is None:
+            return ""
+        table = self.exp_log_of(exp_id)
+        rows = exp_log_rows(table, exp_id)
+        if not rows.size or "rawdatastatus" not in table:
+            return ""
+        # a column without any value can come back as empty texts
+        status = np.array([np.nan if v is None or v == "" else v for v in np.asarray(table["rawdatastatus"])[rows]], dtype=np.float64)
+        known = np.isnan(status) | np.isin(status, (0, 1))
+        if known.all():
+            return ""
+        why = ("its raw data is deleted or marked for deletion" if (status == 2).any() else "calliopy does not know what this status means")
+        return (f"the adata of exp {int(exp_id)} is locked: {why} (raw data status {status[~known][0]:g} in ExpLog). What is overwritten "
+                "could not be calculated again")
+
+    def _why_locked(self, path: str) -> str:
+        found = re.fullmatch(r"adata-.*?-?T(\d+)\.(?:mat|h5)", os.path.basename(path), re.IGNORECASE)
+        return self.locked(int(found[1])) if found else ""
 
     def adata_exp_ids(self, folders: Iterable[tuple[str, str]] | None = None) -> np.ndarray:
         """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted).
