@@ -33,7 +33,7 @@ class Client(FakeClient):
 
 class Saves:
     def __init__(self, client):
-        self.client, self.forms, self.error = client, [], ""
+        self.client, self.forms, self.error, self.names = client, [], "", {}
 
     def describe_metafile(self, form, *, dry_run=True):
         self.forms.append((form, dry_run))
@@ -47,8 +47,11 @@ class Saves:
         self.forms.append((form, dry_run))
         if self.error:
             return SaveReport(errors=[self.error])
-        name = next_dataset_name(form["projectid"], [*form["taken"], *(r["metadataname"] for r in self.client.meta)])
-        if not dry_run:
+        name = self.names.get(form["uuid"]) or next_dataset_name(form["projectid"], [r["metadataname"] for r in self.client.meta])
+        if dry_run:
+            return SaveReport(["a new merged dataset"])  # no name yet
+        if form["uuid"] not in self.names:
+            self.names[form["uuid"]] = name
             self.client.meta.append({**dict.fromkeys(ROW), "metadataname": name, "projectid": form["projectid"], "description": form["description"]})
         return SaveReport([name], saved=not dry_run, name=name)
 
@@ -222,6 +225,7 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert channels.items == ["Running", "Shutter", "Lick"] and channels.chosen == ["Running", "Lick"]
     folder = raw_site.adata_dir / "_metaData"
     made = load_metafile(folder / "PRA_M0001.h5")
+    assert raw_site.saves.names == {str(made[0, 0].uuid): "PRA_M0001.h5"}
     assert "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0] and "ExpLog" not in made[0, 0]
     assert (folder / "pm_info" / "PRA_M0001.txt").is_file()
     assert (tab.selected.name, tab.selected.state) == ("PRA_M0001.h5", "described")

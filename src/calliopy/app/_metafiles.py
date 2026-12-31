@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -280,7 +281,7 @@ class NewMetafile:
         self.file_types: list[str] = []
         self.not_read: list[str] = []
         self.channels: list[str] = []
-        self.name = ""
+        self.name, self.uuid = "", str(uuid.uuid4())
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
@@ -371,18 +372,18 @@ class NewMetafile:
     def register(self, purpose: str, proj_meta: np.ndarray | None = None) -> SaveReport:
         """Get the name: ``create_merged_dataset`` of ``Site.saves`` gives the next number and saves the description with it.
 
-        Its form: ``projectid``, ``description`` and ``taken``, the names of the files that exist. Without ``proj_meta``
-        it is only checked whether that would work. A site without that function gets the next number in the folder.
+        Its form: ``projectid``, ``description`` and ``uuid``, the one inside the file; the same one always gets the same
+        name. Without ``proj_meta`` it is only checked whether that would work. A site without that function gets the next
+        number in the folder.
         """
-        folder = metafile_dir(self.site)
-        taken = os.listdir(folder) if folder.is_dir() else []
         save = self.site.save_function("create_merged_dataset")
         if save is None:
-            name = next_dataset_name(self.project, taken)
+            folder = metafile_dir(self.site)
+            name = next_dataset_name(self.project, os.listdir(folder) if folder.is_dir() else [])
             report = SaveReport([name], warnings=[f"{name} has no description in the ExpLog"], saved=proj_meta is not None, name=name)
         else:
             summary = "" if proj_meta is None else pm_info(proj_meta).text
-            form = {"projectid": self.project, "description": self.description(purpose, summary), "taken": taken}
+            form = {"projectid": self.project, "description": self.description(purpose, summary), "uuid": self.uuid}
             report = save(form, dry_run=proj_meta is None)
         if proj_meta is not None and report.saved:
             self.name = report.name
@@ -394,7 +395,7 @@ class NewMetafile:
         return generate_proj_meta(
             self.project, self.acodes, exp_log=self._chosen, adata_dir=self.site.adata_dir, raw_data_dir=self.site.raw_data_dir,
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
-            channel_resolution=self._answers, downsample_behavior=downsample, main_channel=defaults.main_channel,
+            channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, main_channel=defaults.main_channel,
             secondary_channels=defaults.secondary_channels,
             filtered_exp_log=bool(self.left_out))
 
