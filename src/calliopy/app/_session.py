@@ -64,10 +64,16 @@ FIX_REG_METHODS = (
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
-    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code"),
+    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code",
+                "create_experiment_field", "update_experiment_field", "set_experiment_values"),
     "Metafile": ("describe_metafile", "create_merged_dataset"),
 }
-"""Tabs beside Data, with the functions of ``Site.saves`` that they call."""
+"""Tabs beside Data, with the functions of ``Site.saves`` that they call.
+
+``create_experiment_field``: form ``projectid``, ``name``, ``meaning``, ``type`` (``number``, ``text`` or ``list``) and
+``choices`` (texts, for a list); ``update_experiment_field`` changes meaning and choices, with the same form.
+``set_experiment_values``: form ``projectid`` and ``values``, ``{exp_id: {name: number, text, or None to clear it}}``.
+"""
 
 DATA_FUNCTIONS = {
     "set_code": ("set_exp_group_code",),

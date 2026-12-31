@@ -14,6 +14,8 @@ Differences from MATLAB
   codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
 - Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
   function ``create_merged_dataset`` of ``Site.saves`` gives the number and saves the description.
+- It gets the fields of the experiments (Project tab) in place of the columns of the MetaInfo Excel table, and the
+  question for the files says which are not filled in.
 - The list says when experiments got one of the codes of a merged dataset after it was made.
 """
 
@@ -356,6 +358,9 @@ class MetafileTab(QWidget):
             text = "What should be in the merged dataset? The images themselves (.bin, .wid) are usually left out."
             if new.not_read:
                 text += f"\n\nLeft out, because nothing from them goes into a merged dataset yet: {', '.join(new.not_read)}"
+            if empty := new.not_filled_in():
+                text += "\n\nThese fields are not filled in for all experiments and stay empty there. The Project tab has them:\n"
+                text += "\n".join(empty)
             lists = [Choice("Types of files", new.file_types, files)]
             if new.channels:
                 lists.append(Choice("Aux channels", new.channels, channels, needed=False))

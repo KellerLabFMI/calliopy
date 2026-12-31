@@ -31,6 +31,7 @@ from ..projmeta import (
     project_acodes,
 )
 from ..protect import DELETE
+from ._fields import ExperimentField, Values, for_dataset, missing_values, read_fields, read_values
 from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
 
@@ -273,7 +274,7 @@ class NewMetafile:
     ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for. After
     :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
     channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
-    lab notes if they could not be read, after :meth:`generate`.
+    lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields of the experiments, after :meth:`read`.
     """
 
     def __init__(self, site: Site, project: str):
@@ -288,6 +289,8 @@ class NewMetafile:
         self.channels: list[str] = []
         self.name, self.uuid = "", str(uuid.uuid4())
         self.no_notes = ""
+        self.fields: list[ExperimentField] = []
+        self._values: Values = {}
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
@@ -338,6 +341,8 @@ class NewMetafile:
                  if not t.endswith(DELETE)}
         self.file_types = sorted(t for t in found if t not in NOT_READ)
         self.not_read = sorted(t for t in found if t in NOT_READ)
+        self.fields = read_fields(self.site, self.project)
+        self._values = read_values(self.site, self.project, self.fields)
         self._labels = []
         if any(".lvd" in t for t in found):
             stacks = np.asarray(el["stackid"]).astype(np.int64)
@@ -345,6 +350,11 @@ class NewMetafile:
                 row = int(np.flatnonzero(stacks == stack)[0])
                 folder = self.site.raw_data_dir / str(el["pi"][row]) / str(el["animalid"][row])
                 self._labels.append(load_ach_chans(folder / f"S1-T{int(stack)}.ach"))
+
+    def not_filled_in(self) -> list[str]:
+        """The fields that some of the chosen experiments have no value for, and which ones."""
+        return [f"{name}: ExpID {_id_text(ids)}" if len(ids) < len(self.exp_ids) else f"{name}: all of them"
+                for name, ids in missing_values(self.fields, self._values, self.exp_ids)]
 
     def align(self, ask: Callable[[str, list[str]], int | None]) -> None:
         """Find the channels. ``ask(name, known)`` says which of the ``known`` channels ``name`` is, None for a new one."""
@@ -419,6 +429,7 @@ class NewMetafile:
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
             channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, main_channel=defaults.main_channel,
             secondary_channels=defaults.secondary_channels, lab_notes=self._lab_notes(),
+            exp_fields=for_dataset(self.fields, self._values, self.exp_ids),
             filtered_exp_log=bool(self.left_out))
 
     def save(self, proj_meta: np.ndarray) -> None:
