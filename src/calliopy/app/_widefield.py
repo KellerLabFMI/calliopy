@@ -39,6 +39,7 @@ from typing import Any
 import h5py
 import numpy as np
 
+from .._rates import adata_rates
 from ..io import MatFile, MatlabObject, MatStruct, adata_file_path, load_mat
 from ..widefield import (
     calc_widefield_act,
@@ -490,6 +491,7 @@ def register_wid_exp(
       :func:`calliopy.widefield.imregtform_similarity`).
     - ``verbose`` (figures) is not a parameter; use
       :func:`calliopy.widefield.plot_registration_check`.
+    - The sampling rates are saved too (``aux_rate_hz``, ``frame_rate_hz``).
     """
     _check_missing(missing)
     if overwrite_flag not in (0, 1, 2):
@@ -567,7 +569,9 @@ def register_wid_exp(
     )
     result["meta_info"] = _remap_file_id(result["meta_info"], kept)
     check_unchanged(adata_path, before)
-    path = save_register_wid_results(adata_path, result, overwrite=adata_path.is_file(),
+    images = roi if trace else next(iter(chans.values()))
+    rates = adata_rates(_as_list(info["aux_files"]), images=[f if i in kept else None for i, f in enumerate(images)])
+    path = save_register_wid_results(adata_path, result, rates=rates, overwrite=adata_path.is_file(),
                                      create_dir=True)
     log.info("Saved Adata (%s)", path.name)
     return path

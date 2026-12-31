@@ -275,19 +275,23 @@ def load_exp(
     if load_aux:
         ach_parsed = parse_ach(aux_base + ".ach")
         aux_names = [str(n) for n in np.asarray(ach_parsed["aux_chans"], dtype=object)[:, 1]]
-        aux_scanrate = float(ach_parsed["auxrec"]["scanrate"])
-        chunks = []
+        chunks, header_rates = [], []
         for f in aux_files:
             log.info("loading file %s from data directory", Path(f).name)
-            d = load_lvd(f).data
-            chunks.append(d)
-            aux_length.append(d.shape[1])
+            lvd = load_lvd(f)
+            chunks.append(lvd.data)
+            aux_length.append(lvd.data.shape[1])
+            header_rates.append(lvd.scan_rate)
         n_ch = max(c.shape[0] for c in chunks)
         aux_data = np.zeros((n_ch, sum(aux_length)))
         o = 0
         for c in chunks:
             aux_data[: c.shape[0], o : o + c.shape[1]] = c
             o += c.shape[1]
+        try:
+            aux_scanrate = float(ach_parsed["auxrec"]["scanrate"])
+        except (KeyError, IndexError):  # the .lvd files say it too
+            aux_scanrate = header_rates[0]
         out.aux_data, out.aux_names, out.aux_scanrate = aux_data, aux_names, aux_scanrate
 
     nbr_piezo_layers = 1

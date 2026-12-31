@@ -147,7 +147,7 @@ def test_register_origin_writes_matlab_variables(wsite):
     assert path == wsite.adata_path(100) and path.is_file()
     ad = load_mat(path)
     assert set(ad) - {"history"} == {
-        "meta_info", "first_frame", "tform", "registration_parameters"}
+        "meta_info", "first_frame", "tform", "registration_parameters", "aux_rate_hz", "frame_rate_hz"}
     np.testing.assert_array_equal(ad.first_frame, wsite.frames["S1-T100.wid"][:, :, 99])
     assert ad.tform.shape == (0, 0)
     rp = ad.registration_parameters
@@ -226,7 +226,7 @@ def test_register_two_colour_origin(wsite):
     assert names == {"meta_info", "first_frame_ch525", "tform_ch525",
                      "registration_parameters_ch525", "first_frame_ch610", "tform_ch610",
                      "registration_parameters_ch610", "tform_ch_map",
-                     "registration_parameters_ch_map"}
+                     "registration_parameters_ch_map", "aux_rate_hz", "frame_rate_hz"}
     np.testing.assert_array_equal(ad.first_frame_ch610, wsite.frames["S1-T300_ch610.wid"][:, :, 99])
     assert ad.registration_parameters_ch_map.status == "SUCCESS"
 
@@ -235,6 +235,17 @@ def test_wid_channels_drops_main_channel_alias():
     info = {"wid_fnames_ch525": ["a"], "wid_fnames_ch610": ["b"], "wid_fnames": ["a"]}
     assert list(kw._wid_channels(info)) == ["_ch525", "_ch610"]
     assert list(kw._wid_channels({"wid_fnames": ["a"]})) == [""]
+
+
+def test_rates_of_new_adata(wsite, tmp_path):
+    raw = tmp_path / "raw" / "usera" / "AA_1"
+    with raw_data_open():
+        for stack, rate, frames in ((100, 10_000, 50), (101, 1000, 100)):
+            (raw / f"S1-T{stack}.lvd").write_bytes(struct.pack(">4d", rate, 2, 0, 10))
+            (raw / f"S1-T{stack}.wii").write_text(f"FrameRate = {frames}\n")
+    ad = load_mat(kw.register_wid_exp(wsite, 100))
+    np.testing.assert_array_equal(ad.aux_rate_hz, [[10_000, 1000]])
+    np.testing.assert_array_equal(ad.frame_rate_hz, [[50, 100]])
 
 
 def test_register_trace_imaging(wsite):

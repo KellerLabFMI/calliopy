@@ -1,7 +1,7 @@
 """Assembling a project meta file (``proj_meta``): calliope ``24_ProjMeta/generate_proj_meta.m``
 with its helpers ``hEEG_proj_meta.m``, ``generateMetaInfo.m`` and ``lab_note_page_get.m``.
 
-``generate_proj_meta.m`` asks the user several questions (Acodes, file types, aux channel
+``generate_proj_meta.m`` asks the user several questions (exp group codes, file types, aux channel
 mapping, channels to include, downsampling) and reads the project defaults, the lab paths
 and the MetaInfo Excel sheet. Here each answer and each location is an argument, and the
 steps that only compute are public functions of their own:
@@ -18,16 +18,18 @@ Nothing is saved: the proj_meta struct array is returned.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
-import struct as _struct
 import uuid as _uuid
+import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._rates import joined_aux_rate, read_frame_rate, stated_layer_rate
 from ..behavior import (
     find_saccades,
     get_lick_times,
@@ -38,7 +40,15 @@ from ..behavior import (
 from ..data import get_adata_filename, list_file_types, load_exp
 from ..explog import as_exp_log
 from ..explog._query import _num2str
-from ..io import Adata, MatStruct, load_ach_chans, load_heeg, load_heyetracking, parse_vrd, read_ini
+from ..io import (
+    Adata,
+    MatStruct,
+    load_ach_chans,
+    load_heeg,
+    load_heyetracking,
+    parse_vrd,
+    read_ini,
+)
 from ._aux import assign_aux_method, assign_load_ftypes, assign_processed_aux
 from ._rois import _wf_endings, get_smoothed_rois, widefield_rois_for_proj_meta
 from ._struct import (
@@ -70,8 +80,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFERRED_LFT = ("vid", "vid3")
-
-
 # --------------------------------------------------------------------------------------
 # selection of stacks
 # --------------------------------------------------------------------------------------
@@ -131,7 +139,7 @@ def project_acodes(exp_log, proj_id: str) -> dict:
 
 
 class ProjMetaSelection(NamedTuple):
-    """Stacks, experiments and sites of a project and its Acodes (:func:`proj_meta_selection`)."""
+    """Stacks, experiments and sites of a project and its exp group codes (:func:`proj_meta_selection`)."""
 
     rows: np.ndarray
     stack_ids: np.ndarray
@@ -148,7 +156,7 @@ class ProjMetaSelection(NamedTuple):
 
 
 def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
-    """The stacks of a project with the given Acodes, grouped as ``generate_proj_meta`` does.
+    """The stacks of a project with the given exp group codes, grouped as ``generate_proj_meta`` does.
 
     Parameters
     ----------
@@ -172,13 +180,13 @@ def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
     Raises
     ------
     ValueError
-        An Acode that the project does not have (MATLAB asks again).
+        An exp group code that the project does not have (MATLAB asks again).
     """
     el = as_exp_log(exp_log)
     acodes = [float(a) for a in np.atleast_1d(np.asarray(acodes, dtype=np.float64))]
     have = project_acodes(el, proj_id)
     if len(set(have) & set(acodes)) != len(acodes):
-        raise ValueError(f"Acodes {acodes} are not all codes of project {proj_id}: {sorted(have)}")
+        raise ValueError(f"the exp group codes {acodes} are not all codes of project {proj_id}: {sorted(have)}")
     proj = np.asarray(el["project"], dtype=object)
     ac = np.asarray(el["expgroupcode"], dtype=object)
     sel = np.zeros(len(proj), dtype=bool)
@@ -417,40 +425,6 @@ def _nbr_frames_widefield(meta_info_wid) -> np.ndarray:
     if not np.array_equal(u, np.arange(1, u.size + 1)):
         raise ValueError("Something is wrong with the file_id assignment of the widefield meta_info field in Adata")
     return np.array([[int(np.sum(ids == i)) for i in u]])
-
-
-def read_frame_rate(filename: str | os.PathLike) -> float | None:
-    """Camera frame rate of a ``.wii`` file (``readFrameRate`` in ``generate_proj_meta.m``).
-
-    Tries a text line ``FrameRate = <value>``, then the platform format: a 4-byte
-    little-endian length followed by a ``label=value;...`` string holding
-    ``param.cameraFrameRate``.
-
-    Returns
-    -------
-    float or None
-        None when neither format gives a frame rate.
-    """
-    raw = Path(filename).read_bytes()
-    for line in raw.decode("latin-1").split("\n"):
-        m = re.match(r"^\s*FrameRate\s*=\s*(\S+)", line.rstrip("\r"))
-        if m:
-            try:
-                return float(m.group(1))
-            except ValueError:
-                return float("nan")
-    if len(raw) < 4:
-        return None
-    n = _struct.unpack("<I", raw[:4])[0]
-    n = min(n, len(raw) - 4)
-    cfg = raw[4 : 4 + n].decode("latin-1")
-    m = re.search(r"(?:^|;)\s*param\.cameraFrameRate\s*=\s*([^;]+)", cfg)
-    if m:
-        try:
-            return float(m.group(1).strip())
-        except ValueError:
-            return float("nan")
-    return None
 
 
 def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
@@ -723,6 +697,22 @@ def _eye_values(ws: dict, side: str, frame_times: np.ndarray, exp_id: int) -> di
     return values._asdict()
 
 
+def _frame_rate(frame_times: np.ndarray, nbr_frames, aux_rate: float, stated: float | None, what: str) -> float | np.ndarray:
+    """Frames/s of one layer, from the median step of its frame times within the stacks. Empty if there are fewer than two frames.
+
+    ``stated``: the rate that the camera or the microscope wrote down, only compared.
+    """
+    steps = np.diff(frame_times)
+    ends = np.cumsum(np.ravel(np.asarray(nbr_frames, dtype=np.float64)))[:-1].astype(np.int64) - 1
+    steps = np.delete(steps, ends[(ends >= 0) & (ends < steps.size)])
+    if not steps.size or not np.median(steps) > 0:
+        return empty()
+    rate = aux_rate / float(np.median(steps))
+    if stated and math.isfinite(stated) and abs(rate - stated) > 0.02 * stated:
+        warnings.warn(f"{what}: {rate:.4g} frames/s from the frame times, but {stated:.4g} in the file of the images", stacklevel=3)
+    return rate
+
+
 def generate_proj_meta(
     proj_id: str,
     acodes,
@@ -746,7 +736,7 @@ def generate_proj_meta(
 ) -> np.ndarray:
     """Assemble the project meta file of a project (calliope ``24_ProjMeta/generate_proj_meta.m``).
 
-    For every site (all stacks of ``proj_id`` with the given Acodes, data not deleted)
+    For every site (all stacks of ``proj_id`` with the given exp group codes, data not deleted)
     and every timepoint (experiment of the site), the experiment's files are loaded with
     :func:`calliopy.data.load_exp`, the aux channels are processed
     (:func:`assign_aux_method`, :func:`assign_processed_aux`) and sampled at the frame
@@ -811,7 +801,11 @@ def generate_proj_meta(
         (1-based numbers), ``cortical_layer``, ``ExpGroup``, ``lab_notes``, ``rd``
         ([nLayers x nTimepoints]). ``rd`` fields as MATLAB (``timepoint`` and
         ``piezo_layer`` 1-based, ``frame_times`` and ``lickTimes`` 1-based sample indices,
-        ``y_resets`` 1-based).
+        ``y_resets`` 1-based), and the sampling rates of the recording: ``aux_rate_hz``
+        (``frame_times`` and ``lickTimes`` count these samples), ``frame_rate_hz`` (images per layer,
+        ``act``; only with image data) and ``trace_rate_hz`` (the traces of the aux channels: the
+        frame rate with image data, else the rate of the auxiliary recording, a tenth of it with
+        ``downsample_behavior``).
 
     Raises
     ------
@@ -820,12 +814,14 @@ def generate_proj_meta(
         nothing calculates its ``vid_vel``; '.vid3'), EEG ('EEG.dat'); also everything :func:`calliopy.data.load_exp` defers.
     ValueError
         Missing answers (``file_types``, ``chans_to_include``, ``raw_data_dir``) or bad
-        Acodes.
+        exp group codes. A recording that does not say its sampling rate, or whose files disagree about it.
     ImportError
         ``psmooth``/``ftfil``/``smooth2`` of :mod:`calliopy.analysis` are not available.
 
     Differences from MATLAB
     -----------------------
+    - The sampling rates are stored (new fields), and a recording without one is an error. MATLAB stores
+      none, and took the rate of the first stack for all stacks of an experiment.
     - Every question is an argument; nothing is saved and ``pm_info`` is not run (call
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
     - The MetaInfo sheet and the project defaults are arguments (MATLAB reads
@@ -855,7 +851,7 @@ def generate_proj_meta(
     uid = str(_uuid.uuid4()) if uuid is None else str(uuid)
     sel = proj_meta_selection(el, proj_id, acodes)
     if sel.exp_ids.shape[0] == 0:
-        raise ValueError(f"no experiments for project {proj_id} with Acodes {acodes}")
+        raise ValueError(f"no experiments for project {proj_id} with the exp group codes {acodes}")
     acode_s = _acode_str(acodes)
     animal_col = np.asarray(el["animalid"], dtype=object)
     expid_col = np.asarray(el["expid"], dtype=np.int64)
@@ -979,6 +975,7 @@ def generate_proj_meta(
             else:
                 session = paradigms[stack_sel]
 
+            aux_rate = joined_aux_rate(folder, sel.stack_ids[stack_sel, 2]) if has_aux else None
             analysed: list = []
             if "aux_data" in ws and has_aux:
                 aux_data = np.asarray(ws["aux_data"], dtype=np.float64)
@@ -988,8 +985,7 @@ def generate_proj_meta(
                     methods = assign_aux_method(name, proj_id)
                     hit = np.flatnonzero(chan_id[uexp] == c)
                     if hit.size:
-                        pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None,
-                                                     float(ws.get("aux_scanrate", 1000)))
+                        pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None, aux_rate)
                     else:
                         pdata = [(name, np.full((1, aux_data.shape[1]), np.nan))]
                     analysed.extend([list(p) for p in pdata])
@@ -1018,6 +1014,8 @@ def generate_proj_meta(
                 for p in analysed:
                     if p[0][:1].isdigit():
                         p[0] = "Z" + p[0]
+                if aux_rate is not None:
+                    r["aux_rate_hz"] = aux_rate
                 if lft.owl:
                     r["owl"] = ws.get("owl", empty())
                 ft_index = frame_times[zl::nbr_piezo_layers]
@@ -1053,6 +1051,9 @@ def generate_proj_meta(
                             raise ValueError(f"no frame rate in the .wii file(s) of ExpID {e}")
                         r.update(widefield_rois_for_proj_meta(layer, frs, raw_act=raw_act, exp_id=e))
                     r["frame_times"] = ft_index.reshape(1, -1)
+                    if aux_rate is not None:
+                        stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_ch525.ini")
+                        r["frame_rate_hz"] = r["trace_rate_hz"] = _frame_rate(ft_index, r.get("nbr_frames", 0), aux_rate, stated, f"ExpID {e}")
                     if sec_template is not None and not is_empty(sec_template):
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template
                     idx = ft_index.astype(np.int64) - 1
@@ -1065,6 +1066,8 @@ def generate_proj_meta(
                         else:
                             r[name] = data
                 else:
+                    if aux_rate is not None:
+                        r["trace_rate_hz"] = aux_rate / 10 if downsample_behavior else aux_rate
                     for name, data in analysed:
                         key = name.replace(" ", "_")
                         d = np.asarray(data)
