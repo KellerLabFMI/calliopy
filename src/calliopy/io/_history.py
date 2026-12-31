@@ -45,7 +45,7 @@ from ._h5 import _save_file
 from ._mat import MatFile, MatStruct, load_mat
 from ._update import delete_mat_variables, update_mat
 
-__all__ = ["HISTORY_VARIABLE", "history_line", "read_history", "recording", "set_person", "write_adata"]
+__all__ = ["HISTORY_VARIABLE", "history_line", "history_text", "read_history", "recording", "set_person", "write_adata"]
 
 log = logging.getLogger(__name__)
 
@@ -181,14 +181,30 @@ def with_entry(path: Path, entry: MatStruct) -> str:
     return "\n".join(x for x in (_text(old), as_text([entry])) if x)
 
 
+def _when(entry: Mapping[str, Any]) -> str:
+    try:
+        return f"{datetime.datetime.fromisoformat(entry['time']):%d.%m.%Y %H:%M}"
+    except ValueError:
+        return "no date"
+
+
+def _person_of(entry: Mapping[str, Any]) -> str:
+    return " on ".join(x for x in (entry["person"], entry["computer"]) if x)
+
+
+def history_text(entry: Mapping[str, Any]) -> str:
+    """An entry as a few short lines: what, when and who, each setting, the variables, the version."""
+    parts = [entry["step"], ", ".join(x for x in (_when(entry), _person_of(entry)) if x), *(f"  {k}: {v}" for k, v in entry["settings"].items()),
+             entry["variables"] and f"  Saved: {', '.join(entry['variables'])}",
+             entry["removed"] and f"  Deleted: {', '.join(entry['removed'])}",
+             entry["version"] and f"  Version: {entry['version']}"]
+    return "\n".join(p for p in parts if p)
+
+
 def history_line(entry: Mapping[str, Any]) -> str:
     """An entry as one line of text."""
-    try:
-        when = f"{datetime.datetime.fromisoformat(entry['time']):%d.%m.%Y %H:%M}"
-    except ValueError:
-        when = "no date"
+    when, where = _when(entry), _person_of(entry)
     settings = ", ".join(f"{k}: {v}" for k, v in entry["settings"].items())
-    where = " on ".join(x for x in (entry["person"], entry["computer"]) if x)
     parts = (when, where, entry["step"] + (f" ({settings})" if settings else ""),
              entry["variables"] and f"saved {', '.join(entry['variables'])}",
              entry["removed"] and f"deleted {', '.join(entry['removed'])}",

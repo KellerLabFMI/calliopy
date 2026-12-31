@@ -2,6 +2,7 @@
 
 import itertools
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -263,6 +264,36 @@ def test_raw_files_are_read_only_when_asked_and_once(window, registered, monkeyp
     show(10)
     assert page.suggestion.kind == "fix" and page.match_curves and not page.bar.isVisible()
     assert len(files()) == 2 and not errors(r)
+
+
+def test_images_with_pixels_that_are_not_square_fill_their_place(window, monkeypatch):
+    load = rc.load_check
+
+    def long(where, e):
+        check = load(where, e)
+        wide = [np.repeat(t, 2, axis=1) for t in check.template]  # one side of a pixel is half the other
+        return replace(check, template=wide, act_map=wide) if isinstance(check, rc.TwoPhotonCheck) else check
+
+    monkeypatch.setattr(rc, "load_check", long)
+    _, r = window(threaded=True)
+    page = r.two_photon
+    _until(r, lambda: page.look is not None and not r._waiting)
+    for _ in range(5):
+        process()
+
+    def ranges():
+        return [np.round(np.array(p.view.viewRange())).tolist() for p in page.pictures[0]]
+
+    height, width = page.check.template[0].shape
+    whole = [[0, width], [0, height]]
+    assert ranges() == [whole] * 2
+    first = page.pictures[0][0]
+    first.view.scaleBy((0.5, 0.5))
+    first.view.sigRangeChangedManually.emit([True, True])
+    assert ranges()[0] == ranges()[1] != whole
+    r.resize(r.width() - 100, r.height())
+    process()
+    assert ranges()[0] == ranges()[1] != whole  # it stays
 
 
 def test_images_have_no_gaps_and_leave_the_rest_to_the_shifts(window):
