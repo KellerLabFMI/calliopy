@@ -65,7 +65,7 @@ _NOT_GRID = ("corner", "bregma", "lambda")  # parts of the names of ROIs outside
 BANDPASS_PAD = 3000  #: samples mirrored at each end before band-pass filtering (MATLAB l_pad)
 _TIME_SERIES_FIELDS = (
     "act", "frame_times", "PerturbationLFM", "VisualFlow", "VisualFlow_smoothed", "Running",
-    "Running_smoothed", "AirPuff_extended", "StimulusID", "vis_speed", "ECTstim",
+    "Running_smoothed", "StimulusID", "vis_speed", "ECTstim",
 )
 
 
@@ -516,6 +516,13 @@ def _take_rois(v, rows: np.ndarray, n: int):
     raise ValueError(f"{arr.shape} does not have one entry for each of the {n} ROIs")
 
 
+def _other_traces(rd) -> list[str]:
+    """Fields outside :data:`_TIME_SERIES_FIELDS` with one value per frame. ``lickTimes`` and ``y_resets`` are lists of times."""
+    n = np.size(rd.get("frame_times"))
+    return [f for f, v in rd.items() if n > 1 and f not in (*_TIME_SERIES_FIELDS, "lickTimes", "y_resets") and isinstance(v, np.ndarray)
+            and v.dtype.kind in "biuf" and v.shape == (1, n)]
+
+
 def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
     """Remove frames at the start and end of every stack (sub-experiment).
 
@@ -526,7 +533,7 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
     ``frames_to_remove`` frames are removed at both ends; a sub-experiment with
     ``<= 2 * frames_to_remove`` frames becomes empty. The time-series fields ``act,
     frame_times, PerturbationLFM, VisualFlow, VisualFlow_smoothed, Running,
-    Running_smoothed, AirPuff_extended, StimulusID, vis_speed, ECTstim`` are sliced
+    Running_smoothed, StimulusID, vis_speed, ECTstim`` and every other trace with one value per frame are sliced
     (columns) and concatenated again; ``act``, ``median_act`` and ``ROIinfo`` are cut to the grid
     ROIs; ``nbr_frames`` becomes the remaining frame counts.
 
@@ -549,7 +556,8 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
     -----
     Differences from MATLAB: the ROIs of the grid are found by their names (:func:`grid_rois`;
     MATLAB kept the first 818, an error, corrected), and ``median_act`` keeps the same ROIs as
-    ``act`` (MATLAB left it as it was). The unused local function ``slice_timeseries``
+    ``act`` (MATLAB left it as it was). MATLAB cuts no other trace than the listed ones and
+    ``AirPuff_extended``, so e.g. ``Reward_extended`` no longer matches the frames (an error, corrected). The unused local function ``slice_timeseries``
     of the MATLAB file is not ported. ``frame_times`` keep their (1-based) values.
     """
     n_rm = int(frames_to_remove)
@@ -574,14 +582,15 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
             is_cell = isinstance(comments, np.ndarray) and comments.dtype == object
             n_sub = comments.size if is_cell else 1
 
-            segs = {f: [] for f in _TIME_SERIES_FIELDS}
+            fields = (*_TIME_SERIES_FIELDS, *_other_traces(original))
+            segs = {f: [] for f in fields}
             counts = []
             for sub in range(n_sub):
                 s0, e0 = _subexp_frames(original, sub)
                 valid = (e0 - s0 + 1) > 2 * n_rm
                 s1, e1 = s0 + n_rm, e0 - n_rm
                 counts.append(e1 - s1 + 1 if valid else 0)
-                for f in _TIME_SERIES_FIELDS:
+                for f in fields:
                     v = original.get(f)
                     if not _isempty(v):
                         if valid:
@@ -595,11 +604,11 @@ def wf_trim_stack_frames(proj_meta, frames_to_remove: int) -> np.ndarray:
                     segs[f].append(seg)
             if is_cell:
                 rd["nbr_frames"] = np.array(counts, dtype=np.float64).reshape(1, -1)
-                for f in _TIME_SERIES_FIELDS:
+                for f in fields:
                     rd[f] = _hcat(segs[f])
             else:
                 rd["nbr_frames"] = np.float64(counts[0])
-                for f in _TIME_SERIES_FIELDS:
+                for f in fields:
                     rd[f] = segs[f][0]
     return _as_struct_array(sites)
 
