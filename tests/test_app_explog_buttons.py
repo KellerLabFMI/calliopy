@@ -182,7 +182,7 @@ def test_set_code(open_window, site):
         ("1", "", False), ("2", "treated and their controls", True), ("10", "dark", True)]
     form = {"projectid": "PRA", "exp_ids": [30], "code": "2"}
     assert [c[1:] for c in site.saves.calls] == [(form, True), (form, False)]
-    assert "30 - 10 - PRA-2 - c30" in win.exp_list.texts()
+    assert "30 - 10 - PRA-002 - c30" in win.exp_list.texts()
     choose(win, exp=30)
     win.ask_code = answers(("", False))  # no code any more
     win.on_set_code()
@@ -200,7 +200,7 @@ def test_a_code_is_defined_before_it_is_set(open_window, site, picked):
     assert win.ask_definition.calls[0][1] == "PRA" and win.ask_definition.calls[0][3] == picked[0]
     assert [c[0] for c in site.saves.calls] == ["define", "define", "acode", "acode"]
     assert win.ask_code.calls[1][4] == code  # it is selected when the list comes again
-    assert f"20 - 20 - PRA-{code} - c20" in win.exp_list.texts()
+    assert f"20 - 20 - PRA-{code:0>3} - c20" in win.exp_list.texts()
 
 
 def test_the_description_of_a_code_is_changed(open_window, site):
@@ -221,7 +221,7 @@ def test_codes_of_a_project(open_window, site):
         rows = map(tab.codes.topLevelItem, range(tab.codes.topLevelItemCount()))
         return [tuple(row.text(i) for i in range(3)) for row in rows]
 
-    assert shown() == [("PRA-1", "TBD", "1"), ("PRA-2", "treated and their controls", "1"), ("PRA-10", "dark", "0")]
+    assert shown() == [("PRA-001", "TBD", "1"), ("PRA-002", "treated and their controls", "1"), ("PRA-010", "dark", "0")]
     assert tab.new_code_button.isEnabled() and not tab.edit_code_button.isEnabled()
     tab.codes.choose("1")
     assert tab.edit_code_button.text() == "Define" and tab.edit_code_button.isEnabled()
@@ -229,12 +229,12 @@ def test_codes_of_a_project(open_window, site):
                                  {"projectid": "PRA", "code": "1", "description": "the first"},
                                  {"projectid": "PRA", "code": "11", "description": "last"}, None)
     tab.edit_code_button.click()
-    assert shown()[0] == ("PRA-1", "first", "1") and tab.codes.chosen.code == "1"
+    assert shown()[0] == ("PRA-001", "first", "1") and tab.codes.chosen.code == "1"
     assert tab.edit_code_button.text() == "Change description"
     tab.edit_code_button.click()
     tab.new_code_button.click()
     assert [c[0] for c in site.saves.calls] == ["define", "define", "reword", "reword", "define", "define"]
-    assert shown()[0][1] == "the first" and shown()[-1] == ("PRA-11", "last", "1") and tab.codes.chosen.code == "11"
+    assert shown()[0][1] == "the first" and shown()[-1] == ("PRA-011", "last", "1") and tab.codes.chosen.code == "11"
     tab.new_code_button.click()  # given up
     assert len(site.saves.calls) == 6
     tab.list.choose([1])
@@ -257,7 +257,7 @@ def test_nothing_is_saved_without_a_yes(open_window, site):
     choose(win, exp=30)
     win.ask_code = answers(("2", False))
     win.on_set_code()
-    assert [c[2] for c in site.saves.calls] == [True] and "30 - 10 - PRA-1 - c30" in win.exp_list.texts()
+    assert [c[2] for c in site.saves.calls] == [True] and "30 - 10 - PRA-001 - c30" in win.exp_list.texts()
 
 
 def test_set_and_reset_status(open_window, site):
@@ -505,7 +505,7 @@ def test_ask_code_and_definition(open_window):
 
     in_dialog(pick)
     assert ask_code(win, "PRA", 2, codes) == ("2", False)
-    assert seen == [[("PRA-1", "TBD", "1"), ("PRA-2", "dark", "3")], False, False]
+    assert seen == [[("PRA-001", "TBD", "1"), ("PRA-002", "dark", "3")], False, False]
     for chosen, text, answer in (("", "New code", ("", True)), ("", "No code", ("", False)), ("1", "Define", ("1", True)),
                                  ("2", "Change description", ("2", True)), ("2", "Cancel", None)):
         in_dialog(lambda top, text=text: press(top, text))
@@ -516,7 +516,7 @@ def test_ask_code_and_definition(open_window):
         first = (number.text(), press(top, "Continue"))
         words.setPlainText("  mine ")
         refused = []
-        for text in ("2", "PRA-2", "a", "07", "PRB-12"):
+        for text in ("2", "PRA-2", "PRA-002", "a", "PRB-012"):
             number.set_text(text)
             refused.append(press(top, "Continue"))
         seen[:] = [first, refused]
@@ -525,7 +525,7 @@ def test_ask_code_and_definition(open_window):
 
     in_dialog(define)
     assert ask_definition(win, "PRA", codes) == {"projectid": "PRA", "code": "12", "description": "mine"}
-    assert seen == [("PRA-3", False), [False] * 5]
+    assert seen == [("PRA-003", False), [False] * 5]
 
     def reword(top):
         words = top.findChild(QPlainTextEdit)

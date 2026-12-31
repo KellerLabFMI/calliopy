@@ -158,12 +158,13 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
     _buttons(layout, qt.button("Cancel", top.reject, "quiet"), ok)
 
     def typed() -> str:
-        return code or number.text().strip().removeprefix(f"{project}-")
+        text = number.text().strip().removeprefix(f"{project}-")
+        return code or (text if "-" in text else code_number(text))  # not the code of another project
 
     def update():
         n, why = typed(), ""
-        if not code and not (n.isascii() and n.isdecimal() and str(int(n)) == n):
-            why = f"The code has to be a whole number, as in {project}-1."  # generate_proj_meta selects by number
+        if not code and not (n.isascii() and n.isdecimal()):
+            why = f"The code has to be a whole number, as in {project}-001."  # generate_proj_meta selects by number
         elif not code and n in names:
             why = f"{code_name(project, n)} exists already."
         problem.setText(why)
