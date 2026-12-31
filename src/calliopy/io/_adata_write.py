@@ -11,15 +11,11 @@ existing files).
 - :func:`adata_file_path`, :func:`adata_file_path_from_fnames`: MATLAB's file-name rules
   (``<adata_dir>/<userID>/<mouse_id>/Adata-S1-T<ExpID>.h5``).
 
-The modification log
---------------------
-MATLAB's ``save_changes`` appends one row per save to the variable ``modification_log``,
-a MATLAB ``table`` whose columns hold a ``datetime`` and ``string`` values. calliopy
-cannot write MATLAB objects (tables, strings, datetimes), and appending a struct to that
-table would make MATLAB's next ``save_changes`` fail. :class:`WritableAdata` therefore
-keeps its own log in the variable :data:`MODIFICATION_LOG_VARIABLE`
-(``calliopy_modification_log``), an ``N x 1`` struct array with the same columns, and
-never touches MATLAB's ``modification_log``.
+The history
+-----------
+MATLAB's ``save_changes`` appends one row per save to the variable ``modification_log``, a
+MATLAB ``table``, which calliopy cannot write; it stays as it is. calliopy adds an entry to the
+variable ``history`` instead, see :mod:`calliopy.io._history`.
 
 Not ported here: looking up the file of an ExpID (``Adata(expid)``,
 ``Adata.create(expid)``) and reading the raw-data status from the ExpLog database
@@ -44,6 +40,14 @@ from typing import Any
 import numpy as np
 
 from ._h5 import _save_file
+from ._history import (
+    HISTORY_VARIABLE,
+    as_text,
+    new_entry,
+    read_history,
+    with_entry,
+    write_adata,
+)
 from ._mat import Adata, MatFile, MatStruct, load_mat
 from ._save import _check_name
 from ._update import update_mat
@@ -59,31 +63,14 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 MODIFICATION_LOG_VARIABLE = "calliopy_modification_log"
-"""Name of the modification log :class:`WritableAdata` keeps in an adata file."""
+"""Name of the log that :class:`WritableAdata` kept before there was a ``history``. It is still read, not written."""
 
-ADATA_CLASS_VERSION = "1.4.2"
-"""``Adata.VERSION`` of the MATLAB class this module ports."""
-
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _OWN_ATTRIBUTES = frozenset({"path", "variables", "exp_id", "type"})
-_CALLER_DEPTH = 8
 
 
 # ---------------------------------------------------------------------------------------
 # small helpers shared with the savers of the other subpackages (private)
 # ---------------------------------------------------------------------------------------
-
-
-def _calliopy_version() -> str:
-    from .. import __version__
-
-    return __version__
-
-
-def _datestr(now: datetime.datetime | None = None) -> str:
-    """MATLAB ``datestr(now)``: ``'dd-mmm-yyyy HH:MM:SS'`` with English month names."""
-    now = datetime.datetime.now() if now is None else now
-    return f"{now.day:02d}-{_MONTHS[now.month - 1]}-{now.year:04d} {now:%H:%M:%S}"
 
 
 def _cell_row(values: Iterable[Any], *, empty_shape: tuple[int, int] = (0, 0)) -> Any:
@@ -167,16 +154,6 @@ def _empty_struct() -> MatStruct:
     return MatStruct()
 
 
-def _num2str_int(values: Any) -> str:
-    """MATLAB ``num2str`` of an integer-valued scalar or row vector (``[3 4]`` -> ``'3  4'``)."""
-    arr = np.atleast_1d(np.asarray(values)).ravel()
-    if arr.size == 0:
-        return ""
-    ints = [int(v) for v in arr]
-    width = max(len(str(v)) for v in ints) + 2
-    return "".join(f"{v:>{width}d}" for v in ints).strip()
-
-
 def _float_row(values: Any) -> np.ndarray:
     """A numeric row vector as MATLAB double ``1 x N`` (e.g. ``nbr_frames``)."""
     return np.asarray(values, dtype=np.float64).reshape(1, -1)
@@ -226,50 +203,15 @@ def _keep_cell(name: str, value: Any) -> Any:
     return value
 
 
-def _caller_chain(depth: int = _CALLER_DEPTH) -> str:
-    """``'outer->...->inner->WritableAdata.save_changes'`` for the modification log.
-
-    MATLAB writes the whole ``dbstack`` (outermost first) up to ``Adata.save_changes``.
-    Here the ``depth`` innermost frames outside this module are used.
-    """
+def _caller() -> str:
+    """Name of the function outside this module that saves, for the history."""
     frame = inspect.currentframe()
-    names: list[str] = []
     try:
-        f = frame.f_back if frame is not None else None
-        while f is not None and f.f_globals.get("__name__") == __name__:
-            f = f.f_back
-        while f is not None and len(names) < depth:
-            code = f.f_code
-            names.append(getattr(code, "co_qualname", code.co_name))
-            f = f.f_back
+        while frame is not None and frame.f_globals.get("__name__") == __name__:
+            frame = frame.f_back
+        return frame.f_code.co_qualname if frame is not None else ""
     finally:
         del frame
-    names.reverse()
-    names.append("WritableAdata.save_changes")
-    return "->".join(names)
-
-
-def _log_rows(value: Any) -> list[MatStruct]:
-    if value is None:
-        return []
-    if isinstance(value, Mapping):
-        return [MatStruct(value)]
-    if isinstance(value, np.ndarray) and value.dtype == object:
-        rows = list(value.ravel(order="F"))
-        if all(isinstance(r, Mapping) for r in rows):
-            return [MatStruct(r) for r in rows]
-    if isinstance(value, np.ndarray) and value.size == 0:
-        return []
-    raise TypeError(
-        f"{MODIFICATION_LOG_VARIABLE} in this file is not a struct array written by calliopy"
-    )
-
-
-def _log_column(values: Sequence[str]) -> np.ndarray:
-    out = np.empty((len(values), 1), dtype=object)
-    for i, v in enumerate(values):
-        out[i, 0] = str(v)
-    return out
 
 
 # ---------------------------------------------------------------------------------------
@@ -386,8 +328,8 @@ class WritableAdata(Adata):
     - Takes a path; ``Adata(expid)`` and ``Adata.create(expid)`` need ExpLog access and are
       not ported. ``exp_id`` is ``None`` (MATLAB 0 with a warning) when the name has no
       ``S1-T<n>``.
-    - The modification log is written to :data:`MODIFICATION_LOG_VARIABLE` as a struct
-      array, not to MATLAB's ``modification_log`` table (see the module docstring).
+    - Each save is recorded in the variable ``history``, not in MATLAB's ``modification_log``
+      table (see the module docstring).
     - The raw-data lock of ``save_changes`` needs the ExpLog ``RawDataStatus``; it is
       applied only when the value is passed (``raw_data_status``).
     - Existing files are always changed in place (:func:`calliopy.io.update_mat`); MATLAB
@@ -598,16 +540,15 @@ class WritableAdata(Adata):
         raw_data_status: Any = None,
         force: bool = False,
         caller: str | None = None,
+        settings: Mapping[str, Any] | None = None,
     ) -> bool:
         """Write the added and modified variables to the file (``Adata.save_changes``).
 
         A new file (from :meth:`create`) is written as a whole with
-        :func:`calliopy.io.save_h5` (:func:`calliopy.io.save_mat` for ``.mat``); in an existing file only the changed variables are
-        replaced or added (:func:`calliopy.io.update_mat`). Each save appends one row to
-        :data:`MODIFICATION_LOG_VARIABLE` with the fields ``datetime``
-        (``'dd-MMM-yyyy HH:mm:ss'``), ``unix_time``, ``machine_name`` (environment variable
-        ``COMPUTERNAME``, as MATLAB; empty where it is not set), ``caller``,
-        ``class_version``, ``modified_variables`` and ``mod_types`` (``N x 1`` cells).
+        :func:`calliopy.io.save_h5` (:func:`calliopy.io.save_mat` for ``.mat``); in an
+        existing file only the changed variables are
+        replaced or added (:func:`calliopy.io.update_mat`). Each save adds an entry to
+        the ``history`` (:mod:`calliopy.io._history`).
 
         Parameters
         ----------
@@ -619,8 +560,9 @@ class WritableAdata(Adata):
         force
             Skip the raw-data lock (MATLAB ``'force'``).
         caller
-            Text for the log's ``caller`` field; default the calling functions (the 8
-            innermost, outermost first).
+            What is done, the ``step`` of the entry in the history; default the name of the calling function.
+        settings
+            The settings of the step, for the history.
 
         Returns
         -------
@@ -650,41 +592,24 @@ class WritableAdata(Adata):
             self._pending_mkdir = False
 
         names = list(self._modified)
-        entry = MatStruct(
-            datetime=_datestr(),
-            unix_time=float(datetime.datetime.now().timestamp()),
-            machine_name=os.environ.get("COMPUTERNAME", ""),
-            caller=caller if caller is not None else _caller_chain(),
-            class_version=f"calliopy {_calliopy_version()} (Adata {ADATA_CLASS_VERSION})",
-            modified_variables=_log_column(names),
-            mod_types=_log_column([self._modified[n].mod_type for n in names]),
-        )
-        rows: list[MatStruct] = []
-        if not is_new and MODIFICATION_LOG_VARIABLE in self.variables:
-            rows = _log_rows(self[MODIFICATION_LOG_VARIABLE])
-        elif is_new and MODIFICATION_LOG_VARIABLE in self._cache:
-            rows = _log_rows(self._cache[MODIFICATION_LOG_VARIABLE])
-        rows.append(entry)
-        log = np.empty((len(rows), 1), dtype=object)
-        for i, r in enumerate(rows):
-            log[i, 0] = r
-
+        entry = new_entry(caller if caller is not None else _caller(), settings, names)
         if is_new:
-            data = {n: self._cache[n] for n in self.variables if n != MODIFICATION_LOG_VARIABLE}
-            data[MODIFICATION_LOG_VARIABLE] = log
+            old = read_history(self.path) if self._replace_file else []
+            history = as_text([*old, entry])
+            data = {n: self._cache[n] for n in self.variables if n != HISTORY_VARIABLE}
             logger.info("Creating new Adata file on disk: %s", self.path)
-            _save_file(self.path, data)
+            _save_file(self.path, {**data, HISTORY_VARIABLE: history})
         else:
-            data = {n: self._cache[n] for n in names if n != MODIFICATION_LOG_VARIABLE}
+            history = with_entry(self.path, entry)
+            data = {n: self._cache[n] for n in names if n != HISTORY_VARIABLE}
             stored = self.info()
             for n, value in data.items():
                 if stored.get(n, ("",))[0] == "cell":
                     data[n] = _keep_cell(n, value)
-            data[MODIFICATION_LOG_VARIABLE] = log
-            update_mat(self.path, data)
-        self._cache[MODIFICATION_LOG_VARIABLE] = log
-        if MODIFICATION_LOG_VARIABLE not in self.variables:
-            object.__setattr__(self, "variables", (*self.variables, MODIFICATION_LOG_VARIABLE))
+            update_mat(self.path, {**data, HISTORY_VARIABLE: history})
+        self._cache[HISTORY_VARIABLE] = history
+        if HISTORY_VARIABLE not in self.variables:
+            object.__setattr__(self, "variables", (*self.variables, HISTORY_VARIABLE))
         self._modified = {}
         self._replace_file = False
         logger.info("Saved %d variables to Adata file: %s", len(names), self.path.name)
@@ -729,7 +654,7 @@ def _set_check_raw_passed(adata_path: str | PathLike) -> bool:
         return False
     check_raw = MatStruct(found["check_raw"])
     check_raw["passed"] = 1.0
-    update_mat(p, {"check_raw": check_raw})
+    write_adata(p, {"check_raw": check_raw}, "Mark check as passed")
     logger.info("Updated check_raw and saved to adata")
     return True
 
@@ -812,13 +737,8 @@ def save_adata(
         "act_map_sec": act_map_sec,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        if if_exists == "error":
-            raise FileExistsError(f"adata file exists: {path}")
-        if if_exists == "append":
-            update_mat(path, variables)
-            logger.info("Saved Adata (appended to %s)", path.name)
-            return path
-    _save_file(path, variables)
+    if if_exists == "error" and path.exists():
+        raise FileExistsError(f"adata file exists: {path}")
+    write_adata(path, variables, "Save registration", replace=if_exists == "replace")
     logger.info("Saved Adata %s", path.name)
     return path

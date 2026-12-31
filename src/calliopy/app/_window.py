@@ -52,6 +52,7 @@ from .. import _qt as qt
 from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
+from ..io import set_person
 from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
@@ -136,7 +137,7 @@ class CalliopyWindow(qt.Window):
     """
 
     ACTION_BUTTONS = ("load", "register", "check_reg", "calc_act", "roi_data",
-                      "check_adata", "reload_adata", "list_failed", *DATA_FUNCTIONS)
+                      "check_adata", "reload_adata", "history", "list_failed", *DATA_FUNCTIONS)
 
     def __init__(self, session: CalliopySession, *, dialogs=None, threaded: bool = True):
         super().__init__(TITLE)
@@ -353,6 +354,8 @@ class CalliopyWindow(qt.Window):
         adata = Panel("Adata")
         button(adata, "check_adata", "Check adata", self.on_check_adata)
         button(adata, "reload_adata", "Reload adata", self.on_reload_adata)
+        button(adata, "history", "History", self.on_history)
+        self.buttons["history"].setToolTip("What was done to the adata files of the selected experiments")
         button(adata, "list_failed", "List failed", self.on_list_failed)
 
         codes = Panel("ExpLog")
@@ -481,7 +484,7 @@ class CalliopyWindow(qt.Window):
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
-        need_exp = {"load", "check_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
+        need_exp = {"load", "history", "check_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
         for name, b in self.buttons.items():
             ok = has_exp if name in need_exp else has_project
             if name == "reload_adata":
@@ -781,6 +784,7 @@ class CalliopyWindow(qt.Window):
             self.signed_in_as, self.explog_problem = str(who), ""
             self.status.setText("")
             self.notify("explog", "")
+            set_person((account.user(who) if account.user else "") or str(who).partition("@")[0])
             self._begin_log()
             self.note_action("Signed in")
             self.refresh()
@@ -1341,6 +1345,11 @@ class CalliopyWindow(qt.Window):
     def on_reload_adata(self) -> None:
         """MATLAB ``ReloadadataButtonPushed``."""
         self.run_job("Reload adata", self.session.reload_adata, lambda r: self.refresh())
+
+    def on_history(self) -> None:
+        """What was done to the adata files of the selected experiments, the last change first. New in Python."""
+        ids = [int(e) for e in self.session.selected_exp_ids]
+        self.run_job("Read history", lambda: self.session.history(ids), lambda text: self.dialogs.show_text("History", text), note=False)
 
     def on_list_failed(self) -> None:
         """MATLAB ``ListfailedButtonPushed``."""

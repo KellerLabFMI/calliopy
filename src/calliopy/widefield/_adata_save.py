@@ -43,7 +43,7 @@ from typing import Any
 
 import numpy as np
 
-from ..io import MatStruct, WritableAdata, update_mat
+from ..io import MatStruct, WritableAdata, write_adata
 from ..io._adata_write import _as_cell, _existing_v73, _set_check_raw_passed
 
 __all__ = [
@@ -153,7 +153,7 @@ def save_register_wid_results(
             value = _meta_info_value(value)
         values[name] = value
     ad.add_variable(values)
-    ad.save_changes()
+    ad.save_changes(caller="Register widefield data")
     logger.info("Saved Adata (%s)", ad.path.name)
     return ad.path
 
@@ -186,7 +186,7 @@ def save_propagate_tform_results(adata_path: str | PathLike, result: Any) -> Pat
     }
     if result.ROIs is not None:
         variables["ROIs"] = _as_cell(result.ROIs)
-    update_mat(path, variables)
+    write_adata(path, variables, "Copy registration from another experiment")
     logger.info("Saved adata")
     return path
 
@@ -218,7 +218,7 @@ def save_calc_widefield_act_results(adata_path: str | PathLike, result: Mapping[
                  for k in _CALC_ACT_VARIABLES if k in result}
     if "meta_info" in variables:
         variables["meta_info"] = _meta_info_value(variables["meta_info"])
-    update_mat(path, variables)
+    write_adata(path, variables, "Calculate activity")
     return path
 
 
@@ -243,7 +243,7 @@ def save_wid_adata_check_results(adata_path: str | PathLike, result: Mapping[str
     missing = [k for k in ("passed", "img_similarity", "act_similarity") if k not in check]
     if missing:
         raise ValueError(f"check_raw lacks {missing}")
-    update_mat(path, {"check_raw": MatStruct(check)})
+    write_adata(path, {"check_raw": MatStruct(check)}, "Check adata", settings={"passed": bool(check["passed"])})
     return path
 
 

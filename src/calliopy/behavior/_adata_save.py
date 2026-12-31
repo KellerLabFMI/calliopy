@@ -62,5 +62,5 @@ def save_preprocess_owl_results(
         owl["KP"] = MatStruct(owl["KP"])
     ad = WritableAdata.create(adata_path, create_dir=create_dir, adata_root=adata_root)
     ad.add_variable(owl=owl)
-    ad.save_changes()
+    ad.save_changes(caller="Track the mouse in the video")
     return ad.path

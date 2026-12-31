@@ -38,6 +38,9 @@ with gzip and shuffle, in chunks of up to 32 units x 8192 frames. Both filters a
 **Stored index values are 1-based**, as in the MAT-files: ROI `indices` are MATLAB's linear (column-major)
 indices into the image.
 
+The variable `history` of an adata file is a text with one JSON object per line, one for each change: who, when,
+with which version, the step, its settings and the variables. `calliopy.io.read_history` reads it.
+
 ## Reading without calliopy
 
 ```python
