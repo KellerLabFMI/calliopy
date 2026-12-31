@@ -28,7 +28,13 @@ from calliopy.app._twophoton import (
 from calliopy.data import correct_line_shift
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import MatStruct, load_bin, load_mat, read_ini, update_mat
-from calliopy.twophoton import calc_act, register_bin, register_bin_files
+from calliopy.twophoton import (
+    calc_act,
+    register_bin,
+    register_bin_files,
+    tpi_act_similarity,
+    tpi_mean_roi_traces,
+)
 from calliopy.twophoton._registration import _ini_layer_settings
 from calliopy.widefield._frames import shift_data
 
@@ -311,6 +317,30 @@ def test_calc_act_exp_equals_core(site, logs):
     with _nullctx():
         calc_act_exp(site, 10)
     assert "already calculated" in logs.text
+
+
+def test_a_cell_that_is_not_there_has_no_activity(site):
+    path = register_bin_exp(site, 10)
+    rois = _rois()
+    for layer in _cells(rois):
+        for i, r in enumerate(_items(layer)):
+            r["present"] = float(i != 0)
+    update_mat(path, {"ROIs": rois})
+    calc_act_exp(site, 10)
+    ad = load_mat(path)
+    data = _registered(site, 10, (10, 11))
+    core, everywhere = calc_act(data, _cells(rois), n_pixels=H * W), calc_act(data, _cells(_rois()), n_pixels=H * W)
+    for k in range(NL):
+        for i, (g, c, e) in enumerate(zip(_items(_cells(ad["ROIs"])[k]), core.ROIs[k], everywhere.ROIs[k], strict=True)):
+            assert g["activity"].shape == (NF, 1)
+            np.testing.assert_array_equal(g["activity"], c["activity"])
+            np.testing.assert_array_equal(g["activity"], e["activity"] if i else np.full((NF, 1), np.nan))
+        np.testing.assert_array_equal(_items(_cells(ad["np"])[k])[0]["activity"], everywhere.np[k][0]["activity"])
+    # the check of the adata file leaves the cell out as well
+    similar = tpi_act_similarity(core.ROIs, tpi_mean_roi_traces(data, core.ROIs))
+    some = [k for k in range(NL) if len(core.ROIs[k]) > 1]
+    assert some
+    np.testing.assert_allclose(similar[0, some], 1, atol=1e-6)
 
 
 def test_calc_act_exp_override_drops_stale_fissa_and_np_only_path(site, logs):

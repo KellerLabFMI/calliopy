@@ -275,6 +275,7 @@ def test_roi_data_opens_then_reloads(open_window, monkeypatch, site):  # noqa: F
     rec = Recorder(fake)
     monkeypatch.setattr(rq, "run", rec)
     win = open_window()
+    monkeypatch.setattr(win.session, "roi_widefield_file", lambda: None)  # such as EEG
     choose(win, exp=30)
     win.on_roi_data()
     (args, kwargs), = rec.calls
@@ -284,6 +285,44 @@ def test_roi_data_opens_then_reloads(open_window, monkeypatch, site):  # noqa: F
     choose(win, exp=20)  # no adata file: error dialog, no crash
     win.on_roi_data()
     assert errors(win)
+
+
+def test_roi_data_shows_all_days_of_a_two_photon_site(open_window, monkeypatch, site):  # noqa: F811
+    from calliopy.roiquest import _site_window
+
+    class FakeSiteWindow:
+        def __init__(self, files, shown, **kwargs):
+            self.files, self.shown, self.kwargs, self.open, self.raised, self.may_close = files, shown, kwargs, True, 0, True
+            made.append(self)
+
+        def exists(self):
+            return self.open
+
+        def raise_window(self):
+            self.raised += 1
+
+        def close(self):
+            self.open = not self.may_close
+            return self.may_close
+
+    made = []
+    monkeypatch.setattr(_site_window, "SiteWindow", FakeSiteWindow)
+    files = [(10, site.adata_path(10)), (30, site.adata_path(30))]
+    win = open_window()
+    monkeypatch.setattr(win.session, "roi_site_files", lambda: files)
+    choose(win, exp=30)
+    win.on_roi_data()
+    assert made[0].files == files and made[0].shown == 30 and made[0].kwargs["may_save"]([10])
+    win.on_roi_data()
+    assert len(made) == 1 and made[0].raised == 1
+    files = files[1:]
+    made[0].may_close = False  # it has changes that the person wants to keep
+    win.on_roi_data()
+    assert len(made) == 1
+    assert not win.close() and win.exists()
+    made[0].may_close = True
+    win.on_roi_data()
+    assert len(made) == 2 and not made[0].open
 
 
 def test_close_removes_log_handler(site):  # noqa: F811

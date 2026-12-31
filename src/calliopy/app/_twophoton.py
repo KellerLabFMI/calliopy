@@ -57,7 +57,7 @@ from ..twophoton import (
     tpi_adata_incomplete,
     tpi_roi_act_similarity,
 )
-from ..twophoton._activity import _as_items, _indices
+from ..twophoton._activity import _as_items, _indices, activity_or_nan
 from ..twophoton._activity_streaming import LayerTask, stream_activity
 from ..twophoton._registration import _file_frames, _ini_layer_settings, register_bin_frames
 from ..twophoton._streaming import BinFrames, open_bin_frames, register_layers
@@ -714,6 +714,7 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
       vector for all frames, misaligning the later stacks).
     - The ``.ach`` file is not read (only the frame channel of the ``.lvd`` is needed).
     - ``override == 2`` (compute without saving) is not ported.
+    - The activity of ROIs whose field ``present`` is 0 is NaN.
     """
     _check_missing(missing)
     if calc_on_ch not in (1, 2):
@@ -775,7 +776,7 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
             continue
         out_np.append([MatStruct(indices=neuropil_indices(n_pixels, layer), activity=main[q].neuropil)])
         if not skip_act_calc:
-            items[q] = [MatStruct(s, activity=act[q].traces[:, i : i + 1].copy()) for i, s in enumerate(layer)]
+            items[q] = [MatStruct(s, activity=activity_or_nan(s, act[q].traces[:, i : i + 1])) for i, s in enumerate(layer)]
     res = CalcActResult(items, out_np, MatStruct(
         (k, [layer.projections[k] for layer in main] if new_projections else []) for k in ("mean", "median", "max", "std")))
     check_unchanged(path, before)

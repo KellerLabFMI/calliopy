@@ -22,7 +22,7 @@ from scipy.spatial.distance import pdist, squareform
 
 from ..io import MatStruct
 from ..widefield import warp_image
-from ._activity import _as_items, _indices, roi_traces
+from ._activity import _as_items, _indices, is_present, roi_traces
 
 __all__ = [
     "TPI_ACT_THRESHOLD",
@@ -158,12 +158,13 @@ def tpi_mean_roi_traces(data: Sequence[Any], rois: Sequence[Any]) -> list:
     """Per layer, the mean over ROIs of the ROI traces recomputed from the raw data.
 
     As ``tpi_adata_check.m``: each ROI trace is the single-precision mean of its pixels,
-    then ``nanmean`` over ROIs. Returns float32 ``[nFrames x 1]`` arrays (computed in
+    then ``nanmean`` over ROIs; ROIs whose field ``present`` is 0 are left out, as their stored
+    activity is NaN. Returns float32 ``[nFrames x 1]`` arrays (computed in
     float64, rounded to float32: last-bit differences to MATLAB possible).
     """
     out = []
     for d, layer in zip(data, rois, strict=True):
-        tr = roi_traces(d, [_indices(s) for s in _as_items(layer)]).astype(np.float64)
+        tr = roi_traces(d, [_indices(s) for s in _as_items(layer) if is_present(s)]).astype(np.float64)
         with np.errstate(all="ignore"):
             out.append(np.nanmean(tr, axis=1).astype(np.float32)[:, None])
     return out

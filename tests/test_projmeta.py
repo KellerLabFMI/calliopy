@@ -37,6 +37,7 @@ from calliopy.projmeta import (
     project_acodes,
     pulsed_to_continuous,
     read_frame_rate,
+    rois_on_all_days,
     traversal_activity,
     trig2snps,
     widefield_rois_for_proj_meta,
@@ -165,6 +166,24 @@ def test_get_smoothed_rois(fake_analysis):
     res = get_smoothed_rois(rois_f)
     np.testing.assert_allclose(res.act_fissa, np.ones((1, 3)))
     assert "activity_fissa_corrected" not in res.roi_info[0, 0]
+
+
+def test_a_cell_that_is_not_there_is_nan(fake_analysis):
+    def day(*present):
+        return get_smoothed_rois(struct_array([MatStruct(activity=col(1, 2, 3), present=float(p)) for p in present]))
+
+    first, second = day(1, 1, 0), day(1, 0, 1)
+    assert np.isnan(first.act[2]).all() and np.isfinite(first.act[:2]).all() and np.isnan(first.roi_info[0, 2].F0)
+    assert first.roi_info[0, 2].present == 0
+    rd = np.empty((1, 2), dtype=object)
+    rd[0, 0], rd[0, 1] = MatStruct(ROIinfo=first.roi_info), MatStruct(ROIinfo=second.roi_info)
+    assert rois_on_all_days(rd).tolist() == [True, False, False]
+    rd[0, 1] = MatStruct(ROIinfo=day(1, 1).roi_info)
+    with pytest.raises(ValueError, match="different numbers"):
+        rois_on_all_days(rd)
+    old = get_smoothed_rois(struct_array([MatStruct(activity=col(1, 2, 3))]))
+    rd[0, 0] = rd[0, 1] = MatStruct(ROIinfo=old.roi_info)
+    assert rois_on_all_days(rd).tolist() == [True]
 
 
 def test_preprocess_widefield_activity(fake_analysis):
