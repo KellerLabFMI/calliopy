@@ -10,6 +10,8 @@ Two rules, both for everything that runs in this Python process, whichever funct
 
 The one exception is :func:`mark_for_deletion`, which adds ``-DELETE`` to the name of a raw file.
 
+A file that is read-only is not replaced either (:func:`check_write`), although the system would allow that on Linux.
+
 A write that is refused raises :class:`ProtectedError` before anything has happened to the file.
 
 There is no function that takes a protection away again. The check sits below all functions that write
@@ -26,6 +28,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -378,6 +381,11 @@ def check_write(path: str | os.PathLike) -> None:
         for why in {w for root, w in list(_locks.items()) if any(_below(k, root) is not None for k in keys)}:
             if reason := why(path):
                 raise ProtectedError(reason)
+    with contextlib.suppress(FileNotFoundError):
+        mode = os.stat(path).st_mode
+        if stat.S_ISREG(mode) and not mode & stat.S_IWUSR:
+            raise ProtectedError(f"{os.path.basename(path)} is locked (read-only). Metafiles are locked when a posting or a paper uses them: "
+                                 "to change the data, make a new merged dataset")
 
 
 def keep_changeable(path: str | os.PathLike) -> None:
