@@ -57,6 +57,7 @@ from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
+from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._dispatch import inspect_adata
 from ._jobs import RUNNING, Job, JobList, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
@@ -65,13 +66,13 @@ from ._pages import Pages
 from ._project_tab import ProjectTab
 from ._report_window import ReportWindow
 from ._session import (
-    ACODES,
     BATCH_CHOICES,
     CANCEL,
     DATA_FUNCTIONS,
     SAVE,
     TAB_FUNCTIONS,
     CalliopySession,
+    exp_group_codes,
 )
 from ._site import SaveReport, Site
 from ._twophoton import has_roi_activity
@@ -84,6 +85,8 @@ log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
 TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table"}
+TAB_NAMES = {"Metafile": "Merged datasets"}
+"""What the bar calls a page of ``TAB_FUNCTIONS``, where that is not its key."""
 STATES = {"red": ("not passed", "error"), "magenta": ("passed", "ok"), "green": ("to be deleted", "idle"),
           "blue": ("has adata", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2, or an adata file without status."""
@@ -244,11 +247,12 @@ class CalliopyWindow(qt.Window):
         self.tabs.add(self._build_data(), "Data", TAB_ICONS["Data"])
         self.mice_tab = MiceTab(self)
         self.project_tab = ProjectTab(self)
+        self.ask_code, self.ask_definition = ask_code, ask_definition
         self.metafile_tab = MetafileTab(self)
         self.tab_frames: dict[str, QWidget] = {}
         for name in TAB_FUNCTIONS:
             self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
-            self.tabs.add(self.tab_frames[name], name, TAB_ICONS[name])
+            self.tabs.add(self.tab_frames[name], TAB_NAMES.get(name, name), TAB_ICONS[name])
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
         self.tabs.names_changed.connect(lambda shown: self._remember(page_names=shown))
 
@@ -312,7 +316,7 @@ class CalliopyWindow(qt.Window):
         self.exp_list = qt.TextList(several=True)
         self.exp_list.changed.connect(self.on_exp_ids)
         exp_panel = Panel("Experiments")
-        exp_panel.body.addWidget(qt.label("ExpID - SiteID - analysis code - comment"))
+        exp_panel.body.addWidget(qt.label("ExpID - SiteID - exp group code - comment"))
         exp_panel.body.addWidget(self.exp_list, 1)
         self.stack_list = qt.TextList()
         stack_panel = Panel("Stacks")
@@ -369,8 +373,9 @@ class CalliopyWindow(qt.Window):
             line.addWidget(self.buttons[name], 1)
             codes.body.addLayout(line)
 
-        self.acode_box, self.status_box = qt.Choice(ACODES, free=True), qt.Choice(("0", "1"))
-        choice(self.acode_box, "set_acode", "Set analysis code", self.on_set_acode)
+        button(codes, "set_code", "Set exp group code", self.on_set_code)
+        self.buttons["set_code"].setToolTip(CODE_TIP)
+        self.status_box = qt.Choice(("0", "1"))
         choice(self.status_box, "set_status", "Set check", self.on_set_status)
         button(codes, "reset_status", "Reset check", self.on_reset_status)
         button(codes, "inspect_failed", "Inspect failed", self.on_inspect_failed)
@@ -486,7 +491,7 @@ class CalliopyWindow(qt.Window):
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
-        need_exp = {"load", "history", "check_reg", "roi_data", "set_acode", "set_status", "reset_status", "mark_deletion"}
+        need_exp = {"load", "history", "check_reg", "roi_data", "set_code", "set_status", "reset_status", "mark_deletion"}
         for name, b in self.buttons.items():
             ok = has_exp if name in need_exp else has_project
             if name == "reload_adata":
@@ -1258,10 +1263,39 @@ class CalliopyWindow(qt.Window):
         self._guard(self.session.after_batch, "ExpLog")
         self.refresh()
 
-    def on_set_acode(self) -> None:
-        """MATLAB ``SetacodeButtonPushed``."""
-        form = {"exp_ids": self.session.selected_exp_ids.tolist(), "code": self.acode_box.text().strip()}
-        self.check_and_save("Set acode", "set_analysis_code", form, self.reload_experiments)
+    def on_set_code(self) -> None:
+        """MATLAB ``SetacodeButtonPushed``: choose one of the codes that are defined for the project, or define one."""
+        ids = self.session.selected_exp_ids.tolist()
+        projects = sorted({self.session.site.project(e) for e in ids})
+        if len(projects) != 1:
+            self.dialogs.msgbox(CODE_TITLE, f"The selected experiments belong to several projects: {', '.join(projects)}", "warn")
+            return
+        project = projects[0]
+
+        def read(chosen: str = ""):
+            self.run_job("Read the exp group codes", lambda: exp_group_codes(self.session.site, project),
+                         lambda codes: choose(codes, chosen), note=False)
+
+        def choose(codes, chosen):
+            self.status.setText("")
+            answer = self.ask_code(self, project, len(ids), codes, chosen)
+            if answer is None:
+                return
+            code, new = answer
+            if new or code and not next(c for c in codes if c.code == code).defined:
+                define(codes, code)
+            else:
+                self.check_and_save(CODE_TITLE, "set_exp_group_code", {"exp_ids": ids, "code": code}, self.reload_experiments)
+
+        def define(codes, code):
+            form = self.ask_definition(self, project, codes, code)
+            if form is None:
+                read(code)
+                return
+            again = lambda: read(form["code"])
+            self.check_and_save("Define exp group code", "define_exp_group_code", form, again, again)
+
+        read()
 
     def _set_status(self, title: str, status: int | None) -> None:
         form = {"status": {e: status for e in self.session.selected_exp_ids.tolist()}}

@@ -138,7 +138,7 @@ def site(tmp_path):
         "datadeleted": np.zeros(3, dtype=int),
         "paradigm": _obj([""] * 3),
         "siteid": np.array([10, 10, 10]),
-        "analysiscode": _obj([""] * 3),
+        "expgroupcode": _obj([""] * 3),
         "rawdatastatus": np.array([np.nan, np.nan, 2.0]),
         "animalid": _obj(["AA_1"] * 3),
         "project": _obj(["PRA"] * 3),

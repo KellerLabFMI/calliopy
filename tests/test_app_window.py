@@ -471,7 +471,7 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
@@ -491,7 +491,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 def test_bar_with_the_pages(open_window):
     win = open_window()
     bar = win.tabs.list
-    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Metafile"]
+    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
     assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
     bar.setCurrentRow(1)
     assert win.tabs.currentWidget() is win.mice_tab

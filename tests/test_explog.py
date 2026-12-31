@@ -26,7 +26,7 @@ def make_db() -> sqlite3.Connection:
                               VivariumID INTEGER);
         CREATE TABLE Sites (siteid INTEGER, AnimalID TEXT, project TEXT, location TEXT,
                             depth REAL);
-        CREATE TABLE Experiments (expid INTEGER, siteid INTEGER, analysiscode TEXT, RawDataStatus INTEGER);
+        CREATE TABLE Experiments (expid INTEGER, siteid INTEGER, expgroupcode TEXT, RawDataStatus INTEGER);
         CREATE TABLE Stacks (stackid INTEGER, expid INTEGER, comment TEXT, stackdate TEXT,
                              DataDeleted INTEGER, StackTime TEXT, Paradigm TEXT);
         INSERT INTO Animals VALUES ('M1', 'userA', 'C57', 'f', '2025-01-01', NULL, 7);
@@ -57,7 +57,7 @@ def test_get_exp_log_query_and_layout():
     assert list(el)[:3] == ["stackid", "expid", "comment"]
     assert el.stackid.dtype == np.int64 and el.stackid.tolist() == [500, 502, 503, 600]
     assert el.comment.dtype == object and el.comment.tolist() == ["first", "", "second", "x"]
-    assert el.analysiscode.tolist() == ["", "A1", "A1", "A2"]
+    assert el.expgroupcode.tolist() == ["", "A1", "A1", "A2"]
     assert el.pi.tolist() == ["userA", "userA", "userA", "userB"]
     assert "dob" not in el
 

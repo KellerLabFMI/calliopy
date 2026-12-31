@@ -15,6 +15,7 @@ from ._dispatch import (
     inspect_adata,
     register_exp,
 )
+from ._metafiles import next_dataset_name
 from ._mice import Mouse, RecordResult, list_mice, record_observations, suggest_mouse_name
 from ._session import (
     BATCH_CHOICES,
@@ -55,6 +56,7 @@ __all__ = [
     "fix_registration",
     "inspect_adata",
     "list_mice",
+    "next_dataset_name",
     "record_observations",
     "register_exp",
     "run",
