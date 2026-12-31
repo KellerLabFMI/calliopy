@@ -89,7 +89,7 @@ ntzo,06_Library,_ntzo,calliopy.viewstack._viewer (private),ported,,normalise to 
 load_meta,20_MetaData,load_meta; LoadMetaResult; MetafileMatchError,calliopy.io,ported,,"keyword search and sort over meta_dir, then load_metafile; ambiguous or empty match raises MetafileMatchError (MATLAB: interactive table); ExpLog tables from exp_log=, never the database; eval/evalin/debug/proj_meta keywords not ported"
 init_path,.,,,not_ported,,MATLAB path setup script
 archive_project,01_DataManagement,,,not_ported,,infrastructure: copies a project to tape
-backup_FAIM_landing,01_DataManagement,,,not_ported,,infrastructure: moves acquired data into the lab storage and assigns stack IDs (database write)
+backup_FAIM_landing,01_DataManagement,,,not_ported,,infrastructure: moves acquired data into the lab storage and assigns stack IDs (database write). Its place is taken by the page Import images (calliopy.app, calliopy.microscopy) with the function import_images that an installation supplies
 check_backup,01_DataManagement,check_backup,calliopy.backup,ported,,"compares the files on this computer with those in the backup; what needs all storage places (too many copies, wrong folder, data to delete, reports by mail) is lab infrastructure and not done here"
 check_disk_space,01_DataManagement,,,not_ported,,infrastructure: disk space of lab temp/backup locations
 check_disk_usage,01_DataManagement,,,not_ported,,infrastructure: disk usage per user on lab backup paths (PowerShell)
