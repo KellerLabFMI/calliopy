@@ -42,6 +42,7 @@ from calliopy.projmeta import (
     trig2snps,
     widefield_rois_for_proj_meta,
 )
+from calliopy.projmeta._aux import is_pulses, sample_pulses
 from calliopy.projmeta._generate import _nbr_frames_widefield, _parse_comment
 from calliopy.projmeta._struct import grid_struct_array, struct_array
 
@@ -504,3 +505,39 @@ def test_plot_pm_sites():
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError):
             plot_pm_sites(pm, downsample=0)
+
+
+# --------------------------------------------------------------------------------------
+# short pulses
+# --------------------------------------------------------------------------------------
+def test_every_pulse_covers_a_sample():
+    x = np.zeros(1000)
+    idx = np.arange(20, 1000, 100)  # 20, 120, ...
+    x[50:55] = 3  # between two samples: at the later one
+    x[330:332], x[340:345] = 2, 4  # two pulses between the same samples: the higher one
+    x[510:640] = 5  # long enough
+    x[720] = 1  # on a sample
+    x[960:965] = 5  # after the last sample
+    x[5:9] = 5  # before the first one
+    x[830:850] = 0.4  # noise
+    expected = [0, 3, 0, 0, 4, 5, 5, 1, 0, 0]
+    np.testing.assert_array_equal(sample_pulses(x, idx), expected)
+    expected[4] = 0  # a stack begins at 420, so the pulses at 330 and 340 lie between two stacks
+    np.testing.assert_array_equal(sample_pulses(x, idx, [0, 4]), expected)
+    np.testing.assert_array_equal(sample_pulses(np.zeros(1000), idx), np.zeros(10))
+    np.testing.assert_array_equal(sample_pulses(x, np.zeros(0, int)), [])
+
+
+def test_a_stretched_pulse_begins_where_a_longer_one_does():
+    idx = np.arange(0, 3000, 67)
+    for onset in range(100, 250):
+        short, long = np.zeros(3000), np.zeros(3000)
+        short[onset : onset + 10] = long[onset : onset + 500] = 5
+        a, b = sample_pulses(short, idx), sample_pulses(long, idx)
+        assert np.flatnonzero(a).tolist() == [np.flatnonzero(b)[0]] and a.max() == 5
+        np.testing.assert_array_equal(b, long[idx])
+
+
+def test_which_channels_are_pulses():
+    assert all(map(is_pulses, ("Reward", "AirPuff", "Opto", "stim", "LED", "ECTstim")))
+    assert not any(map(is_pulses, ("Running", "VRx", "GratID", "Lick", "StimulationPower", "screenPD", "CamExp", "Pitch")))

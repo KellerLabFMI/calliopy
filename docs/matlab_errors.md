@@ -80,6 +80,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `24_ProjMeta/generate_proj_meta.m`, `05_LoadData/load_exp.m` | **Sampling rate of several stacks:** the rate of the first stack is used for all stacks of an experiment, without a message if they differ. calliopy makes no file then and names the stacks. Metafiles of MATLAB do not say their sampling rates. | 2026-12-31 |
 | `get_vel_ind_from_adata.m`, `pulsed_to_continuous.m`, `get_iframe_times.m`, `get_lick_times.m`, `EEG_check_gratings.m`, `WF_commodore.m`, `wid_show_stack_drift.m`, `online_retinotopy.m` | **Assumed rates:** 1,000 samples/s (`EEG_check_gratings`: 10,000) or 100 images/s are used if no rate is given, or always. For recordings with another rate, filters, windows, and times are off by the same factor. calliopy reads the rate from the files, or asks for it. | 2026-12-31 |
 | `24_ProjMeta/lab_note_page_get.m` | **Lab notes in metafiles:** every page whose name contains the mouse ID is taken, so a mouse also gets the pages of another one whose ID begins the same (`_155` and `_1553` of the same day). | 2026-12-31 |
+| `24_ProjMeta/generate_proj_meta.m` | **Short pulses in metafiles:** each trace keeps only its value at the time of each frame, so a pulse of a reward, light, or trigger that lies between two frames is lost. How many are lost depends on the frame rate per layer: of pulses of 10 ms, about 85 % at 15 frames/s. In calliopy every pulse covers at least one sample. | 2026-12-31 |
 
 ## Open: error or intended?
 
@@ -95,4 +96,3 @@ calliopy calculates these as MATLAB does until somebody who knows has decided.
 | `21_Analysis/WF_corrmat_matrix.m` | **Region names:** they match as parts of names, so `SSp` also takes `SSp-bfd` and all other parts of it. | Intended? |
 | `24_ProjMeta/generateMetaInfo.m` | **Comment column of the MetaInfo table:** it is filled with the analysis code. | Should it hold the comment? |
 | `05_LoadData/load_exp.m` | **Sampling rate from the `.ach` file:** the header of the `.lvd` file has it too, and can differ slightly (2,000 against 2,000.1). | Should the header count for the frame times as well? |
-| `21_Analysis/extract_pulse_envelope.m` | **Envelope of stimulation pulses:** the window is 10 samples at any sampling rate, i.e., 10 ms at 1,000 samples/s and 1 ms at 10,000. | Should it be 10 ms? |

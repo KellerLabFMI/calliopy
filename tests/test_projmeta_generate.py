@@ -446,3 +446,38 @@ def test_spines(tmp_path):
     np.testing.assert_array_equal(r.spine_tracking, [[1.0, 0.0]])
     assert site.rd[1, 0].spines.shape == (0, 0)
     assert site.rd[0, 1].spine_tracking.shape == (0, 0) and site.rd[0, 1].timepoint == "+24h"
+
+
+def test_short_pulses_are_kept(tmp_path, fakes):
+    raw, adir = tmp_path / "raw", tmp_path / "adata"
+    folder = raw / PI / MOUSE
+    folder.mkdir(parents=True)
+    (adir / PI / MOUSE).mkdir(parents=True)
+    n_frames, sids = 8, [800, 801]
+    for sid in sids:
+        g = galvo(n_frames)
+        opto = np.zeros(g.size)
+        opto[[2, g.size - 2]] = 5  # before the first and after the last frame
+        opto[500:510] = 5
+        write_lvd(folder / f"S1-T{sid}.lvd", np.vstack((opto, g, opto)))  # the third channel is not one of pulses
+        write_ach(folder / f"S1-T{sid}.ach", ["Opto", "FrameGalvo", "GratID"])
+        with open(folder / f"S1-T{sid}_ch525.bin", "wb") as fh:
+            fh.write(np.array([4, 3], "<i2").tobytes())
+            fh.write(np.zeros(n_frames * 12, "<i2").tobytes())
+    (folder / "S1-T800_ch525.ini").write_text("[main]\npiezo.nbrlayers = 2\n")
+    layers = [struct_array([MatStruct(indices=np.array([[1.0, 2.0]]), activity=np.arange(n_frames, dtype=float).reshape(-1, 1) + 1)])
+              for _ in range(2)]
+    save_mat(adir / PI / MOUSE / "Adata-S1-T800.mat",
+             {"ROIs": _cell(*layers), "template": _cell(*[np.ones((4, 3))] * 2), "act_map": _cell(*[np.zeros((4, 3))] * 2),
+              "dx": _cell(*[np.zeros((1, n_frames))] * 2), "dy": _cell(*[np.zeros((1, n_frames))] * 2),
+              "nbr_frames": np.full((1, 2), float(n_frames)), "fnames": _cell(*[f"data\\S1-T{s}_ch525.bin" for s in sids])})
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log(sids, [800, 800]), adata_dir=adir, raw_data_dir=raw,
+                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=["Opto", "GratID"])
+    start = galvo(n_frames).size
+    assert pm[0, 0].rd.shape == (2, 1)
+    for rd in pm[0, 0].rd[:, 0]:
+        assert rd.Opto.dtype == np.float32 and rd.Opto.shape == rd.GratID.shape == rd.frame_times.shape == (1, n_frames)
+        first = [int(np.flatnonzero(rd.frame_times[0] > at + 500)[0]) for at in (0, start)]  # one pulse per stack, in both layers
+        assert np.flatnonzero(rd.Opto[0]).tolist() == first and set(rd.Opto[0, first]) == {5}
+        at = rd.frame_times[0].astype(int) - 1
+        np.testing.assert_array_equal(rd.GratID[0], np.isin(at % start, range(500, 510)) * 5)

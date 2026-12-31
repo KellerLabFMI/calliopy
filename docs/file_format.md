@@ -49,6 +49,9 @@ Every recording in a metafile (`rd`) says its rates, in Hz. Files made by MATLAB
 - `frame_rate_hz`: images/s of one layer, i.e., of `act`. Only in recordings with images.
 - `trace_rate_hz`: samples/s of the traces from the auxiliary channels, e.g., `Running`. With images it is the frame rate.
 
+A pulse in these traces (e.g., rewards, air puffs, optogenetic stimulation) covers at least one sample. If it lies between two samples, it is at the
+later one, with its median height. Files made by MATLAB, or by calliopy before 2027, lack such pulses.
+
 A new adata file has `aux_rate_hz` and `frame_rate_hz` too, with one value for each stack (`1 x nStacks`). NaN: there is no image file, or no file says
 the rate. Adata files that were made before do not get them.
 

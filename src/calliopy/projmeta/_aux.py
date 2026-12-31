@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import warnings
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -43,10 +44,36 @@ _SCREEN_PD = {"screenPD", "Screenphotodiode", "ScreenphotoDiode", "ScreenPhotodi
 _TRIGGERS = {"VRrew", "Reward", "RewardTrig", "AirPuff", "AirPuffS", "RewardTrigManual", "RewardL", "RewardR"}
 _LICKS = {"Lick", "LickL", "LickR"}
 _OPTO = ("opto", "ctrl", "Opto_led", "ctrl_led", "Stim", "ctrlLED", "AudioID")
+_PULSES = {*_TRIGGERS, *_OPTO, "LED", "Control LED", "470_LED", "HR_LED", "Trigger", "WaterCommand", "PelletCommand", "ObjectRemove",
+           "Catapult", "DoorOpen", "ECTstim", "rTMSpulse", "EEGsync"}
+"""Channels that rest at 0 V and carry pulses. Positions, codes (``GratID``), sensors (``Lick``), and envelopes are not among them."""
 
 
 def _in_ci(name: str, options) -> bool:
     return name.lower() in {o.lower() for o in options}
+
+
+def is_pulses(chan_name: str) -> bool:
+    """Whether a channel carries pulses, which must not get lost between two samples (:func:`sample_pulses`)."""
+    return _in_ci(chan_name, _PULSES)
+
+
+def sample_pulses(x: np.ndarray, idx: np.ndarray, starts: Sequence[int] = (0,)) -> np.ndarray:
+    """``x[idx]``, in which every pulse covers at least one sample.
+
+    A pulse (above 0.5 V, as in :func:`pulsed_to_continuous`) that lies between two samples is written to the later one, which is where
+    a longer pulse with the same onset begins too. It gets its median. ``idx``: 0-based, increasing. ``starts``: the positions in
+    ``idx`` where a stack begins; what happens between two stacks belongs to no sample.
+    """
+    out = x[idx].astype(np.float64)
+    edges = np.diff(np.concatenate(([0], (x > 0.5).astype(np.int8), [0])))
+    ons, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)  # x[on:end] is one pulse
+    after = np.searchsorted(idx, ons)  # the first sample at or after the onset
+    missed = after == np.searchsorted(idx, ends)
+    missed &= (after < idx.size) & ~np.isin(after, np.asarray(starts))
+    for on, end, k in zip(ons[missed], ends[missed], after[missed], strict=True):
+        out[k] = max(out[k], np.median(x[on:end]))
+    return out
 
 
 def assign_aux_method(chan_name: str, proj_id: str) -> list[str]:
