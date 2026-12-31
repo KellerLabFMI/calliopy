@@ -33,9 +33,11 @@ import numpy as np
 
 from ..data import correct_line_shift
 from ..explog import exp_log_rows
-from ..io import Adata, MatStruct, load_bin, load_lvd
+from ..io import Adata, MatStruct, load_bin, load_lvd, read_history, write_adata
 from ..preprocessing import get_frame_times
 from ..twophoton import (
+    TPI_ACT_THRESHOLD,
+    TPI_ROI_THRESHOLD,
     CalcActResult,
     fix_shift_outliers,
     neuropil_indices,
@@ -44,6 +46,7 @@ from ..twophoton import (
     register_exp_avgplanes,
     register_exp_downsample,
     register_exp_fixoutliers,
+    roi_similarity,
     save_calc_act_results,
     save_check_registration_figure,
     save_correct_dxdy_results,
@@ -51,9 +54,8 @@ from ..twophoton import (
     save_register_exp_avgplanes_results,
     save_register_exp_downsample_results,
     save_register_exp_fixoutliers_results,
-    save_tpi_adata_check_results,
-    tpi_adata_check,
     tpi_adata_incomplete,
+    tpi_roi_act_similarity,
 )
 from ..twophoton._activity import _as_items, _indices
 from ..twophoton._activity_streaming import LayerTask, stream_activity
@@ -807,8 +809,7 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     Port of the ExpID shell of calliope ``11_TwoPhoton/tpi_adata_check.m`` for one ExpID:
     the skips (already checked in the ExpLog, no adata file, incomplete adata:
     :func:`calliopy.twophoton.tpi_adata_incomplete`), the site's ROIs for the alignment
-    check, ``load_exp(ExpID, {'525.bin'})``, :func:`calliopy.twophoton.tpi_adata_check`
-    and :func:`calliopy.twophoton.save_tpi_adata_check_results`.
+    check, and the activity of the ROIs calculated again from the raw data, a few frames at a time.
 
     The ExpLog raw-data status is **not** updated (MATLAB ``update_raw_data_status``):
     the database is read-only here. The result is only written into the adata file as
@@ -839,6 +840,11 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     -----------------------
     - No ExpLog update (see above); ``recheck``, ``missing`` and ``max_frames`` are
       additions.
+    - The activity of every ROI is compared; ``act_similarity`` is the lowest value of each layer. MATLAB compares
+      the mean over the ROIs of a layer, in which one wrong ROI is not seen.
+    - Activity of the second channel is compared with the second channel (as the history of the adata file says);
+      MATLAB always takes ``'525.bin'``.
+    - The result of a new check replaces an older one; MATLAB keeps the first one in the adata file.
     - A project whose main channel is not ``ch525`` raises ``ValueError``: MATLAB
       requests ``'525.bin'`` and fails when that is not the main channel.
     """
@@ -895,17 +901,55 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
         sa = Adata(site.adata_path(site_id))
         site_rois = _cells(sa["ROIs"])
         site_shapes = [np.shape(t) for t in _cells(sa["template"])]
-    fnames = _paths(info, "fnames")
-    present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
-    n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
-    reg = _load_registered(fnames, _paths(info, "aux_files"), adata, n_layers, missing, max_frames)
-    n_full = int(np.sum(np.asarray(adata["nbr_frames"], dtype=np.float64))) // n_layers
-    rois_cut = _stored_rows(rois, reg.rows, n_full)
-    chk = tpi_adata_check(rois_cut, reg.data, template_shapes=shapes, site_rois=site_rois,
-                          site_template_shapes=site_shapes, is_site=exp_id == site_id)
-    log.info("ExpID %d %s quality control (activity similarity %s, image similarity %s)", exp_id,
-             "passed" if chk["passed"] else "failed", np.ravel(chk["act_similarity"]),
-             chk["roi_similarity"])
+    channel = _activity_channel(path)
+    rois_cut, traces = _traces_again(info, adata, rois, channel, missing, max_frames)
+    each = tpi_roi_act_similarity(rois_cut, traces)
+    act = np.array([[np.min(v[~np.isnan(v)], initial=1.0) for v in each]])
+    roi_sim = 1.0 if exp_id == site_id else roi_similarity(site_rois, site_shapes, rois_cut, shapes)
+    passed = bool(np.min(act) > TPI_ACT_THRESHOLD and roi_sim > TPI_ROI_THRESHOLD)
+    n_wrong = sum(int(np.sum(v <= TPI_ACT_THRESHOLD)) for v in each)
+    log.info("ExpID %d %s quality control (activity similarity %s, %d ROIs differ, image similarity %s)", exp_id,
+             "passed" if passed else "failed", np.ravel(act), n_wrong, roi_sim)
     check_unchanged(path, before)
-    save_tpi_adata_check_results(path, MatStruct(check_raw=chk))
-    return path, bool(chk["passed"])
+    write_adata(path, {"check_raw": MatStruct(passed=np.float64(passed), roi_similarity=np.float64(roi_sim), act_similarity=act)},
+                "Check adata", settings={"passed": passed, "channel": channel, **({"ROIs_wrong": n_wrong} if n_wrong else {})})
+    return path, passed
+
+
+def _traces_again(info: Any, adata: Adata, rois: list, channel: int, missing: str = "error",
+                  max_frames: int | None = None) -> tuple[list, list[np.ndarray]]:
+    """The ROIs with their stored activity in the frames that are there, and the traces of these calculated again."""
+    fnames = _paths(info, "sec_fnames" if channel == 2 else "fnames")
+    if not fnames:
+        raise ValueError(f"the experiment has no two-photon files of channel {channel}")
+    present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
+    n_layers = _ini_layer_settings(_paths(info, "fnames")[present[0]][:-3] + "ini")[0]
+    aux_files = _paths(info, "aux_files")
+    rows = _registered_files(fnames, aux_files, adata, n_layers, missing, max_frames).rows
+    indices = [[_indices(s) for s in _as_items(layer)] for layer in rois]
+    layers = _stream_registered(fnames, aux_files, adata, n_layers, missing, max_frames, indices,
+                                traces=True, neuropil=False, projections=False)
+    n_full = int(np.sum(np.asarray(adata["nbr_frames"], dtype=np.float64))) // n_layers
+    return _stored_rows(rois, rows, n_full), [layer.traces for layer in layers[: len(rois)]]
+
+
+def worst_activity(site: Site, exp_id: int) -> tuple[list, list[np.ndarray]]:
+    """Per layer the ROI whose stored activity differs most from the raw data, and its trace calculated again."""
+    path = site.adata_path(exp_id)
+    adata = Adata(path)
+    rois, traces = _traces_again(site.exp_info(exp_id), adata, _cells(adata["ROIs"]), _activity_channel(path))
+    worst, again = [], []
+    for layer, found, values in zip(rois, traces, tpi_roi_act_similarity(rois, traces), strict=True):
+        if len(layer):
+            k = int(np.argmin(np.nan_to_num(values, nan=np.inf)))
+            worst.append([layer[k]])
+            again.append(found[:, k : k + 1])
+    return worst, again
+
+
+def _activity_channel(path: Path) -> int:
+    """The channel the stored activity was calculated on, from the history of the adata file; 1 if it does not say."""
+    for entry in reversed(read_history(path)):
+        if entry["step"] == "Calculate activity" and "ROIs" in entry["variables"]:
+            return int(entry["settings"].get("channel", 1))
+    return 1

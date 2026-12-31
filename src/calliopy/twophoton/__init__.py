@@ -68,6 +68,7 @@ from ._quality import (
     tpi_adata_incomplete,
     tpi_inspection_flags,
     tpi_mean_roi_traces,
+    tpi_roi_act_similarity,
 )
 from ._registration import (
     MAX_SHIFT_FIX,
@@ -246,6 +247,7 @@ __all__ = [
     "tpi_adata_incomplete",
     "tpi_inspection_flags",
     "tpi_mean_roi_traces",
+    "tpi_roi_act_similarity",
     "track_spines",
     "update_score_sheet",
     "write_label_tiff",

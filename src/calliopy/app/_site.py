@@ -50,13 +50,16 @@ class ProjectDefaults:
 
     ``main_channel`` and ``secondary_channels`` name the imaging channels (file name parts
     such as ``'ch525'``); ``wid_name_shutter`` and ``wid_name_trig`` name the aux channels
-    of the widefield shutter and camera exposure.
+    of the widefield shutter and camera exposure. ``automatic_channel`` (1 or 2) is the channel of
+    two-photon data with two channels that :func:`calliopy.app.run_chain` registers on and calculates
+    the activity of; without it these experiments wait for a person.
     """
 
     main_channel: str = "ch525"
     secondary_channels: tuple[str, ...] = ()
     wid_name_shutter: str = "Shutter"
     wid_name_trig: str = "CamExp"
+    automatic_channel: int | None = None
 
 
 @dataclass(frozen=True)

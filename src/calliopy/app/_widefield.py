@@ -839,7 +839,8 @@ def wid_adata_check_exp(
     (as many as the present leading stacks have) with the recomputed traces; the saved
     ``check_raw`` then describes those frames only.
 
-    Differences from MATLAB: no ExpLog update and no ExpLog-based skip (see above); the
+    Differences from MATLAB: the activity of every ROI is compared (``act_similarity`` is the lowest
+    value), not the mean over the ROIs; no ExpLog update and no ExpLog-based skip (see above); the
     skips raise; MATLAB transform objects are read with :func:`read_adata_tform`; the
     differences of :func:`calliopy.widefield.wid_adata_check` apply (in particular its image
     similarity is not MATLAB's: identical frames give 1, MATLAB 0.9859).
@@ -912,7 +913,7 @@ def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=N
         wid = [lists[""][i] for i in kept]
     result = wid_adata_check(rois, wid, first_frame=first_frame, tform=tform, site_first_frame=site_first,
                   is_site=is_site, img_similarity=img_similarity, rng=rng,
-                  chunk_frames=chunk_frames)
+                  chunk_frames=chunk_frames, each_roi=True)
     check_unchanged(path, before)
     save_wid_adata_check_results(path, result)
     log.info("ExpID %d: check_raw saved (%s)", exp_id, path.name)

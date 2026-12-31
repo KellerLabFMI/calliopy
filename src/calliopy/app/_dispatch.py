@@ -238,12 +238,14 @@ def calc_act(
     return out
 
 
-def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True) -> list[ExpResult]:
+def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True, recheck: bool = False) -> list[ExpResult]:
     """Run the adata checks of experiments.
 
     Port of calliope ``04_Calliope/kalliope_callback_adata_check.m``:
     :func:`wid_adata_check_exp` for experiments with ``.wid`` files and
     :func:`tpi_adata_check_exp` for experiments with ``525.bin`` files.
+
+    ``recheck``: check two-photon experiments also if the ExpLog has a raw-data status.
 
     Returns
     -------
@@ -272,7 +274,7 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True) -> list[ExpR
                 checks.append(ok)
                 steps.append("wid_adata_check")
             if any("525.bin" in f for f in ftypes):
-                path, ok = _tpi_check(site, exp_id)
+                path, ok = _tpi_check(site, exp_id, recheck=recheck)
                 checks.append(ok)
                 steps.append("tpi_adata_check")
         except Exception as err:
@@ -309,6 +311,7 @@ def inspect_adata(site: Site, exp_id: int):
     -----------------------
     - An experiment with both kinds of files is asked about once, with the figures of the
       two-photon data (MATLAB asks twice and keeps the second answer).
+    - The figure of the activity shows the ROI of each layer that differs most, not the mean of all.
     - Two-photon raw data that cannot be loaded leave out the figure that needs them.
     """
     from ..io import Adata
@@ -318,7 +321,11 @@ def inspect_adata(site: Site, exp_id: int):
     exp_id = int(exp_id)
     ftypes, path = site.file_types(exp_id), site.adata_path(exp_id)
     if any("525.bin" in f for f in ftypes):
-        return tpi_alignment_figures(path, data=_raw_layers(site, exp_id), site_figures=_site_roi_figures(site, exp_id))
+        decision = tpi_alignment_figures(path, site_figures=_site_roi_figures(site, exp_id))
+        figure = _worst_activity_figure(site, exp_id)
+        if figure is not None:
+            decision.figures.append(("activity similarity", figure))
+        return decision
     if any(".wid" in f for f in ftypes):
         origin = int(site.exp_info(exp_id)["site_id"])
         tforms = {}
@@ -342,19 +349,18 @@ def _check_raw_flags(path: Path) -> tuple[bool, bool]:
     return tpi_inspection_flags(adata["check_raw"]) if "check_raw" in adata.variables else (False, False)
 
 
-def _raw_layers(site: Site, exp_id: int):
-    """Registered raw data per layer, if the figures need them and all of them are there."""
+def _worst_activity_figure(site: Site, exp_id: int):
+    """Stored and recalculated activity of the worst ROI of each layer, if the check found a difference and the raw data are there."""
     from ..io import Adata
-    from ._twophoton import _ini_layer_settings, _load_registered, _paths
+    from ..twophoton import TPI_ACT_THRESHOLD, plot_tpi_activity_similarity
+    from ._twophoton import worst_activity
 
-    path = site.adata_path(exp_id)
-    if not _check_raw_flags(path)[1]:
+    adata = Adata(site.adata_path(exp_id))
+    values = adata["check_raw"].get("act_similarity", ()) if "check_raw" in adata.variables else ()
+    if not np.size(values) or np.min(np.asarray(values, dtype=np.float64)) > TPI_ACT_THRESHOLD:
         return None
-    info = site.exp_info(exp_id)
-    fnames = _paths(info, "fnames")
     try:
-        n_layers = _ini_layer_settings(fnames[0][:-3] + "ini")[0]
-        return _load_registered(fnames, _paths(info, "aux_files"), Adata(path), n_layers, "error", None).data
+        return plot_tpi_activity_similarity(*worst_activity(site, exp_id))
     except (OSError, LookupError, ValueError) as err:
         log.warning("exp %d: the raw data cannot be loaded for the figure of the activity: %s", exp_id, err)
         return None
