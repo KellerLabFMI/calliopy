@@ -25,6 +25,7 @@ __all__ = [
     "Trace",
     "area_activity",
     "average",
+    "follow_opening",
     "group_files",
     "launch_viewer",
     "load_channels",
@@ -53,11 +54,32 @@ def open_viewer(paths, parent=None, *, adata_file=None, stack_ids=None):
     return window
 
 
+def follow_opening(stdout, tell) -> bool:
+    """Read the ``stdout`` of an attached viewer (:func:`launch_viewer`) until it closes.
+
+    ``tell(what, percent)`` while the first recording opens: what is read, in words, and percent, None if it is not known;
+    ``tell(None, 100)`` when that has ended. Returns whether it has ended.
+    """
+    import json
+
+    ended = False
+    for line in stdout:
+        try:
+            what, percent = json.loads(line)
+        except (ValueError, TypeError):
+            continue  # something else was printed
+        if not ended:
+            ended = what is None
+            tell(what, percent)
+    return ended
+
+
 def launch_viewer(paths, *, adata_file=None, stack_ids=None, attached=False):
     """Open the viewer as a program of its own and return at once (``subprocess.Popen``).
 
     Arguments as for :func:`open_viewer`. ``attached``: the viewer closes when the ``stdin`` of the process that is
-    returned is closed, or when this program ends; otherwise it stays open. Raises :class:`ImportError` when the extra ``gui`` is not
+    returned is closed, or when this program ends; otherwise it stays open. Its ``stdout`` then tells how the opening
+    goes on and has to be read (:func:`calliopy.dataviewer.follow_opening`). Raises :class:`ImportError` when the extra ``gui`` is not
     installed, and :class:`ValueError` without files.
     """
     import subprocess
@@ -75,5 +97,6 @@ def launch_viewer(paths, *, adata_file=None, stack_ids=None, attached=False):
         options.append("--stacks=" + ",".join(str(int(i)) for i in stack_ids))
     command = [sys.executable, "-m", "calliopy.dataviewer", *options]
     if attached:
-        return subprocess.Popen([*command, "--attached", *files], stdin=subprocess.PIPE)
+        return subprocess.Popen([*command, "--attached", *files], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     return subprocess.Popen([*command, *files])

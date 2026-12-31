@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -21,6 +22,14 @@ def _quit_with_the_other(app) -> None:
         QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
         time.sleep(0.5)
     os._exit(0)  # something still holds it up, and the user wants it closed
+
+
+def _tell(what: str | None, percent: int | None) -> None:
+    """One line for :func:`calliopy.dataviewer.follow_opening`."""
+    try:
+        print(json.dumps([what, percent]), flush=True)
+    except OSError:  # the other program has ended
+        pass
 
 
 def main(argv=None) -> int:
@@ -50,6 +59,16 @@ def main(argv=None) -> int:
     apply_style(app)
     apply_plot_style()
     window = open_viewer(args.files, adata_file=args.adata, stack_ids=args.stacks)
+    if args.attached:
+        last = []
+
+        def opening_at(what, percent):
+            if last != [what, percent]:
+                last[:] = what, percent
+                _tell(what, None if percent < 0 else percent)
+
+        window.opening_at.connect(opening_at)
+        window.opening_ended.connect(lambda: _tell(None, 100))
     code = app.exec()
     del window
     return code

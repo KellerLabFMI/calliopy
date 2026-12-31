@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import datetime
 import logging
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..dataviewer import follow_opening
 from ..io._guard import is_writing, stop_writing
 from ._dispatch import ExpResult
 
-__all__ = ["Job", "JobList", "duration_text"]
+__all__ = ["Job", "JobList", "ViewerOpening", "duration_text"]
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +82,36 @@ class Job:
     def left(self) -> list[int]:
         """Experiments that are not finished, the present one first."""
         return self.exp_ids[self.n_done:] if self.active else []
+
+
+class ViewerOpening:
+    """A data viewer that opens, for the list of jobs. It does not wait for the jobs: the viewer is a program of its own."""
+
+    title = "Data viewer"
+    stopping = False
+
+    def __init__(self, exp_id: int):
+        self.exp_ids = [exp_id]
+        self.viewer: subprocess.Popen | None = None
+        self.what, self.percent = "Starting", None
+        self.ended = False
+        self.error: Exception | None = None
+
+    def follow(self) -> None:
+        """Until the viewer closes, take over how far it is."""
+        def tell(what, percent):
+            self.what, self.percent, self.ended = what or self.what, percent, what is None
+
+        opened = follow_opening(self.viewer.stdout, tell)
+        code = self.viewer.wait()
+        if code and not opened:
+            self.error = RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
+        self.ended = True
+
+    def stop(self) -> None:
+        """Close the viewer."""
+        if self.viewer is not None:
+            self.viewer.stdin.close()
 
 
 class JobList:
