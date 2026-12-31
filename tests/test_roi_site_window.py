@@ -1,6 +1,9 @@
+
 """The window in which the cells of a site are selected on all of its days, on made-up images."""
 
 from __future__ import annotations
+
+import time
 
 import numpy as np
 import pytest
@@ -73,8 +76,10 @@ def test_take_the_suggestions_check_and_save(open_site, files):  # noqa: F811
     assert len(cells) == len(offered) and word(win) == "Not saved"
     win.show_page(1)
     k = win.site.cell_at(0, 0, *moved(0)[GONE_AFTER])
-    assert k in win.rows and win.tiles[win.rows.index(k)][1]._here is False
+    tile = win.tiles[win.rows.index(k)][1]
+    assert k in win.rows and tile._here and tile._doubtful and tile._faint  # perhaps gone, but only a person says so
     win.grab()  # draws the small images
+    win.say_here(k, 1, False)
     while win.rows:
         win.row_right()
     assert not any(any(c.doubts()) for c in win.site.cells[0]) and "Nothing" in win.row_text.text()
@@ -321,7 +326,53 @@ def test_a_corrected_row_stays_until_the_person_says_it_is_right(open_site):
     assert win.site.cells[0][k].here[day] is True
     assert win.rows_widget.row == at % 8 + 1
     win.right_buttons[at % 8].click()
-    assert k not in win.rows and "right on all days" in win.did.text()
+    assert k not in win.rows and "accepted" in win.did.text()
+
+
+def test_the_window_closes_when_everything_is_saved(files, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(_site, "USUAL_DIAMETER", 2 * RADIUS / H)
+    said = []
+    win = SiteWindow(files, dialogs=FakeDialogs(), saved=said.append)
+    app = qt.application()
+
+    def wait(until):
+        end = time.monotonic() + 30
+        while not until() and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        assert until()
+
+    wait(lambda: win.site is not None and not win._waiting)
+    win.click(*centers()[5])
+    wait(lambda: not win._waiting)
+    write, win.write = win.write, lambda *_: 1 / 0
+    win.save()
+    wait(lambda: not win._waiting)
+    assert win.exists() and win.isEnabled() and not said  # not saved: it stays
+    win.write = write
+    win.save()
+    wait(lambda: not win.exists())
+    app.processEvents()
+    assert len(said) == 1 and said[0].startswith("1 cell saved for exp 50, 51, 52.")
+
+
+def test_delete_cell_in_a_row_deletes_it_on_all_days_and_undo_brings_it_back(open_site):
+    win = open_site()
+    win.take_suggested()
+    win.show_page(1)
+    cells = win.site.cells[0]
+    win.site._edit(0, [3, 9], lambda c: c.changed(1, match=0.5))  # two more to check
+    win.refresh()
+    cells = win.site.cells[0]
+    listed, count = [cells[k].key for k in win.rows], len(cells)
+    assert len(listed) > 1
+    win.drop_buttons[0].click()
+    cells = win.site.cells[0]
+    assert len(cells) == count - 1 and "deleted on all days" in win.did.text()
+    assert [cells[k].key for k in win.rows] == listed[1:] and win.row == 0  # the others keep their order
+    win.undo()
+    cells = win.site.cells[0]
+    assert len(cells) == count and [cells[k].key for k in win.rows] == listed and win.row == 0
 
 
 def test_a_cell_that_moved_unlike_the_others_stands_out(open_site):

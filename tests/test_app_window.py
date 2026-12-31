@@ -315,6 +315,8 @@ def test_roi_data_shows_all_days_of_a_two_photon_site(open_window, monkeypatch, 
     assert made[0].files == files and made[0].shown == 30 and made[0].kwargs["may_save"]([10])
     win.on_roi_data()
     assert len(made) == 1 and made[0].raised == 1
+    made[0].kwargs["saved"]("7 cells saved")
+    assert "RoiQuest: 7 cells saved" in win.info.toPlainText()
     files = files[1:]
     made[0].may_close = False  # it has changes that the person wants to keep
     win.on_roi_data()

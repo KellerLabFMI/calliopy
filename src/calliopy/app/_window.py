@@ -1411,7 +1411,7 @@ class CalliopyWindow(qt.Window):
             if not self.rois.close():  # it has changes that the person wants to keep
                 return
         common = {"dialogs": self.dialogs if self._fake_dialogs() else None, "seen": self,
-                  "may_save": lambda exp_ids: not self.in_jobs("Save ROIs", exp_ids)}
+                  "may_save": lambda exp_ids: not self.in_jobs("Save ROIs", exp_ids), "saved": self._rois_saved}
         if files:
             from ..roiquest._site_window import SiteWindow
 
@@ -1424,6 +1424,10 @@ class CalliopyWindow(qt.Window):
             self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform),
                                         eeg=self.open_roiquest, **common)
         self._rois_of = ids
+
+    def _rois_saved(self, text: str) -> None:
+        self.session.update_info(f"RoiQuest: {text}")
+        self._show_info()
 
     def known(self, name: str) -> bool:
         """Whether the person has seen a walkthrough (:mod:`calliopy._walkthrough`)."""
