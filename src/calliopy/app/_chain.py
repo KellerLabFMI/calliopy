@@ -361,10 +361,14 @@ def _keep_suggestion(site: Site, exp_id: int, new: _regcheck.NewRegistration) ->
         out[0, :] = values
         return out
 
+    def table(matches):  # a row for each frame: its number, then a value per layer
+        return np.array([[f, *values] for f, values in matches.items()], dtype=np.float64).reshape(len(matches), 1 + len(new.dx))
+
     images = {**new.images, "dx": new.dx, "dy": new.dy}
     path = _side_file(site, exp_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     save_mat(path, {**{k: cells(images[k]) for k in _SIDE if k in images}, "match": new.match,
+                    "match_old": table(new.matches[0]), "match_new": table(new.matches[1]),
                     "layers": float(new.averaging.layers), "frames": float(new.averaging.frames),
                     "instead_of": _made_at(site.adata_path(exp_id))})
 
@@ -380,8 +384,10 @@ def suggested(site: Site, exp_id: int) -> _regcheck.NewRegistration | None:
     images = MatStruct((k, as_cell_list(got[k])) for k in _SIDE if k in got)
     for k in ("dx", "dy"):
         images[k] = [np.asarray(v, dtype=np.float64).reshape(-1, 1) for v in images[k]]
+    old, new = ({int(row[0]): row[1:].tolist() for row in np.asarray(got[k], dtype=np.float64).reshape(-1, 1 + len(images["dx"]))}
+                for k in ("match_old", "match_new"))
     return _regcheck.NewRegistration(images["dx"], images["dy"], images, Averaging(bool(got["layers"]), int(got["frames"])),
-                                     np.asarray(got["match"], dtype=np.float64).reshape(2, -1))
+                                     np.asarray(got["match"], dtype=np.float64).reshape(2, -1), (old, new))
 
 
 def confirm_registration(site: Site, exp_id: int) -> None:

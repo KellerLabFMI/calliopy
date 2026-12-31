@@ -68,7 +68,8 @@ def test_the_registration_that_was_calculated_is_shown(site, good, window, monke
 
     def better(site_, check, plan, **_):
         images = MatStruct(dx=check.dx, dy=check.dy, template=check.template, act_map=check.act_map)
-        return _regcheck.NewRegistration([d + 1 for d in check.dx], check.dy, images, _regcheck.Averaging(False, 1), np.ones((2, 2)))
+        return _regcheck.NewRegistration([d + 1 for d in check.dx], check.dy, images, _regcheck.Averaging(False, 1), np.ones((2, 2)),
+                                         ({}, {5: [1.0, 1.0]}))
 
     monkeypatch.setattr(_regcheck, "register_robust", better)
     _chain.run_chain(site, [10], quiet=0)

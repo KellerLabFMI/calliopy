@@ -73,7 +73,8 @@ def test_bad_registration_waits_for_a_person(site, good, monkeypatch):  # noqa: 
 
         dx = [d + 1 for d in check.dx]
         return _regcheck.NewRegistration(dx, check.dy, with_shifts(site, check.exp_id, dx, check.dy, range(check.n_layers)),
-                                         _regcheck.Averaging(True, 5), np.array([[0.5, 0.6], [0.7, 0.8]]))
+                                         _regcheck.Averaging(True, 5), np.array([[0.5, 0.6], [0.7, 0.8]]),
+                                         ({3: [0.5, 0.6]}, {3: [0.6, 0.8], 7: [0.8, 0.8]}))
 
     monkeypatch.setattr(_regcheck, "register_robust", better)
     found = _chain.run_chain(site, [10], quiet=0)[10]
@@ -82,6 +83,7 @@ def test_bad_registration_waits_for_a_person(site, good, monkeypatch):  # noqa: 
     new = _chain.suggested(site, 10)
     np.testing.assert_array_equal(new.dx[1].ravel(), np.ravel(np.ravel(stored["dx"])[1]) + 1)
     assert new.averaging == (True, 5) and new.match.shape == (2, 2)
+    assert new.matches == ({3: [0.5, 0.6]}, {3: [0.6, 0.8], 7: [0.8, 0.8]})
     _save_rois(site, 10)  # ROIs do not make it good
     assert _chain.run_chain(site, [10], quiet=0)[10].step == "registration"
     # saved by a person: it goes on, and the suggestion is used up
