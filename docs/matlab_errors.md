@@ -23,7 +23,6 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `04_Calliope/updateScoreSheet.m` | **Late observation warning:** the warning looks at the last two scores and the still empty new column instead of the last three observations, so weekly checks can be allowed after two scores of 0, or never. | 2026-12-30 |
 | `04_Calliope/checkScoreSheetMouse.m` | **Weekly score checks:** days without an observation count as days with a score of 0, so a mouse can be on weekly checks although its last scores were not three times 0. | 2026-12-30 |
 | `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, ROI similarity:** with several layers the ROI positions of each layer overwrite those of the layer before, so mostly the last layer is checked and a shift in the others is not found. | 2026-12-30 |
-| `11_TwoPhoton/tpi_adata_check.m`, `12_Widefield/wid_adata_check.m` | **Adata check, activity:** only the mean over all ROIs (of a layer) is compared with the raw data, so a wrong ROI among many right ones is not found. calliopy compares every ROI, so an experiment that passed in MATLAB can fail here. | 2026-12-31 |
 | `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, second channel:** activity that was calculated on the second channel is compared with the images of the first, so the check of a good experiment fails. | 2026-12-31 |
 | `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, checking again:** a second check changes the status in ExpLog, but the adata file keeps the result of the first one, so the two can disagree. | 2026-12-31 |
 | `11_TwoPhoton/tpi_alignment_visualize.m` | **Two-photon check, figures:** the two figures are swapped: low ROI similarity shows the activity, low activity similarity shows the ROIs. | 2026-12-30 |
@@ -76,6 +75,12 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `02_ExpLog/qexp.m` | **Searching ExpLog with qexp, table output:** the second output marks the rows with long comments instead of the rows found. | 2026-12-30 |
 | `21_Analysis/ftfil.m` | **Fourier filter:** data with more rows than columns come back transposed. | 2026-12-30 |
 | `20_MetaData/cb_plugin_M1.m` | **Cell browser plugins:** of values with several rows, such as the pupil position, the rows are mixed in the traces. | 2026-12-30 |
+
+## Different on purpose, not an error
+
+- `11_TwoPhoton/tpi_adata_check.m`, `12_Widefield/wid_adata_check.m`: the adata check compares the mean over all ROIs (of a layer) with
+  the raw data. It is meant as a second approximation with other code than that which calculated the activity. calliopy compares every
+  ROI, so an experiment that passed in MATLAB can fail here (2026-12-31).
 
 ## Open: error or intended?
 
