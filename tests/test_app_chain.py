@@ -95,7 +95,7 @@ def test_a_person_confirms_a_registration(site, good):  # noqa: F811
     good["kind"] = "dim"
     assert _chain.run_chain(site, [10], quiet=0)[10].step == "registration"
     _chain.confirm_registration(site, 10)
-    assert _chain.look_again(site, 10).step == "cells"
+    _chain.look_again(site, 10)
     assert [w.step for w in _chain.to_check(site)] == ["cells"]
 
 

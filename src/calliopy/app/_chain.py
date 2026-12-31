@@ -59,6 +59,7 @@ TRIES = 2
 JUDGE, CONFIRM = "Judge registration", "Confirm registration"
 ACTIVITY, CHECK, PASSED = "Calculate activity", "Check adata", "Mark check as passed"
 VERDICT = "registration_verdict"
+_PASSED = "The check has passed."
 _BY_PERSON = ("Fix registration", "Undo the last registration fix", "Save a new widefield registration", "Copy registration")
 _IMAGES = (".bin", ".wid", ".roi")
 _BESIDE = {".bin": ".ini", ".roi": ".wii"}
@@ -197,7 +198,7 @@ def next_step(site: Site, exp_id: int) -> Next:
         return Next("check")
     if history[checked]["step"] == CHECK and not history[checked]["settings"].get("passed"):
         return Next("result", _text_of_check(adata))
-    return Next("done", "The check has passed.")
+    return Next("done", _PASSED)
 
 
 def _text_of_verdict(adata: Adata) -> str:
@@ -346,9 +347,10 @@ def _side_file(site: Site, exp_id: int) -> Path:
 
 
 def _made_at(path: Path) -> str:
+    """Which registration is in an adata file: its entry in the history."""
     history = read_history(path)
     k = _registration_entry(history)
-    return history[k]["time"] if k >= 0 else ""
+    return f"{k} {history[k]['time']}" if k >= 0 else ""
 
 
 def _keep_suggestion(site: Site, exp_id: int, new: _regcheck.NewRegistration) -> None:
@@ -618,22 +620,46 @@ def to_check(site: Site, user: str = "") -> list[ToCheck]:
     return sorted(out, key=lambda t: (t.since, t.exp_id))
 
 
-def look_again(site: Site, exp_id: int) -> Next:
-    """Read again what comes next for an experiment, after a person has done something. The next round does it."""
+def is_used(site: Site) -> bool:
+    """Whether :func:`run_chain` has ever run for this adata folder."""
+    return (site.adata_dir / FOLDER).is_dir()
+
+
+def unsaved_checks(site: Site, user: str = "") -> dict[int, int]:
+    """Results of adata checks that are not saved in ExpLog yet: 1 for passed, 0 for failed, by ExpID.
+
+    :func:`run_chain` cannot save them if nobody is signed in to the ExpLog where it runs.
+    """
+    out = {}
+    for file in sorted((site.adata_dir / FOLDER).glob(f"{user or '*'}/*.json")):
+        s = _read(file)
+        if s.get("status") is None and (s.get("step") == "result" or s.get("text") == _PASSED):
+            out[int(s["exp"])] = int(s["step"] != "result")
+    return out
+
+
+def note_saved(site: Site, status: Mapping[int, int]) -> None:
+    """The results of :func:`unsaved_checks` were saved in ExpLog."""
+    for e, value in status.items():
+        file = _state_file(site, e)
+        with contextlib.suppress(_Busy), _lock(file):
+            _write(file, {**_read(file), "status": int(value)})
+
+
+def look_again(site: Site, exp_id: int) -> None:
+    """Note what comes next for an experiment after a person has done something. The next round does it."""
     file = _state_file(site, exp_id)
-    state = _read(file)
-    if not state:
-        return Next("other")
-    found = _look(site, exp_id, state, QUIET_S)
-    _note(site, exp_id, state, found)
-    return found
+    with contextlib.suppress(_Busy), _lock(file):
+        state = _read(file)
+        if state:
+            _note(site, exp_id, state, _look(site, exp_id, state, QUIET_S))
 
 
 def try_again(site: Site, exp_id: int) -> None:
     """Forget that a step of an experiment has failed: the next round tries it again."""
     file = _state_file(site, exp_id)
-    state = _read(file)
-    if state:
+    with contextlib.suppress(_Busy), _lock(file):
+        state = _read(file)
         now = datetime.datetime.now().isoformat(timespec="seconds")
         state.update(tries=0, error="", failing=None, files=None, step="wait", text="It is tried again in the next round.", since=now)
         _write(file, state)
