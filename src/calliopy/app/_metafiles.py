@@ -54,6 +54,9 @@ NO_SUMMARY = "Load the file first to get a summary of it here"
 NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, "sec.eye", ".run", ".vid", ".vid2", ".vid3")
 """File types from which :func:`calliopy.projmeta.generate_proj_meta` takes nothing."""
 
+NOTES_NOT_READ = "The lab notes could not be read when this file was made"
+"""In ``lab_notes``, so that nobody takes it for a mouse without notes."""
+
 _CAMERA_FIELDS = {"pupil_diam": ".eye", "pupil_diamR": ".eyeR", "lick": ".ton"}
 
 
@@ -269,7 +272,8 @@ class NewMetafile:
 
     ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for. After
     :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
-    channels of all experiments. ``name`` is the name of the file, after :meth:`register`.
+    channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
+    lab notes if they could not be read, after :meth:`generate`.
     """
 
     def __init__(self, site: Site, project: str):
@@ -283,6 +287,7 @@ class NewMetafile:
         self.not_read: list[str] = []
         self.channels: list[str] = []
         self.name, self.uuid = "", str(uuid.uuid4())
+        self.no_notes = ""
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
@@ -393,6 +398,19 @@ class NewMetafile:
             self.name = report.name
         return report
 
+    def _lab_notes(self) -> dict[str, list[str]] | None:
+        """The pages about the mice. A lab book that cannot be read does not stop the merged dataset, which then says so."""
+        self.no_notes = ""
+        if self.site.lab_notes is None:
+            return None
+        mice = sorted({str(a) for a in self._selection.animal_ids})
+        try:
+            return {mouse: list(texts) for mouse, texts in self.site.lab_notes(mice).items()}
+        except Exception as err:  # noqa: BLE001 - whatever is wrong with the lab book
+            self.no_notes = str(err) or type(err).__name__
+            log.warning("The lab notes could not be read: %s", self.no_notes)
+            return {mouse: [NOTES_NOT_READ] for mouse in mice}
+
     def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
         defaults = self.site.defaults(self.project)
@@ -400,7 +418,7 @@ class NewMetafile:
             self.project, self.acodes, exp_log=self._chosen, adata_dir=self.site.adata_dir, raw_data_dir=self.site.raw_data_dir,
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
             channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, main_channel=defaults.main_channel,
-            secondary_channels=defaults.secondary_channels,
+            secondary_channels=defaults.secondary_channels, lab_notes=self._lab_notes(),
             filtered_exp_log=bool(self.left_out))
 
     def save(self, proj_meta: np.ndarray) -> None:
