@@ -31,6 +31,7 @@ from calliopy.protect import check_write
 from calliopy.rois._wf import _first_cell, _status_failed
 
 from .. import _qt as qt
+from .._walkthrough import Seen, Step, Walkthrough, start_once
 from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from . import _persist
 from ._load import _struct_items, var_names
@@ -102,7 +103,7 @@ class WidefieldSite:
         from calliopy.widefield import load_roi_template
 
         if Path(path).name == EEG_RING_TEMPLATE_FILE:
-            raise ValueError("This template is for EEG electrodes, which are moved one by one. Use RoiQuest for it.")
+            raise ValueError("This template is for EEG electrodes, which are moved one by one. It cannot be used here.")
         names = tuple(str(r["name"]) for r in _struct_items(load_roi_template(path)["ROIs"])[:2])
         self.template, self.names = Path(path), names
         self._from_template()
@@ -208,15 +209,18 @@ class DayImage(QWidget):
 class WidefieldWindow(qt.Window):
     """Place the ROIs of a widefield site; see the text of the module.
 
-    ``open_site()`` gives the :class:`WidefieldSite`. ``older`` opens RoiQuest instead. ``may_save(ExpIDs)``: whether the files can be
-    written now; it tells the person why not.
+    ``open_site()`` gives the :class:`WidefieldSite`. ``may_save(ExpIDs)``: whether the files can be
+    written now; it tells the person why not. ``seen``: where it is kept that the person knows the walkthrough.
+    ``eeg``: opens the window for EEG electrodes instead, when their template is chosen.
     """
 
-    def __init__(self, open_site: Callable[[], WidefieldSite], *, dialogs: Any = None, older: Callable[[], Any] | None = None,
-                 may_save: Callable[[list[int]], bool] = lambda _: True):
-        super().__init__("ROIs")
+    def __init__(self, open_site: Callable[[], WidefieldSite], *, dialogs: Any = None,
+                 may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None,
+                 eeg: Callable[[], Any] | None = None):
+        super().__init__("RoiQuest")
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
-        self.older, self.may_save = older, may_save
+        self.may_save, self.seen, self.eeg = may_save, seen, eeg
+        self.walkthrough: Walkthrough | None = None
         self.backups: dict[Path, Path] = {}
         self.settings = qt.settings("roiquest")
         self.site: WidefieldSite | None = None
@@ -231,19 +235,19 @@ class WidefieldWindow(qt.Window):
             self.problem("The site cannot be opened", err)
         else:
             self._show_site()
+            start_once("roiquest widefield", self.seen, self.walk)
 
     def _build(self) -> None:
         self.title_text = qt.label("", "")
         self.state = StatusDot("idle", "")
-        self.older_button = qt.button("Open in RoiQuest", self.open_older)
-        self.older_button.setVisible(self.older is not None)
+        self.walk_button = qt.button("Walk me through this", self.walk)
         self.save_button = qt.button("Save", self.save, "primary")
         bar = QFrame()
         set_kind(bar, "bar")
         line = QHBoxLayout(bar)
         line.addWidget(self.title_text)
         line.addStretch(1)
-        for part in (self.state, self.older_button, self.save_button):
+        for part in (self.state, self.walk_button, self.save_button):
             line.addWidget(part)
         self.problems = ProblemStrip()
         self.problems.findChild(QLabel).setTextFormat(Qt.TextFormat.PlainText)
@@ -252,6 +256,7 @@ class WidefieldWindow(qt.Window):
         self.picture.set_square(False)
         self.picture.clicked.connect(self.click)
         self.prompt = qt.label("", "", wrap=True)
+        self.template_button = qt.button("Template...", self.choose_template)
         self.template_text = qt.label("")
         self.outlines_box = QCheckBox("ROIs")
         self.outlines_box.setChecked(True)
@@ -259,9 +264,9 @@ class WidefieldWindow(qt.Window):
         contrast = QCheckBox("Contrast")
         contrast.toggled.connect(self.picture.show_histogram)
         self.picture.body.addWidget(self.prompt)
-        self.picture.body.addLayout(qt.row(qt.button("Template...", self.choose_template), self.template_text,
+        self.picture.body.addLayout(qt.row(self.template_button, self.template_text,
                                            qt.button("Set both points again", self.again), self.outlines_box, contrast))
-        days = Panel("All days: do the ROIs fit?")
+        days = self.days_panel = Panel("All days: do the ROIs fit?")
         self.grid = QGridLayout()
         self.grid.setSpacing(SIZE["gap"])
         inside = QWidget()
@@ -372,7 +377,10 @@ class WidefieldWindow(qt.Window):
             return
         last = self.settings.value("template", "")
         name = self.dialogs.askopenfilename("Choose a template with ROIs", str(Path(last).parent) if last else None)
-        if name:
+        if name and self.eeg is not None and Path(name).name == EEG_RING_TEMPLATE_FILE:
+            if self.close():
+                self.eeg()
+        elif name:
             self._do(lambda: self.site.set_template(Path(name)))
             if self.site.template == Path(name):
                 self.settings.setValue("template", str(name))
@@ -396,13 +404,28 @@ class WidefieldWindow(qt.Window):
             self.problem("The ROIs are not saved", err)
         self.draw()
 
-    def open_older(self) -> None:
-        if self.close():
-            self.older()
+    def walk(self) -> None:
+        """Lead through the steps in the window."""
+        if self.site is None or self.walkthrough is not None:
+            return
+
+        def over() -> None:
+            self.walkthrough = None
+
+        self.walkthrough = Walkthrough(self, [
+            Step(self.template_button, "1. Choose a template", "It has the ROIs. The one that you used last is chosen already."),
+            Step(self.picture, "2. Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
+                 "The ROIs are placed by them. Another click corrects the nearer point."),
+            Step(self.days_panel, "3. Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
+                 "day, correct its registration in Check registration."),
+            Step(self.save_button, "4. Save", "This writes the ROIs into the files of all days. Then calculate the activity in calliopy. "
+                 "You can see this again with \"Walk me through this\"."),
+        ])
+        self.walkthrough.finished.connect(over)
 
     def closeEvent(self, event) -> None:
         if self.site is not None and self.site.changed and self.site.to_save():
-            answer = self.dialogs.questdlg("ROIs", "The changes are not saved.", ("Save", "Do not save", "Cancel"), "Save")
+            answer = self.dialogs.questdlg("RoiQuest", "The changes are not saved.", ("Save", "Do not save", "Cancel"), "Save")
             if answer == "Save":
                 self.save()
             if answer not in ("Save", "Do not save") or (answer == "Save" and self.site.to_save()):

@@ -1410,7 +1410,7 @@ class CalliopyWindow(qt.Window):
                 return
             if not self.rois.close():  # it has changes that the person wants to keep
                 return
-        common = {"dialogs": self.dialogs if self._fake_dialogs() else None, "older": self.open_roiquest,
+        common = {"dialogs": self.dialogs if self._fake_dialogs() else None, "seen": self,
                   "may_save": lambda exp_ids: not self.in_jobs("Save ROIs", exp_ids)}
         if files:
             from ..roiquest._site_window import SiteWindow
@@ -1421,11 +1421,30 @@ class CalliopyWindow(qt.Window):
             from ._widefield import read_adata_tform
 
             site = self.session.site
-            self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform), **common)
+            self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform),
+                                        eeg=self.open_roiquest, **common)
         self._rois_of = ids
 
+    def known(self, name: str) -> bool:
+        """Whether the person has seen a walkthrough (:mod:`calliopy._walkthrough`)."""
+        return name in self._walkthroughs()
+
+    def mark(self, name: str) -> None:
+        """Keep that the person has seen a walkthrough, in their settings, so that it counts on all computers."""
+        names = sorted({*self._walkthroughs(), name})
+        if self.files is not None:
+            self.files.remember(walkthroughs=names)
+        else:
+            qt.settings("walkthroughs").setValue("seen", ",".join(names))
+
+    def _walkthroughs(self) -> list[str]:
+        if self.files is not None:
+            names = self.files.settings.get("walkthroughs")
+            return [str(n) for n in names] if isinstance(names, list) else []
+        return [n for n in str(qt.settings("walkthroughs").value("seen", "") or "").split(",") if n]
+
     def open_roiquest(self) -> None:
-        """Open RoiQuest, or load the ExpID into the open one."""
+        """Open the former RoiQuest, now for EEG data only, or load the ExpID into the open one."""
         res = self._guard(self.session.roi_data_target, "ROI data")
         if res is None or self.in_jobs("ROI data", [res[0]]):
             return

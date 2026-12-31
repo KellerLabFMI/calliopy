@@ -42,7 +42,7 @@ def open_site(folder):
     yield fn
     for w in windows:
         if w.exists():
-            w.dialogs.q["ROIs"] = "Do not save"
+            w.dialogs.q["RoiQuest"] = "Do not save"
             w.close()
 
 
@@ -104,7 +104,7 @@ def test_lost_activity_is_asked_about(open_site, folder):
     for r in rois.ravel()[0].ravel():
         r["activity"] = np.ones((4, 1))
     update_mat(adata_path(folder, 6), {"ROIs": rois})
-    win = open_site(dialogs=FakeDialogs(q={"Save ROIs": "Cancel", "ROIs": "Cancel"}))
+    win = open_site(dialogs=FakeDialogs(q={"Save ROIs": "Cancel", "RoiQuest": "Cancel"}))
     win.choose_template()
     assert win.site.to_save() == []  # the same place
     win.again()
@@ -124,7 +124,7 @@ def test_the_eeg_template_is_left_to_roiquest(open_site, folder):
     win = open_site()
     win.dialogs.askopenfilename = lambda *a, **k: str(folder / EEG_RING_TEMPLATE_FILE)
     win.choose_template()
-    assert win.site.template is None and "Use RoiQuest" in win.problems.findChild(QLabel).text()
+    assert win.site.template is None and "cannot be used here" in win.problems.findChild(QLabel).text()
 
 
 def test_an_error_stays_on_the_window(open_site, folder):

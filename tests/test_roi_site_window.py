@@ -6,12 +6,16 @@ import numpy as np
 import pytest
 
 from qt_helpers import FakeDialogs, qt  # isort: skip
+from PySide6.QtCore import QPoint, Qt  # isort: skip
+from PySide6.QtTest import QTest  # isort: skip
 from PySide6.QtWidgets import QLabel  # isort: skip
 from test_roi_site import (  # noqa: F401
     GONE_AFTER,
+    NEW_FROM,
     RADIUS,
     H,
     W,
+    cell,
     centers,
     files,
     first_roi,
@@ -20,9 +24,9 @@ from test_roi_site import (  # noqa: F401
     with_activity,
 )
 
-from calliopy.io import read_history
+from calliopy.io import read_history, update_mat
 from calliopy.roiquest import _site
-from calliopy.roiquest._site_window import ALL, PARTIAL, SiteWindow
+from calliopy.roiquest._site_window import ALL, MIXED, PARTIAL, SiteWindow
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -44,7 +48,7 @@ def open_site(files, monkeypatch):  # noqa: F811
     yield fn
     for w in windows:
         if w.exists():
-            w.dialogs.q["ROIs"] = "Do not save"
+            w.dialogs.q["RoiQuest"] = "Do not save"
             w.close()
     qt.application().processEvents()
 
@@ -100,7 +104,7 @@ def test_click_choose_change_delete_undo(open_site):
     assert len(win.site.cells[0]) == 2
     win.redo()
     assert not win.site.cells[0]
-    win.click(1, 1)  # nothing there
+    win.click(0, 0)  # no data there
     assert not win.site.cells[0]
 
 
@@ -139,7 +143,7 @@ def test_saving_says_what_is_lost_and_can_be_refused(open_site, files):  # noqa:
     win.may_save = lambda ids: asked.append(ids) or False
     win.save()
     assert asked == [[50, 51, 52]] and "activity" in first_roi(files[0][1])
-    win.dialogs.q["ROIs"] = "Cancel"
+    win.dialogs.q["RoiQuest"] = "Cancel"
     assert not win.close() and win.exists()
 
 
@@ -153,3 +157,135 @@ def test_an_error_stays_on_the_window(open_site):
     win.save()
     assert word(win) == "Not saved" and win.site.unsaved
     assert "disk full" in win.problems.findChild(QLabel).text() and not win.problems.isHidden()
+
+
+def test_a_click_always_adds_a_cell_or_says_why_not(open_site):
+    win = open_site()
+    win.amount._box.setValue(0)
+    r, c = centers()[5]
+    far = next((r, c) for r in range(30, H - 30, 7) for c in range(30, W - 30, 7)
+               if (np.hypot(*((centers() - (r, c)) * (1, H / W)).T) > 3 * RADIUS).all())
+    win.click(*far)  # nothing like a cell
+    assert len(win.site.cells[0]) == 1 and np.abs(win.site.cells[0][0].center(0) - far).max() < 2 * RADIUS * W / H
+    assert "added" in win.reply.text()
+    win.click(-5, 10)
+    assert len(win.site.cells[0]) == 1 and "No cell added" in win.reply.text()
+    win.click(r, c)
+    assert len(win.site.cells[0]) == 2
+
+
+def test_a_long_click_that_moves_a_little_is_a_click(open_site):
+    win = open_site()
+    for picture in (win.picture, win.second):
+        view = picture._area.viewport()
+        at = view.rect().center()
+        got = []
+        picture.clicked.connect(lambda *a, got=got: got.append(a))
+        QTest.mousePress(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        QTest.qWait(600)
+        QTest.mouseMove(view, at + QPoint(1, 0))
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at + QPoint(1, 0))
+        assert len(got) == 1
+
+
+def test_a_cell_that_only_the_activity_map_shows_is_found_and_both_images_are_shown(open_site, files):  # noqa: F811
+    r, c = centers()[NEW_FROM]  # not there on the first day
+    y, x = np.mgrid[:H, :W]
+    size = 1.2 * RADIUS
+    for _, p in files:
+        act = np.random.default_rng(0).normal(0, 0.02, (H, W)) + (((y - r) ** 2 + ((x - c) * H / W) ** 2) < size**2)
+        update_mat(p, {"act_map": cell([act])})
+    win = open_site()
+    assert win.second.isVisibleTo(win) and np.array_equal(win.second.values, win.site.experiments[0].act_map[0])
+    px = win.site.outline(0, 0, r, c)
+    there = np.argwhere(((y - r) ** 2 + ((x - c) * H / W) ** 2) < size**2)
+    both = len({*map(tuple, px)} & {*map(tuple, there)})
+    assert both / (len(px) + len(there) - both) > 0.6
+    win.kind.setCurrentIndex(win.kind.findText(MIXED))
+    win.draw()
+    assert np.isfinite(win.picture.values).all()
+    qt.application().processEvents()
+    for picture in (win.picture, win.second):  # both show the whole image, and later the same part
+        shown = picture.view.viewRect()
+        assert min(shown.width() / W, shown.height() / H) == pytest.approx(1, abs=0.02)
+    win.second.view.scaleBy((0.5, 0.5))
+    win.second.view.sigRangeChangedManually.emit([True, True])
+    qt.application().processEvents()
+    assert win.picture.view.viewRect().center().x() == pytest.approx(win.second.view.viewRect().center().x(), abs=1)
+    assert win.picture.view.viewRect().height() == pytest.approx(win.second.view.viewRect().height(), rel=0.02)
+    win.beside_box.setChecked(False)
+    assert not win.second.isVisibleTo(win)
+
+
+def test_draw_move_and_choose_all(open_site):
+    win = open_site()
+    win.pen_button.click()
+    assert win.picture.view.pen and win.second.view.pen
+    line = np.array([(20, 30), (20, 60), (40, 60), (40, 30)], float)
+    win.picture.view.line.emit(line, True)
+    px = win.site.cells[0][0].pixels[0]
+    assert px.min(0).tolist() == [21, 31] or px.min(0).tolist() == [20, 30]
+    assert not win.pen_button.isChecked() and not win.picture.view.pen
+    before = win.site.cells[0][0]
+    win.arrow(1, -2)
+    after = win.site.cells[0][0]
+    assert (after.pixels[0] - before.pixels[0] == (1, -2)).all() and np.array_equal(after.pixels[1], before.pixels[1])
+    win.click(*centers()[5])
+    win.choose_all()
+    assert win.chosen == {0, 1}
+
+
+def test_the_activity_of_chosen_cells(open_site, files):  # noqa: F811
+    win = open_site()
+    win.click(*centers()[5])
+    assert not win.activity_button.isEnabled()
+    win.save()
+    for _, p in files:
+        with_activity(p)
+    win = open_site()
+    win.show_page(0)
+    win.choose({0})
+    assert win.activity_button.isEnabled()
+    win.show_activity()
+    assert win.actiquest.session.roi_labels == ["1"]
+    win.close()
+    assert not win.actiquest.exists()
+
+
+class Memory:
+    def __init__(self):
+        self.names = []
+
+    def known(self, name):
+        return name in self.names
+
+    def mark(self, name):
+        self.names.append(name)
+
+
+def test_the_walkthrough_starts_once_and_again_by_its_button(open_site):
+    seen = Memory()
+    win = open_site(seen=seen)
+    walk = win.walkthrough
+    assert seen.names == ["roiquest"] and walk is not None
+    for k in range(len(walk.steps)):
+        assert walk.at == k and win.rect().contains(walk.geometry())
+        win.grab()
+        walk.next_button.click()
+    assert win.walkthrough is None
+    win = open_site(seen=seen)
+    assert win.walkthrough is None
+    win.walk_button.click()
+    win.walkthrough.end_button.click()
+    assert win.walkthrough is None and seen.names == ["roiquest"]
+
+
+def test_the_window_says_what_comes_next(open_site):
+    win = open_site()
+    assert "Step 1" in win.guide.text()
+    win.take_suggested()
+    assert "Step 2" in win.guide.text() and "check the days" in win.next_button.text()
+    win.next_button.click()
+    assert win.pages.currentIndex() == 1 and "Step 3" in win.guide.text()
+    win.rest_right()
+    assert "Step 4" in win.guide.text()
