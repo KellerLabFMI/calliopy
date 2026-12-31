@@ -449,6 +449,17 @@ def test_frame_times_over_the_end_of_a_month():
     assert res.frame_times_timestamp[0].tolist() == [10, 30]  # 20 ms
 
 
+@pytest.mark.parametrize(("pulses", "warned"), [(6, True), (7, False), (8, False), (9, False), (10, True)])
+def test_frame_times_one_image_more_or_less_is_usual(pulses, warned):
+    stamps = [datetime(2025, 1, 1) + timedelta(seconds=0.02 * k) for k in range(8)]
+    trig = _pulses(300, range(10, 10 + 20 * pulses, 20), 5)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = frame_times_widefield(trig, _pulses(300, [1], 297), stamps, 1000.0)
+    assert any("do not coincide" in str(w.message) for w in caught) == warned
+    assert res.frame_times.size == pulses and res.frame_times_timestamp.size == 8
+
+
 def test_frame_times_messages():
     stamps = [datetime(2025, 1, 1) + timedelta(seconds=0.02 * k) for k in range(8)]
     shutter = _pulses(300, [1], 297)
