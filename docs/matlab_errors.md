@@ -73,6 +73,11 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `02_ExpLog/qexp.m` | **Searching ExpLog with qexp, table output:** the second output marks the rows with long comments instead of the rows found. | 2026-12-30 |
 | `21_Analysis/ftfil.m` | **Fourier filter:** data with more rows than columns come back transposed. | 2026-12-30 |
 | `20_MetaData/cb_plugin_M1.m` | **Cell browser plugins:** of values with several rows, such as the pupil position, the rows are mixed in the traces. | 2026-12-30 |
+| `21_Analysis/WF_commodore.m`, `WF_corrmat_plot.m`, `WF_corrmat_ROI_filter.m`, `WF_corrmat_matrix.m`, `WF_LesioningROIs.m`, `WF_plotCorrChangeInteractive.m` | **Grid of widefield files with 824 ROIs:** rows 3 to 820 are taken as the brain grid, whatever the names in `ROIinfo` say. If the reference points or corners come after the grid, two ROIs of the grid are missing and two others are used instead, and every value belongs to the ROI two places further. | 2026-12-31 |
+| `21_Analysis/WF_trimStackFrames.m` | **Trimming stacks, more than 818 ROIs:** the first 818 rows are kept, so if the reference points come first, they stay and the last ROIs of the grid are lost. | 2026-12-31 |
+| `21_Analysis/WF_bandpass.m` | **Band-pass filter of widefield activity:** the frame rate is calculated as if the auxiliary recording always had 10,000 samples/s. With 1,000 a band of 0.2 to 8 Hz is in fact 0.02 to 0.8 Hz. The rate of the first recording is also used for all others. | 2026-12-31 |
+| `24_ProjMeta/assign_processed_aux.m` | **Speed in virtual reality and triggers extended to 200 ms:** both assume 1,000 samples/s. At 10,000 the trigger is extended by only 20 ms, and the speed is filtered at 100 Hz instead of 10 Hz and smoothed over 0.1 s instead of 1 s. | 2026-12-31 |
+| `24_ProjMeta/generate_proj_meta.m`, `05_LoadData/load_exp.m` | **Sampling rate of several stacks:** the rate of the first stack is used for all stacks of an experiment, without a message if they differ. calliopy makes no file then and names the stacks. Metafiles of MATLAB do not say their sampling rates. | 2026-12-31 |
 
 ## Open: error or intended?
 
@@ -87,3 +92,5 @@ calliopy calculates these as MATLAB does until somebody who knows has decided.
 | `21_Analysis/ftfil.m` | **Low-pass filter:** the frequency next to the limit is removed only on one side of the spectrum, so it stays at half its size. The effect is very small, but it is in every filtered running speed. | Correct it, or keep it so that velocities can be compared with MATLAB? |
 | `21_Analysis/WF_corrmat_matrix.m` | **Region names:** they match as parts of names, so `SSp` also takes `SSp-bfd` and all other parts of it. | Intended? |
 | `24_ProjMeta/generateMetaInfo.m` | **Comment column of the MetaInfo table:** it is filled with the analysis code. | Should it hold the comment? |
+| `05_LoadData/load_exp.m` | **Sampling rate from the `.ach` file:** the header of the `.lvd` file has it too, and can differ slightly (2,000 against 2,000.1). | Should the header count for the frame times as well? |
+| `21_Analysis/extract_pulse_envelope.m` | **Envelope of stimulation pulses:** the window is 10 samples at any sampling rate, i.e., 10 ms at 1,000 samples/s and 1 ms at 10,000. | Should it be 10 ms? |

@@ -127,6 +127,9 @@ def test_assign_processed_aux(fake_analysis):
     y[140:] = 1
     (_, same), = assign_processed_aux(y, ["extend_trig_to_200ms"], "Reward")
     assert same.size == 150 and same[149] == 1  # the trace keeps its length
+    (_, fast), = assign_processed_aux(np.repeat(x, 10), ["extend_trig_to_200ms"], "Reward", None, 10_000)
+    np.testing.assert_array_equal(fast[1000:3000], 0.5 + 0.5 * (np.arange(2000) == 0))  # 200 ms, not 200 samples
+    assert fast[3001] == 0
     out = assign_processed_aux(np.r_[0, 0, 1, 1, 0], ["do_nothing", "get_lick_times", "vis_speed"], "Lick")
     assert [o[0] for o in out] == ["Lick", "lickTimes", "vis_speed"]
     np.testing.assert_array_equal(out[1][1], [[2]])
