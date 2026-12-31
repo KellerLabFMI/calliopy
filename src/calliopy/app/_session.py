@@ -601,8 +601,8 @@ class CalliopySession:
         StackIDs are all ExpLog rows of that ExpID, in ExpLog order, shown as
         ``'<stackid> - <comment>'``. ``site_id`` is its site and ``exp_group`` the ExpIDs of
         the mouse at that site. The Files list is :meth:`Site.file_types` or
-        ``{'no data'}``; the selected file types are kept when present, else the images of the
-        project's main channel and the aux file are selected.
+        ``{'no data'}``; the selected file types are kept when present. If no images are among them any more, or
+        nothing was selected before, the images of the project's main channel are selected, with the aux file.
 
         Differences from MATLAB
         -----------------------
@@ -625,9 +625,12 @@ class CalliopySession:
             ftypes = []
         self.file_types = ftypes if ftypes else ["no data"]
         keep = [i for i, t in enumerate(self.file_types) if t in old]
-        if not keep:
+        images = (".bin", ".wid")
+        if not keep or (any(t.endswith(images) for t in old) and not any(self.file_types[i].endswith(images) for i in keep)):
             main = self.site.defaults(self.site.project(exp_id)).main_channel.removeprefix("ch")
-            keep = [i for i, t in enumerate(self.file_types) if t in (f"{main}.bin", f"{main}.wid", ".lvd")]
+            shown = [t for t in self.file_types if t in (f"{main}.bin", f"{main}.wid")]
+            shown = shown or [t for t in self.file_types if t.endswith(images)]
+            keep = [i for i, t in enumerate(self.file_types) if i in keep or t in shown or (not keep and t == ".lvd")]
         self.file_selection = keep if keep else [0]
 
     # ------------------------------------------------------------------ selected things

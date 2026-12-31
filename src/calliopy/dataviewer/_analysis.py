@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from ..data import FrameSeries
@@ -18,6 +20,21 @@ class Progress:
 
     def __init__(self) -> None:
         self.done, self.total, self.stop = 0, 1, False
+        self.what = ""  # what is done at present, if there are several steps
+        self.began: list[tuple[str, float]] = []  # each step, and when it began
+
+    def report(self, what: str, done: int, total: int) -> None:
+        """Step ``what`` is at ``done`` of ``total`` (0: not known)."""
+        if what != self.what:
+            self.began.append((what, time.monotonic()))
+        self.what, self.done, self.total = what, done, total
+        if self.stop:
+            raise Stopped
+
+    def times(self) -> str:
+        """How long each step took, in words."""
+        ends = [t for _, t in self.began[1:]] + [time.monotonic()]
+        return ", ".join(f"{what} {end - start:.1f} s" for (what, start), end in zip(self.began, ends, strict=True))
 
     def step(self, n: int = 1) -> None:
         self.done += n
