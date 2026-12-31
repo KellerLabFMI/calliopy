@@ -12,6 +12,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..io import MatStruct
+from ..twophoton._activity import is_present
 from ._struct import analysis, elements, empty, is_empty, mround, struct_array
 
 __all__ = [
@@ -35,12 +36,6 @@ class GetSmoothedRoisResult(NamedTuple):
 
 def _shape_of(rois) -> tuple:
     return rois.shape if isinstance(rois, np.ndarray) else (1, len(elements(rois)))
-
-
-def is_present(roi) -> bool:
-    """Whether the cell of a ROI is there in its recording (field ``present``; ROIs without it are)."""
-    value = np.ravel(np.asarray(roi.get("present", 1.0), dtype=np.float64))
-    return not value.size or bool(value[0] != 0)
 
 
 def rois_on_all_days(rd, layer: int = 0) -> np.ndarray:
