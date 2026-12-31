@@ -321,7 +321,7 @@ class MetafileTab(QWidget):
             items = {}
             for code, ids in new.codes.items():
                 about = " ".join(new.descriptions.get(f"{code:g}", "").split())
-                items[f"{code:g}   ({len(ids)} experiment{'s' * (len(ids) != 1)})" + (f"   {about}" if about else "")] = code
+                items[f"{new.code_name(code)}   ({len(ids)} experiment{'s' * (len(ids) != 1)})" + (f"   {about}" if about else "")] = code
             answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Exp group codes", list(items))])
             if not answer:
                 return

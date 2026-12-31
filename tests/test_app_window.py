@@ -88,7 +88,7 @@ def test_selection_chain_fills_widgets(open_window):
     assert sorted(win.project_box.items()) == ["PRA", "PRB"]
     assert win.mouse_box.items() == ["AA_1", "AA_10"]
     items = win.exp_list.texts()
-    assert items[:2] == ["20 - 20 - 2 - c20", "30 - 10 - 1 - c30"] and len(items) == 6
+    assert items[:2] == ["20 - 20 - PRA-2 - c20", "30 - 10 - PRA-1 - c30"] and len(items) == 6
     assert win.exp_list.words() == ["check passed", "registered", "not registered", "to be deleted", "check failed", "has adata"]
     assert win.windowTitle() == "AA_1 - calliopy" and "AA_1" in info_text(win)
     win.exp_list.choose([1])
@@ -271,7 +271,7 @@ def test_load_list_failed_reload(open_window, monkeypatch):
     win.on_list_failed()
     assert win.exp_list.texts()[1] == "30 - 10 - FAILED"
     win.on_reload_adata()
-    assert win.exp_list.texts()[1] == "30 - 10 - 1 - c30"
+    assert win.exp_list.texts()[1] == "30 - 10 - PRA-1 - c30"
     viewer = win.viewers[0]
     assert not viewer.stdin.closed
     win.close()

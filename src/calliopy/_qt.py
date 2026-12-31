@@ -134,6 +134,15 @@ class _RowPainter(QStyledItemDelegate):
             option.palette.setBrush(QPalette.ColorRole.HighlightedText, color)
 
 
+def quiet_selection(box: QTreeWidget) -> None:
+    """The chosen rows stand out without the accent, which is for the main action."""
+    colors = box.palette()
+    colors.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["border"]))
+    colors.setColor(QPalette.ColorRole.HighlightedText, QColor(COLOR["text"]))
+    box.setPalette(colors)
+    box.setItemDelegate(_RowPainter(box))
+
+
 class TextList(QTreeWidget):
     """A list of lines, each with a state at its right end: a word in the colour of its role.
 
@@ -151,12 +160,7 @@ class TextList(QTreeWidget):
         self.setColumnCount(2)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if several
                               else QAbstractItemView.SelectionMode.SingleSelection)
-        # The chosen rows stand out without the accent, which is for the main action
-        colors = self.palette()
-        colors.setColor(QPalette.ColorRole.Highlight, QColor(COLOR["border"]))
-        colors.setColor(QPalette.ColorRole.HighlightedText, QColor(COLOR["text"]))
-        self.setPalette(colors)
-        self.setItemDelegate(_RowPainter(self))
+        quiet_selection(self)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(False)

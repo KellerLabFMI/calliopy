@@ -3,12 +3,14 @@
 Port of the Project tab of calliope ``kalliope.mlapp`` (``updateProjectList``, ``updateProjectPanel``,
 ``NewProjectButtonPushed``, ``SaveProjectButtonPushed``). What saves are the functions ``create_project``
 and ``update_project`` of ``Site.saves``, with the form ``projectid``, ``name``, ``pis``, ``description``,
-``startdate`` (``datetime.date`` or None), ``status``.
+``startdate`` (``datetime.date`` or None), ``status``. The panel "Exp group codes" lists the codes of the project;
+``define_exp_group_code`` and ``reword_exp_group_code`` save them (:data:`calliopy.app.DATA_FUNCTIONS`).
 
 Differences from MATLAB
 -----------------------
 - An existing project keeps its ID; MATLAB takes an ID that is typed over it as another project.
 - The status is saved too (MATLAB shows the field and does not save it).
+- The exp group codes of a project are listed and defined here (MATLAB has only the number).
 - The settings of a new project are up to the installation; MATLAB copies a template file.
 """
 
@@ -20,8 +22,9 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QWidget
 
 from .. import _qt as qt
 from ..labstyle import SIZE, Panel
+from ._code_dialogs import CODE_TIP, CodeTable, edit_text
 from ._mice_tab import DATE_FORMAT, parse_date
-from ._session import SELECT_USER, text_of
+from ._session import SELECT_USER, ExpGroupCode, exp_group_codes, text_of
 
 if TYPE_CHECKING:
     from ._window import CalliopyWindow
@@ -69,19 +72,33 @@ class ProjectTab(QWidget):
         form.body.addWidget(self.description, 1)
         self.save_button = qt.button("Save", self.on_save, "primary")
         form.body.addLayout(qt.row(self.save_button))
+
+        codes = Panel("Exp group codes")
+        codes.body.addWidget(qt.label(CODE_TIP, wrap=True))
+        self.codes = CodeTable()
+        self.codes.itemSelectionChanged.connect(self.update_state)
+        codes.body.addWidget(self.codes, 1)
+        self.new_code_button = qt.button("New code", lambda: self.on_code(""))
+        self.edit_code_button = qt.button("", lambda: self.on_code(self.codes.chosen.code))
+        codes.body.addLayout(qt.row(self.new_code_button, self.edit_code_button))
+        self.codes_of = ""  # project whose codes were read
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(gap)
         layout.addWidget(left, 1)
-        layout.addWidget(form, 3)
+        layout.addWidget(form, 2)
+        layout.addWidget(codes, 2)
 
     # ------------------------------------------------------------------ list
     def show_user(self) -> None:
         """Read the projects when the tab is in front and shows those of another user."""
         s = self.win.session
-        if self.win.busy or self.win.tabs.currentWidget() is not self or s.user in (self.user, SELECT_USER):
+        if self.win.busy or self.win.tabs.currentWidget() is not self or s.user == SELECT_USER:
             return
-        self.reload()
+        if s.user != self.user:
+            self.reload()
+        else:
+            self.show_codes()
 
     def reload(self, select: str = "") -> None:
         """Read the user's projects and show ``select``, or the one of the Data tab."""
@@ -112,6 +129,7 @@ class ProjectTab(QWidget):
         self.new = False
         chosen = self.list.chosen()
         self.fill(self.projects[chosen[0]] if chosen else {})
+        self.show_codes()
 
     def on_new(self) -> None:
         """MATLAB ``NewProjectButtonPushed``."""
@@ -119,7 +137,41 @@ class ProjectTab(QWidget):
         self.list.choose([])
         self.fill({"pis": self.user, "status": "In progress", "description": TEMPLATE,
                    "startdate": self.win.session.clock().strftime(DATE_FORMAT)})
+        self.show_codes()
         self.entries["projectid"].setFocus()
+
+    # ------------------------------------------------------------------ exp group codes
+    @property
+    def project(self) -> str:
+        """The chosen project."""
+        chosen = self.list.chosen()
+        return self.projects[chosen[0]]["projectid"] if chosen else ""
+
+    def show_codes(self, code: str | None = None) -> None:
+        """Read the codes of the chosen project if another one is shown, or again to select ``code``."""
+        project = self.project
+        if self.win.busy or (project == self.codes_of and code is None):
+            return
+        self.codes_of = project  # also after an error: not again by itself
+        self.codes.fill(project, [])
+        if not project:
+            self.update_state()
+            return
+
+        def done(codes: list[ExpGroupCode]):
+            self.win.status.setText("")
+            if project == self.project:
+                self.codes.fill(project, codes)
+                self.codes.choose(code or "")
+                self.update_state()
+            else:  # another one was chosen meanwhile
+                self.show_codes()
+
+        self.win.run_job("Read the exp group codes", lambda: exp_group_codes(self.site, project), done, note=False)
+
+    def on_code(self, code: str) -> None:
+        """Define a new code (``code`` empty) or one that is in use, or change what it stands for."""
+        self.win.define_code(self.project, self.codes.codes, code, self.show_codes)
 
     # ------------------------------------------------------------------ save
     def update_state(self) -> None:
@@ -133,6 +185,11 @@ class ProjectTab(QWidget):
         self.description.setEnabled(ok)
         self.save_button.setEnabled(ok)
         self.new_button.setEnabled(usable and create)
+        code = self.codes.chosen
+        define, reword = (bool(self.site.save_function(f)) for f in ("define_exp_group_code", "reword_exp_group_code"))
+        self.new_code_button.setEnabled(usable and define and bool(self.project) and self.project == self.codes_of)
+        self.edit_code_button.setText(edit_text(code))
+        self.edit_code_button.setEnabled(usable and code is not None and (reword if code.defined else define))
 
     def form(self) -> dict[str, Any]:
         """What was entered. ValueError if something that is needed is missing."""
