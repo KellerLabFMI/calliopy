@@ -48,7 +48,16 @@ from calliopy.rois._cells import CellCandidates, mixture
 from .. import _qt as qt
 from .._walkthrough import Seen, Step, Walkthrough, start_once
 from ..dataviewer._panels import ImageView, _ImageBox
-from ..labstyle import COLOR, SIZE, Panel, ProblemStrip, SliderWithBox, StatusDot, set_kind
+from ..labstyle import (
+    COLOR,
+    SIZE,
+    Panel,
+    ProblemStrip,
+    SliderWithBox,
+    StatusDot,
+    plot_pen,
+    set_kind,
+)
 from . import _persist, _site
 from ._site import LIKELY, SiteCells
 
@@ -57,6 +66,7 @@ __all__ = ["SiteWindow"]
 log = logging.getLogger("calliopy.roiquest")
 
 SIDE_WIDTH = 300
+PINK = 3  # of the plot colours, for suggested cells: no other outline and no status has it
 TEMPLATE, EVEN, MIXED, ACTIVITY = "Mean image", "Mean image, even brightness", "Mean image and activity map mixed", "Activity map"
 DOUBTFUL, ALL, PARTIAL = "To check", "All cells", "Not on all days"
 TILE, TILES = 132, 8
@@ -135,11 +145,12 @@ class CellImage(ImageView):
     def __init__(self, title: str):
         super().__init__(title, square=True)
         self.layers: dict[str, pyqtgraph.QtWidgets.QGraphicsPathItem] = {}
-        for name, role, width, style in (("suggested", "text_secondary", 1.5, Qt.PenStyle.DotLine), ("cells", "accent", 1.5, Qt.PenStyle.SolidLine),
-                                         ("away", "idle", 1.5, Qt.PenStyle.DashLine), ("doubtful", "warning", 2, Qt.PenStyle.SolidLine),
-                                         ("chosen", "text", 2.5, Qt.PenStyle.SolidLine)):
+        # Told apart by colour only: dots and dashes can't be seen on outlines of a few pixels. The texts of the window name the colours.
+        for name, pen in (("suggested", plot_pen(PINK)), ("cells", pyqtgraph.mkPen(COLOR["accent"], width=1.5)),
+                          ("away", pyqtgraph.mkPen(COLOR["text_secondary"], width=1.5)), ("doubtful", pyqtgraph.mkPen(COLOR["warning"], width=2)),
+                          ("chosen", pyqtgraph.mkPen(COLOR["text"], width=2.5))):
             item = pyqtgraph.QtWidgets.QGraphicsPathItem()
-            item.setPen(pyqtgraph.mkPen(COLOR[role], width=width, style=style))
+            item.setPen(pen)
             self.view.addItem(item)
             self.layers[name] = item
         self.zoomed = False
@@ -374,7 +385,7 @@ class SiteWindow(qt.Window):
         find.body.addLayout(qt.field("Fewer, or more", self.amount))
         find.body.addWidget(self.take_button)
         find.body.addWidget(self.suggest_state)
-        find.body.addWidget(qt.label("Click a dotted outline to take only this one.", wrap=True))
+        find.body.addWidget(qt.label("Pink outlines are suggestions. Click one to take only this one.", wrap=True))
         add = Panel("Add a cell")
         self.pen_button = qt.button("Draw an outline by hand (O)", self._pen)
         self.pen_button.setCheckable(True)
@@ -391,6 +402,7 @@ class SiteWindow(qt.Window):
         cell.body.addWidget(self.cell_text)
         for part in (qt.row(self.smaller, self.larger), qt.row(self.here_button), qt.row(self.activity_button), qt.row(self.delete_button), qt.field("Tag", self.tag_box)):
             cell.body.addLayout(part)
+        cell.body.addWidget(qt.label("Blue: a cell. White: chosen. Yellow: to check. Grey: not here on this day.", wrap=True))
         cell.body.addWidget(qt.label("Click a cell to choose it, with Shift to choose several. The arrow keys move it on this day.", wrap=True))
         side = QWidget()
         side.setFixedWidth(SIDE_WIDTH)
@@ -551,13 +563,13 @@ class SiteWindow(qt.Window):
         steps = [
             Step(self.day_list, "The days of this site", "Each line is a recording. You choose the cells on one day, and they are placed on all "
                  "others. Each layer has its own cells: go through all of them.", page(0)),
-            Step(self.find_panel, "1. Take the suggested cells", "The dotted outlines are suggestions. Move the slider until they fit "
+            Step(self.find_panel, "Take the suggested cells", "The pink outlines are suggestions. Move the slider until they fit "
                  "most of the cells, then press the button. You can do that now.", page(0)),
-            Step(self.picture, "2. Click the cells that are missing", "Click a cell that has no outline, here or in the activity map. Click an outline to "
+            Step(self.picture, "Click the cells that are missing", "Click a cell that has no outline, here or in the activity map. Click an outline to "
                  "choose the cell; the Delete key deletes it on all days. The wheel zooms, dragging moves the image.", page(0)),
-            Step(self.scroll, "3. Check the days", "Each row is one cell on all days. Only those that need a look are listed. "
+            Step(self.scroll, "Check the days", "Each row is one cell on all days. Only those that need a look are listed. "
                  "If the outlines are on the same cell, press Enter. If not, click where it really is. Right click a day on which it is not there.", page(1)),
-            Step(self.save_button, "4. Save", "This writes the cells into the files of all days. Then calculate the activity in calliopy. "
+            Step(self.save_button, "Save", "This writes the cells into the files of all days. Then calculate the activity in calliopy. "
                  "You can see this again with \"Walk me through this\"."),
         ]
         self.walkthrough = Walkthrough(self, steps)
@@ -580,7 +592,7 @@ class SiteWindow(qt.Window):
             elif site.to_save():
                 text = "Step 4 of 4: Everything is checked. Save the cells."
         elif not site.cells[self.layer]:
-            text = "Step 1 of 4: Move the slider until the dotted outlines fit the cells, then take them."
+            text = "Step 1 of 4: Move the slider until the pink outlines fit the cells, then take them."
         else:
             text = "Step 2 of 4: Click the cells that are missing. Click an outline to choose or delete a cell."
             then = f"Next: layer {empty[0] + 1}" if empty else "Next: check the days" if doubts else ""
