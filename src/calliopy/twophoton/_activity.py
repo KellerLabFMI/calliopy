@@ -66,6 +66,17 @@ def _indices(item: Any, field: str = "indices") -> np.ndarray:
     return a.astype(np.int64)
 
 
+def is_present(roi: Any) -> bool:
+    """Whether the cell of a ROI is there in its recording (field ``present``; ROIs without it are)."""
+    value = np.ravel(np.asarray(roi.get("present", 1.0), dtype=np.float64))
+    return not value.size or bool(value[0] != 0)
+
+
+def activity_or_nan(roi: Any, trace: np.ndarray) -> np.ndarray:
+    """A copy of ``trace``, or NaN for a cell that is not there in the recording."""
+    return trace.copy() if is_present(roi) else np.full_like(trace, np.nan)
+
+
 def roi_traces(data: Any, indices: Sequence[Any]) -> np.ndarray:
     """Mean of every ROI's pixels in every frame.
 
@@ -123,7 +134,7 @@ def roi_activity(data: Any, rois: Any) -> list:
     -------
     list of MatStruct
         Copies of the ROIs with ``activity`` set to the ``[nFrames x 1]`` mean trace
-        (float64; float32 for float32 data).
+        (float64; float32 for float32 data), NaN for ROIs whose field ``present`` is 0.
 
     Notes
     -----
@@ -136,7 +147,7 @@ def roi_activity(data: Any, rois: Any) -> list:
     out = []
     for i, s in enumerate(items):
         new = MatStruct(s)
-        new["activity"] = traces[:, i : i + 1].copy()
+        new["activity"] = activity_or_nan(s, traces[:, i : i + 1])
         out.append(new)
     return out
 
@@ -278,7 +289,9 @@ def calc_act(data: Sequence[Any], rois: Sequence[Any], *, sec_data: Sequence[Any
     As in MATLAB, the neuropil activity is always computed on ``data`` (main channel), also
     when ``calc_on_ch == 2``.
 
-    Differences from MATLAB: the ExpLog/adata lookup, the "already calculated" checks and the
+    Differences from MATLAB: the activity of ROIs whose field ``present`` is 0 (new in calliopy: the
+    cell is not there in this recording) is NaN; their pixels are still left out of the neuropil.
+    The ExpLog/adata lookup, the "already calculated" checks and the
     save are left to the caller; ``ROI_fissa`` (neuropil correction with the external FISSA
     Python package) is not run, so ``activity_fissa_corrected`` is not added. The widefield
     branch of ``calc_act.m`` is not ported: it fails in MATLAB (``np_act`` undefined) and is

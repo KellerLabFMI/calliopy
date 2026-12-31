@@ -1018,6 +1018,42 @@ class CalliopySession:
         return e, path, self.site.adata_path(site_id)
 
     # roi data ----------------------------------------------------------------------
+    def roi_site_files(self) -> list[tuple[int, Path]]:
+        """ExpIDs and adata files of the two-photon site of the first selected ExpID, in the order of time; none for other data.
+
+        Experiments without an adata file are left out.
+
+        Raises
+        ------
+        FileNotFoundError
+            The selected ExpID has no adata file.
+        """
+        from ..roiquest._load import var_names
+        from ._regcheck import site_entries
+
+        e = self._first_selected()
+        path = Path(self.site.adata_path(e))
+        if not path.is_file():
+            raise FileNotFoundError(f"Exp {e} has no adata file. Register it first.")
+        names = var_names(path)
+        if not {"template", "dx", "dy"} <= names or names & {"first_frame", "first_frame_ch525"}:
+            return []
+        entries = sorted(entry.exp_id for entry in site_entries(self.site, [e]))
+        files = [(k, Path(self.site.adata_path(k))) for k in entries]
+        return [(k, p) for k, p in files if p.is_file()]
+
+    def roi_widefield_file(self) -> tuple[list[int], Path] | None:
+        """ExpIDs of the widefield site of the first selected ExpID and the adata file of the first; None for other data."""
+        from ..roiquest._load import var_names
+        from ._regcheck import site_entries
+
+        e = self._first_selected()
+        names = var_names(self.site.adata_path(e))
+        if not names & {"first_frame", "first_frame_ch525"} or "is_eeg" in names:
+            return None
+        ids = sorted(entry.exp_id for entry in site_entries(self.site, [e]))
+        return ids, Path(self.site.adata_path(ids[0]))
+
     def roi_data_target(self) -> tuple[int, Path, Path | None]:
         """Adata file RoiQuest opens for the first selected ExpID, and its chronic original.
 

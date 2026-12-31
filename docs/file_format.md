@@ -56,3 +56,13 @@ print(act.shape, len(trace), len(indices))
 
 MATLAB cannot open the files with `load`. It reads the arrays with `h5read`, with the dimensions in
 reverse order: `act = h5read(file, '/proj_meta/0_0/rd/0_0/act')'`.
+
+## Cells that are not there in every recording
+
+All recordings of a two-photon site have the same ROIs in the same order. These fields of `ROIs` are new in
+calliopy; a file without them is read as `present` = 1 and `doubtful` = 0.
+
+- `present`: 0 if the cell cannot be seen in this recording. Its `activity` is NaN, and its outline is where it
+  would be. In metafiles `ROIinfo` has this field, and `calliopy.projmeta.rois_on_all_days(rd, layer)`
+  says which cells are there at all time points.
+- `doubtful`: 1 if nobody has checked yet that it is the same cell in this recording.
