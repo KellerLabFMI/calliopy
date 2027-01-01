@@ -22,7 +22,6 @@ from ._matching import RoiSaveError
 from ._roi import (
     _EMPTY,
     _cell_row,
-    _find,
     _ind2sub,
     _lin,
     _struct_array,
@@ -45,7 +44,8 @@ CORNER_ROI_NAMES_RQ = ("upper left corner", "upper right corner", "bottom left c
 
 
 def _transform_field(rois: list, field: str, size_hw, tform) -> None:
-    from calliopy.widefield import transform_points, warp_image
+    from calliopy.widefield import transform_points
+    from calliopy.widefield._templates import _warp_mask_nonzero
 
     a_inv = np.linalg.inv(np.asarray(tform, dtype=np.float64))
     hw = (int(size_hw[0]), int(size_hw[1]))
@@ -61,9 +61,7 @@ def _transform_field(rois: list, field: str, size_hw, tform) -> None:
             raise ValueError("One of your reference points moved out of the border of the "
                              "image - this data is too bad to be used") from None
     for k in range(2, len(rois)):
-        img = np.zeros(hw)
-        img.T.flat[_lin(rois[k][field]) - 1] = 1
-        out = _find(warp_image(img, a_inv, hw, order=1) != 0)
+        out = (_warp_mask_nonzero(_lin(rois[k][field]) - 1, hw, a_inv, hw) + 1.0).reshape(-1, 1)
         if out.size == 0:
             warnings.warn(f"ROI with ind {k + 1} is beyond template boundaries. Will assign "
                           "empty indices", stacklevel=3)

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from os import PathLike
 from pathlib import Path
 from typing import Any, Self
@@ -144,6 +144,8 @@ class _Reader:
     def __init__(self, f: h5py.File, squeeze_scalars: bool) -> None:
         self.f = f
         self.squeeze_scalars = squeeze_scalars
+        self.skip: Callable[[str], bool] | None = None  # fields of structs that are not read
+        self.skipped: set[str] = set()  # those of them that have values
 
     def read(self, obj: h5py.HLObject) -> Any:
         cls = _attr_str(obj, "MATLAB_class")
@@ -274,6 +276,13 @@ class _Reader:
             keep = [(k, m) for k, m in zip(fields, members) if k in only]
         else:
             keep = list(zip(fields, members))
+        if self.skip is not None:
+            for k, m in keep:
+                if self.skip(k) and k not in self.skipped:
+                    parts = (self.f[r] for r in np.ravel(m[()]) if r) if is_array else (m,)
+                    if any(not _attr_flag(v, "MATLAB_empty") for v in parts):
+                        self.skipped.add(k)
+            keep = [(k, m) for k, m in keep if not self.skip(k)]
         if is_array:
             shapes = {m.shape for m in members}
             if len(shapes) != 1:
@@ -312,11 +321,33 @@ def _h5_elements(obj: h5py.Group) -> list[h5py.Group]:
     return [obj["_".join(map(str, idx))] for idx in np.ndindex(tuple(obj.attrs["shape"]))]
 
 
+def _h5_has_values(obj: h5py.HLObject) -> bool:
+    """Whether one of the arrays below an object of a calliopy HDF5 file is not empty."""
+    if isinstance(obj, h5py.Dataset):
+        return bool(obj.size)
+    if obj.attrs.get("kind") == "ragged":
+        return bool(obj["values"].size)
+    return any(_h5_has_values(v) for v in obj.values())
+
+
 class _H5Reader:
     """Reads the objects of a calliopy HDF5 file (:mod:`calliopy.io._h5`) as :class:`_Reader` reads a MAT-file."""
 
     def __init__(self, squeeze_scalars: bool) -> None:
         self.squeeze_scalars = squeeze_scalars
+        self.skip: Callable[[str], bool] | None = None  # fields of structs that are not read
+        self.skipped: set[str] = set()  # those of them that have values
+
+    def _fields(self, obj: h5py.Group) -> list[tuple[str, h5py.HLObject]]:
+        if self.skip is None:
+            return list(obj.items())
+        out = []
+        for k, v in obj.items():
+            if not self.skip(k):
+                out.append((k, v))
+            elif _h5_has_values(v):
+                self.skipped.add(k)
+        return out
 
     def read(self, obj: h5py.HLObject) -> Any:
         kind = obj.attrs.get("kind")
@@ -328,7 +359,7 @@ class _H5Reader:
 
             return sparse.csc_array((obj["data"][()], obj["indices"][()], obj["indptr"][()]), shape=tuple(obj.attrs["shape"]))
         if isinstance(obj, h5py.Group):
-            return MatStruct((k, self.read(v)) for k, v in obj.items())
+            return MatStruct((k, self.read(v)) for k, v in self._fields(obj))
         if kind == "utf-16":
             return obj[()].astype("<u2").tobytes().decode("utf-16-le", "surrogatepass")
         if h5py.check_string_dtype(obj.dtype) is not None:
@@ -355,7 +386,7 @@ class _H5Reader:
         if kind == "list":
             return [self.read(obj[str(i)]) for i in range(obj.attrs["length"])]
         if kind == "table":
-            fields = {k: self._column(v) for k, v in obj.items()}
+            fields = {k: self._column(v) for k, v in self._fields(obj)}
             return [MatStruct(zip(fields, row)) for row in zip(*fields.values())]
         if kind == "ragged":
             values, at, shapes = obj["values"][()], obj["offsets"][()].tolist(), obj["shapes"][()].tolist()
@@ -526,6 +557,14 @@ def load_mat(
         if missing:
             raise KeyError(f"not in {mf.path.name}: {missing}; variables: {mf.keys()}")
         return MatStruct((n, mf[n]) for n in names)
+
+
+def load_without(path: str | PathLike, variable: str, skip: Callable[[str], bool]) -> tuple[Any, set[str]]:
+    """One variable without the fields of its structs for which ``skip(name)`` is true, such as the activity of ROIs, which
+    takes long to read; and the names of those of them that are not empty everywhere."""
+    with MatFile(path) as mf:
+        mf._reader.skip = skip
+        return mf[variable], mf._reader.skipped
 
 
 # -- lab files -------------------------------------------------------------------

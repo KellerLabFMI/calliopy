@@ -27,6 +27,7 @@ import numpy as np
 from scipy.spatial import KDTree
 
 from calliopy.io import MatStruct, load_mat
+from calliopy.io._mat import load_without
 from calliopy.protect import check_write
 from calliopy.rois import valid_area
 from calliopy.rois._cells import (
@@ -518,10 +519,7 @@ def read_experiment(exp_id: int, path: Path) -> Experiment:
     names = var_names(path)
     if "template" not in names or not {"dx", "dy"} <= names:
         raise SiteProblem("no two-photon images")
-    wanted = [n for n in ("template", "act_map", "template_sec", "act_map_sec", "dx", "dy") if n in names]
-    if _has_var(names, "ROIs"):
-        wanted.append(_var(names, "ROIs"))
-    m = load_mat(path, wanted)
+    m = load_mat(path, [n for n in ("template", "act_map", "template_sec", "act_map_sec", "dx", "dy") if n in names])
     template = [np.asarray(t, float) for t in _cells(m["template"])]
     act = [np.asarray(t, float) for t in _cells(m["act_map"])] if "act_map" in m else []
     mean2, act2 = ([np.asarray(t, float) for t in _cells(m[n])] if n in m else [] for n in ("template_sec", "act_map_sec"))
@@ -529,9 +527,9 @@ def read_experiment(exp_id: int, path: Path) -> Experiment:
     mean2 = [t if t.ndim == 2 else np.nanmean(t, axis=2) for t in mean2 if t.ndim in (2, 3)]
     second = (mean2, act2) if len(mean2) == len(template) and all(t.shape == template[0].shape for t in mean2) else None
     valid = valid_area(m["dx"], m["dy"], template[0].shape) if "dx" in m and "dy" in m else np.ones((*template[0].shape, len(template)), bool)
-    rois = _layers_of(m, len(template))
-    active = any("activity" in s and np.size(s["activity"]) for layer in rois for s in layer)
-    stored = [[{k: v for k, v in s.items() if k not in _TRACES} for s in layer] for layer in rois]
+    values, skipped = load_without(path, _var(names, "ROIs"), _TRACES.__contains__) if _has_var(names, "ROIs") else ([], set())
+    active = "activity" in skipped
+    stored = [[dict(s) for s in layer] for layer in _layers_of({"ROIs": values}, len(template))]
     return Experiment(exp_id, path, template, act, valid, stored, has_activity=active, follows=not any(stored), written=written, second=second,
                       indices=_indices(stored))
 

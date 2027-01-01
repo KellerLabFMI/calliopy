@@ -305,3 +305,25 @@ def test_read_without_calliopy(tmp_path):
     done = subprocess.run([sys.executable, "-c", code.replace("FILE", str(tmp_path / "a.h5").replace("\\", "/"))],
                           capture_output=True, text=True, check=False, timeout=60)
     assert done.returncode == 0 and done.stdout.split() == ["(3,", "10)", "50", "3"], done.stderr
+
+
+@pytest.mark.parametrize("save", [save_h5, save_mat])
+@pytest.mark.parametrize("n", [1, 3])
+def test_the_activity_of_rois_can_be_left_out(tmp_path, save, n):
+    from calliopy.io._mat import load_without
+
+    def cell(activity):
+        rois, out = np.empty((1, n), dtype=object), np.empty((1, 1), dtype=object)
+        for i in range(n):
+            rois[0, i] = MatStruct(indices=np.arange(3.0 + i)[:, None], name="a", activity=activity, activity_fissa_corrected=np.zeros((0, 0)))
+        out[0, 0] = rois
+        return out
+
+    for activity, has in ((np.ones((5, 1)), {"activity"}), (np.zeros((0, 0)), set())):
+        path = tmp_path / f"{len(has)}.dat"
+        save(path, {"ROIs": cell(activity)})
+        value, skipped = load_without(path, "ROIs", lambda f: f.startswith("activity"))
+        layer = value.ravel()[0]
+        items = [layer] if isinstance(layer, MatStruct) else list(layer.ravel())
+        assert skipped == has and len(items) == n
+        assert all(set(r) == {"indices", "name"} for r in items) and np.array_equal(items[-1]["indices"].ravel(), np.arange(2.0 + n))

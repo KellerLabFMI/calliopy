@@ -680,3 +680,36 @@ def test_wf_save_rois_two_channel_reset_names():
         assert out[1][f"registration_parameters_ch{ch}"]["activity_calculated"] == 0
         assert f"registration_parameters_{ch}" not in out[1]
     assert list(out[2].ROIs[0, 0][0, 0])[:2] == ["indices_ch525", "indices_ch610"]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_widefield_rois_are_moved_as_their_images_are(seed):
+    """Only the surroundings of a ROI are calculated; the result is that of the whole image (``imwarp``)."""
+    from calliopy.rois import wf_transform_rois
+    from calliopy.widefield import warp_image
+
+    rng = np.random.default_rng(seed)
+    hw = (70, 90)
+    a, scale = rng.uniform(-0.3, 0.3), rng.uniform(0.8, 1.2)
+    tform = np.array([[scale * np.cos(a), -np.sin(a), rng.uniform(-9, 9)], [np.sin(a), scale * np.cos(a), rng.uniform(-9, 9)], [0, 0, 1]])
+    if seed == 0:
+        tform = np.array([[1, 0, 4.0], [0, 1, -3], [0, 0, 1]])
+    yy, xx = np.mgrid[:hw[0], :hw[1]]
+    masks = [np.hypot(yy - r, xx - c) < s for r, c, s in zip(rng.uniform(0, 70, 30), rng.uniform(0, 90, 30), rng.uniform(1.1, 15, 30))]
+    masks = [m for m in masks if m.sum() > 1]
+
+    def find(m):
+        return np.flatnonzero(m.ravel(order="F"))[:, None] + 1.0
+
+    names = {"type": 0.0, "ML_index": 0.0, "AP_index": 0.0, "name": "", "Allen_area": "", "Allen_acronym": "", "Allen_index": 0.0}
+    point = np.array([[35 + 45 * 70.0]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # some leave the image
+        moved = wf_transform_rois([{"indices": i, **names} for i in (point, point, *map(find, masks))], hw, tform).ravel()[2:]
+    for m, r in zip(masks, moved, strict=True):
+        assert np.array_equal(np.ravel(r["indices"]), np.ravel(find(warp_image(m.astype(float), np.linalg.inv(tform), hw, order=1) != 0)))
+        green, red = rq.RoiWf(find(m), hw), rq.RoiWf(find(m), hw)
+        green.transform_green2red(tform)
+        red.transform_red2green(tform)
+        assert np.array_equal(np.ravel(green.indices), np.ravel(find(warp_image(m.astype(float), np.linalg.inv(tform), hw, order=1)[:, ::-1] != 0)))
+        assert np.array_equal(np.ravel(red.indices), np.ravel(find(warp_image(m[:, ::-1].astype(float), tform, hw, order=1) != 0)))
