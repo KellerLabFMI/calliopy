@@ -16,9 +16,14 @@ from unprotected import raw_data_open
 from calliopy.app import SaveReport, Site
 from calliopy.app import _window as window_module
 from calliopy.app._metafile_tab import Choice, ask_choices, ask_reason
-from calliopy.app._metafiles import NewMetafile, contents, file_state, next_dataset_name
+from calliopy.app._metafiles import (
+    NewMetafile,
+    contents,
+    file_state,
+    next_dataset_name,
+    save_summary,
+)
 from calliopy.io import MatStruct, load_metafile, save_mat
-from calliopy.projmeta import pm_info
 
 ROW = {"metadataname": "PRA_1_meta.mat", "projectid": "PRA", "description": "Known\nexperiment", "recordinglocation": "V1",
        "stimulationlocation": None, "paradigm": "loops", "marker": "PV"}
@@ -119,38 +124,77 @@ def open_tab():
         w.close()
 
 
+def choose_project(tab, name):
+    tab.project_box.set_text(name)
+    tab.on_project()
+
+
 def pick(tab, name):
-    i = [f.name for f in tab.found.files].index(name)
+    file = next(f for f in tab.found.files if f.name == name)
+    if file.values["projectid"] != tab.project:
+        choose_project(tab, file.values["projectid"])
+    i = tab.shown.index(file)
     tab.list.choose([i])
     tab.on_select()
 
 
-def test_the_list_shows_what_is_not_described_and_what_is_gone(open_tab, site):
+def test_the_list_shows_what_is_not_described_and_what_is_gone(open_tab, site, caplog):
+    caplog.set_level("INFO", logger="calliopy")
     tab = open_tab(site)
     assert [(f.name, f.state) for f in tab.found.files] == [
         ("PRA_1_meta.mat", "described"), ("PRA_9_meta.mat", "no file"), ("PRB_1_meta.mat", "not described")]
-    assert tab.list.words() == ["", "no file", "not described"]
+    assert tab.project_box.items() == ["PRA", "PRB"] and tab.project == "PRA"  # the one of the Data tab
+    assert tab.list.words() == ["", "no file"] and tab.selected.name == "PRA_1_meta.mat"
+    assert any("not described: 1 (PRB: 1)" in line for line in caplog.messages)
+    choose_project(tab, "PRB")
+    assert tab.list.words() == ["not described"]
     assert tab.selected.name == "PRB_1_meta.mat" and tab.boxes["projectid"].text() == "PRB"  # the first to describe
     assert tab.boxes["recordinglocation"].items() == ["ACC", "V1"]
     pick(tab, "PRA_1_meta.mat")
     assert {k: v.text() for k, v in tab.boxes.items()} == {
         "projectid": "PRA", "recordinglocation": "V1", "stimulationlocation": "", "paradigm": "loops", "marker": "PV"}
     assert tab.description.toPlainText() == "Known\nexperiment"
-    assert tab.load_button.isEnabled()
     pick(tab, "PRA_9_meta.mat")
-    assert not tab.load_button.isEnabled() and tab.save_button.isEnabled()
+    assert tab.save_button.isEnabled()
+
+
+def test_the_project_of_the_page(open_tab, site):
+    """It follows the Data tab when another project is chosen there, and the Data tab never follows it."""
+    tab = open_tab(site)
+    win = tab.win
+
+    def data_tab(project=None):
+        win.tabs.setCurrentIndex(0)
+        if project:
+            win.project_box.set_text(project)
+            win.on_project()
+        win.tabs.setCurrentWidget(win.tab_frames["Metafile"])
+        process()
+
+    choose_project(tab, "PRB")
+    data_tab()
+    assert tab.project == "PRB" and win.session.project == "PRA" and len(tab.shown) == 1
+    tab.reload()
+    assert tab.project == "PRB"
+    tab.reload("PRA_9_meta.mat")
+    assert tab.project == "PRA" and tab.selected.name == "PRA_9_meta.mat"
+    data_tab("PRB")
+    assert tab.project == "PRB" and [f.name for f in tab.shown] == ["PRB_1_meta.mat"]
+    site.connection.meta = []
+    (site.adata_dir / "_metaData" / "PRB_1_meta.mat").unlink()
+    tab.reload()
+    assert tab.project == "PRB" and tab.selected is None and tab.new_button.isEnabled()
 
 
 def test_describe(open_tab, site):
+    save_summary(site, "PRB_1_meta.mat", small_proj_meta())
     tab = open_tab(site, q={"Describe metafile": "Save"})
+    choose_project(tab, "PRB")
     dialogs = tab.win.dialogs
     tab.on_save()  # nothing was typed yet
     assert "describe the experiment" in dialogs.kinds("msgbox")[-1][2] and site.saves.forms == []
-    tab.on_load()
-    summary = pm_info(small_proj_meta()).text
     text = tab.description.toPlainText()
     assert text.startswith("Description of experiment: \n\n---") and "3 cells" in text
-    assert (site.adata_dir / "_metaData" / "pm_info" / "PRB_1_meta.txt").read_text().split() == summary.split()
     tab.description.moveCursor(QTextCursor.MoveOperation.EndOfLine)
     tab.description.insertPlainText("running mice")
     tab.boxes["marker"].set_text("a new marker")
@@ -166,39 +210,14 @@ def test_describe(open_tab, site):
     assert "a new marker" in tab.boxes["marker"].items()
 
 
-def test_loading_keeps_what_was_typed(open_tab, site):
-    tab = open_tab(site)
-    tab.description.appendPlainText("typed")
-    tab.on_load()
-    assert "typed" in tab.description.toPlainText()
-
-
-def test_cell_browser_loads_only_once(open_tab, site, monkeypatch):
-    shown = []
-
-    class Window:
-        pass
-
-    monkeypatch.setattr("calliopy.viewers.run_cell_browser", lambda pm, **kw: (shown.append(pm), Window())[1])
-    tab = open_tab(site)
-    tab.on_browse()
-    tab.on_browse()
-    assert len(shown) == 2 and shown[0] is shown[1] and shown[0].shape == (1, 1)
-
-
-def test_a_testing_version_changes_no_metafile(tmp_path, open_tab):
+def test_a_testing_version_changes_no_summary(tmp_path):
     folder = tmp_path / "adata" / "_metaData" / "pm_info"
     folder.mkdir(parents=True)
     (tmp_path / "raw").mkdir()
-    save_mat(folder.parent / "PRA_1_meta.mat", {"proj_meta": small_proj_meta()})
     old = folder / "PRA_1_meta.txt"
     old.write_text("old summary")
-    client = Client()
-    tab = open_tab(Site(tmp_path / "raw", tmp_path / "adata", connection=client, saves=Saves(client), testing=True))
-    pick(tab, "PRA_1_meta.mat")
-    tab.on_load()
-    assert tab.loaded[0] == "PRA_1_meta.mat" and old.read_text() == "old summary"
-    assert not errors(tab.win) and any("was not saved" in line for line in tab.win.session.info_lines)
+    site = Site(tmp_path / "raw", tmp_path / "adata", testing=True)
+    assert not save_summary(site, "PRA_1_meta.mat", small_proj_meta()) and old.read_text() == "old summary"
 
 
 # ---------------------------------------------------------------- a new metafile
@@ -240,7 +259,6 @@ def answer_all(tab, purpose="a test", experiments=None):
 def test_new_merged_dataset(open_tab, raw_site):
     tab = open_tab(raw_site)
     asked = answer_all(tab, "Do they run?")
-    assert tab.new_button.text() == "New merged dataset of PRA"
     tab.on_new()
     assert not errors(tab.win), tab.win.dialogs.calls
     assert asked[0][1][0].items == ["PRA-003   (2 experiments)"]
@@ -483,7 +501,7 @@ def test_delete_with_a_reason(open_tab, deleting):
     tab.list.choose([row])
     tab.on_select()
     assert "Deleted by usera on 05.01.2027: superseded by PRA_3_meta.mat." in tab.history.text()
-    assert not any(b.isEnabled() for b in (tab.delete_button, tab.load_button, tab.save_button))
+    assert not any(b.isEnabled() for b in (tab.delete_button, tab.save_button))
 
 
 def test_what_cannot_be_deleted(open_tab, deleting):
