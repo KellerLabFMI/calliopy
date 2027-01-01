@@ -286,7 +286,7 @@ class Dataset:
             act = act.astype(np.float32, copy=False)
             layer = _Record(r, self._assumed(rois))
             if times is None:  # all layers have the same auxiliary recording
-                first, times = layer, find_events(layer.traces, layer.times, layer.aux_rate)
+                first, times = layer, find_events(layer.traces, layer.times, layer.aux_rate, layer.starts)
                 kinds = self._kinds(layer, times)
             offset, n = len(cells), len(act)
             cells += [Cell(rec, z, i) for i in range(n)]
@@ -326,7 +326,7 @@ class Dataset:
             r = self._read(cell.recording, cell.layer, self._without("ROIinfo"))
             rois = np.ravel(r["ROIinfo"]) if isinstance(r.get("ROIinfo"), np.ndarray) else [r.get("ROIinfo")]
             layer = _Record(r, self._assumed(list(rois)))
-            events = find_events(layer.traces, layer.times, layer.aux_rate)
+            events = find_events(layer.traces, layer.times, layer.aux_rate, layer.starts)
             self._open = _Open(which, layer, events, self._kinds(layer, events), self._rows(cell, signal))
         layer, events, act = self._open.layer, self._open.events, self._open.act
         activity = (self._rows(cell, signal, one=True) if act is None else act[cell.row]).astype(np.float64)

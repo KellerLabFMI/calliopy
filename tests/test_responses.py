@@ -86,6 +86,12 @@ def test_codes_in_steps_of_half_a_volt():
     assert _found(GratingID=x) == {"GratingID": [100, 200, 300], "GratingID 1.5": [100], "GratingID 2": [200], "GratingID 2.5": [300]}
 
 
+def test_what_is_on_when_a_stack_begins_is_no_event():
+    times = np.arange(600) / 15
+    found = find_events({"GratingID": _steps((300, 400), (500, 530), high=3)}, times, 1000.0, [0, 300])
+    assert found["GratingID"].tolist() == [times[500]]
+
+
 def test_the_camera_is_no_event():
     assert _found(CamExp=_steps((100, 200))) == {}
 

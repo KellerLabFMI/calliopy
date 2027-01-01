@@ -6,7 +6,7 @@ other trace counts as pulses if it has two levels.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -90,7 +90,7 @@ def _pulses(name: str, trace: np.ndarray, dt: float) -> np.ndarray:
     return _after_quiet(level > 0.5, round(QUIET / dt))
 
 
-def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: float) -> Events:
+def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: float, starts: Sequence[int] = ()) -> Events:
     """All events of a recording.
 
     Parameters
@@ -101,6 +101,8 @@ def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: f
         Time of each frame in s.
     aux_rate : float
         Samples/s of the auxiliary recording: speeds are stored per sample.
+    starts : sequence of int
+        First frame (0-based) of each stack. What is there already in this frame began at a time that nobody knows, and is no event.
 
     Returns
     -------
@@ -126,6 +128,7 @@ def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: f
                 found |= {f"{base} {k:g}": v for k, v in codes.items()}
         else:
             found = {base: _pulses(base, trace, dt)}
+        found = {k: v[~np.isin(v, starts)] for k, v in found.items()}
         out |= {k: times[v] for k, v in found.items() if v.size}
     return out
 

@@ -51,6 +51,7 @@ _FEW = 5  # an event that is rarer is not shown at first
 _AXIS = 64
 _EDGE = 7  # pixels above and below a plot, so that the numbers at its ends are whole
 _TICK_MS = 50
+_ROI_PIXELS = 20  # of a widefield ROI in "Where it is"
 _AS_IN_FILE, _BY_AREA = "As in the file", "By area"
 _SIGNALS = {"act": "Activity", "act_fissa": "Activity without neuropil", "spks": "Spikes"}
 
@@ -203,7 +204,10 @@ class _Place(Panel):
 
     def show_place(self, place: dict | None, sizes: np.ndarray, level: float, chosen: int) -> None:
         """``sizes``: the response of each cell of the recording; ``chosen``: the index of the cell in it."""
-        self.labels = labels = None if place is None else place["labels"]
+        labels = None if place is None else place["labels"]
+        if labels is not None and place["image"] is None:
+            labels = labels.repeat(_ROI_PIXELS, 0).repeat(_ROI_PIXELS, 1)  # room for an outline
+        self.labels = labels
         self.cells.setVisible(labels is not None)
         image = None if place is None else place["image"]
         self.image.setVisible(image is not None)
@@ -216,17 +220,17 @@ class _Place(Panel):
         opaque = np.where(on, 255, 0)
         if image is not None:  # a cell is the more covered the more it responds, and all have an outline
             opaque = np.where(_outline(labels), 255, np.where(on, 200 * np.clip(np.abs(value), 0, 1), 0))
-            mine = _outline(np.where(mine, 1, -1), 2)
             rgba[_outline(labels), :3] = np.maximum(rgba[_outline(labels), :3], 90)
             if self._shown is not image:
                 self.image.setImage(image, levels=np.nanpercentile(image, [1, 99.7]))
         else:
             rgba[..., :3] = np.maximum(rgba[..., :3], 32)  # no response is not the same as no cortex
         rgba[..., 3] = opaque
-        rgba[mine] = (*pyqtgraph.mkColor(COLOR["accent"]).getRgb()[:3], 255)
+        rgba[_outline(np.where(mine, 1, -1), 2)] = (*pyqtgraph.mkColor(COLOR["accent"]).getRgb()[:3], 255)
         self.cells.setImage(rgba, levels=(0, 255))
-        if self._shown is not (labels if image is None else image):
-            self._shown = labels if image is None else image
+        what = place["labels"] if image is None else image
+        if self._shown is not what:
+            self._shown = what
             rows, columns = labels.shape
             self.view.setAspectLocked(True, 1.0 if image is None else rows / columns)  # two-photon images are square
             self.view.setRange(QRectF(0, 0, columns, rows), padding=0.01)
@@ -234,6 +238,7 @@ class _Place(Panel):
 
 def _outline(labels: np.ndarray, width: int = 1) -> np.ndarray:
     """Pixels of a cell that have a neighbor within ``width`` pixels that is not of it."""
+    labels = np.pad(labels, width, constant_values=-1)  # the edge of the image is an edge of the cells there
     out = np.zeros(labels.shape, bool)
     for axis in (0, 1):
         for k in range(1, width + 1):
@@ -243,7 +248,7 @@ def _outline(labels: np.ndarray, width: int = 1) -> np.ndarray:
             ahead[axis], behind[axis] = slice(0, n), slice(k, None)
             out[tuple(ahead)] |= a != b
             out[tuple(behind)] |= a != b
-    return out & (labels >= 0)
+    return (out & (labels >= 0))[width:-width, width:-width]
 
 
 class ResponsesWindow(qt.Window):
@@ -692,6 +697,7 @@ class ResponsesWindow(qt.Window):
             days = self._other_days(column.event, choice)
             column.show_cell(mean, sem, days)
             column.show_map(1, single, level)
+            column.single.setLabel("bottom", "Time from onset (s)" + ("" if not len(single) else ", 1 event" if len(single) == 1 else f", {len(single)} events"))
             column.none.setVisible(self.one is not None and not len(single))
             curves += days + ([] if mean is None else [mean - sem, mean + sem])
         _same_range([c.cell for c in self.columns], curves)
@@ -716,7 +722,8 @@ class ResponsesWindow(qt.Window):
         event = self.order.text() if self.order.text() in self.shown else next(iter(self.shown), None)
         sizes = responses([summary], event, self.session.text(), self.mouse.text()).size() if event else np.zeros(len(summary.cells))
         known = np.abs(sizes[np.isfinite(sizes) & summary.present])
-        level = max(float(np.percentile(known, 95)), 1e-6) if known.size else 1.0  # smaller than in the heat maps: these are means over 2 s
+        # Smaller than in the heat maps, because these are means over 2 s, but not so small that noise looks like a response.
+        level = max(float(np.percentile(known, 95)) if known.size else 0, self.level / 4)
         unit = "" if self.signal == "spks" else " %"
         self.place.what.setText(f"Mean response to {event}, full color from ±{level:.2g}{unit}" if event else " ")
         self.place.show_place(summary.places[layer] if layer < len(summary.places) else None, sizes, level, at)
@@ -745,7 +752,9 @@ class ResponsesWindow(qt.Window):
         if t.size:
             plot.setLimits(xMin=t[0], xMax=max(t[-1], t[0] + 1))
             if rec != one.cell.recording:  # else the part of the recording that is looked at stays
-                plot.setXRange(t[0], min(t[-1], t[0] + 300), padding=0)
+                at = one.events.get(self.order.text(), one.events.get(self.columns[0].event, t[:1]) if self.columns else t[:1])
+                start = t[0] if at[0] < t[0] + 250 else at[0] - 20  # so that the event that the cells are sorted by is in view
+                plot.setXRange(start, min(t[-1], start + 300), padding=0)
         self._raw_of = one.cell.recording
 
     # ------------------------------------------------------------------ end
