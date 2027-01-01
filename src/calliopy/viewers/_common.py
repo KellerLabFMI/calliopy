@@ -1,8 +1,6 @@
 """Private helpers shared by the viewer sessions (no windows here).
 
-- reading a MAT-file of either format (v7.3 through :mod:`calliopy.io`, v5/v7 through
-  ``scipy.io.loadmat``; MATLAB's plain ``save`` writes v7 by default);
-- MATLAB ``num2str`` for figure titles and labels, MATLAB ``hsv``;
+- MATLAB ``num2str`` for figure titles and labels;
 - 3x3 transform matrices from adata variables.
 """
 
@@ -11,64 +9,15 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping
-from os import PathLike
-from pathlib import Path
 from typing import Any
 
-import h5py
-import matplotlib.colors
 import numpy as np
 
-from calliopy.io import MatFile, MatlabObject, MatStruct, load_mat
+from calliopy.io import MatlabObject
 
 __all__: list[str] = []
 
 log = logging.getLogger("calliopy.viewers")
-
-_REFS = "#refs#"
-
-
-# ---------------------------------------------------------------------------------------
-# MAT-files
-# ---------------------------------------------------------------------------------------
-def _from_v5(value: Any) -> Any:
-    """Values of ``scipy.io.loadmat(..., struct_as_record=False)`` as :func:`load_mat` gives them."""
-    from scipy.io.matlab import mat_struct
-
-    if isinstance(value, mat_struct):
-        return MatStruct((k, _from_v5(getattr(value, k))) for k in value._fieldnames)
-    if isinstance(value, np.ndarray):
-        if value.dtype == object:
-            if value.size == 1 and isinstance(value.flat[0], mat_struct):
-                return _from_v5(value.flat[0])
-            out = np.empty(value.shape, dtype=object)
-            for idx in np.ndindex(value.shape):
-                out[idx] = _from_v5(value[idx])
-            return out
-        if value.dtype.kind == "U":
-            return "".join(str(s) for s in np.ravel(value))
-    return value
-
-
-def read_mat_variable(path: str | PathLike, name: str) -> Any:
-    """One variable of a MAT-file written by MATLAB (v5, v7 or v7.3) or calliopy."""
-    path = Path(path)
-    if h5py.is_hdf5(path):
-        return load_mat(path, name)[name]
-    import scipy.io
-
-    data = scipy.io.loadmat(path, struct_as_record=False, squeeze_me=False, chars_as_strings=True,
-                            variable_names=[name])
-    if name not in data:
-        raise KeyError(f"{name!r} is not a variable in {path.name}")
-    return _from_v5(data[name])
-
-
-def mat_variable_names(path: str | PathLike) -> tuple[str, ...]:
-    """Names of the variables of a v7.3 MAT-file or calliopy HDF5 file."""
-    with MatFile(path) as f:
-        return tuple(f.keys())
-
 
 def tform_from(value: Any, name: str, given: Mapping[str, Any] | None) -> np.ndarray:
     """3x3 ``tform.A`` of adata variable ``name``: from ``given`` first, else the stored value.
@@ -118,9 +67,3 @@ def num2str(v: Any) -> str:
         return str(int(x))
     d = max(math.floor(math.log10(abs(x))) + 5, 5)
     return f"{x:.{min(d, 16)}g}"
-
-
-def hsv(n: int) -> np.ndarray:
-    """MATLAB ``hsv(n)``: ``hsv2rgb([(0:n-1)'/n, 1, 1])``."""
-    h = np.arange(n) / max(n, 1)
-    return matplotlib.colors.hsv_to_rgb(np.column_stack([h, np.ones(n), np.ones(n)]))

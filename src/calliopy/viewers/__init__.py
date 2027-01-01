@@ -5,10 +5,6 @@ session class without any GUI toolkit (state and one method per callback, 0-base
 positions), a view that draws it on matplotlib axes, and a thin PySide6 window opened by
 ``run_<name>(..., block=True)``.
 
-- cell browser (``20_MetaData/cell_browser.m`` and its plugins ``cb_plugin_ACX``, ``_M1``,
-  ``_VML``, ``_trav``): run_cell_browser, CellBrowserSession, CellBrowserView,
-  plot_cb_stim_snippets, plot_cb_plugin_acx, plot_cb_plugin_m1, plot_cb_plugin_vml,
-  plot_cb_plugin_trav
 - stack alignment (``07_ViewStack/StackAligner.m``): run_stack_aligner,
   StackAlignerSession, StackAlignerView
 - manual widefield registration (``12_Widefield/register_widefield_exp_manual.m``):
@@ -22,8 +18,7 @@ positions), a view that draws it on matplotlib axes, and a thin PySide6 window o
 Nothing here looks up an ExpID: adata files, metafiles and annotation files are passed in
 by path. PySide6 is imported only when a window is opened.
 
-Backwards compatibility: the cell browser's annotations file (MATLAB's default v7 format)
-and ``check_raw.passed`` keep MATLAB's layout (variables, fields, classes, 1-based values).
+Backwards compatibility: ``check_raw.passed`` keeps MATLAB's layout (fields, classes, 1-based values).
 The manual registration writes ``tform`` as the 3x3 matrix ``tform.A``, as the other
 calliopy registration savers (MATLAB stores a ``simtform2d`` object);
 :func:`manual_registration_matlab_code` gives MATLAB lines for the object form.
@@ -35,14 +30,6 @@ from ._alignment_check import (
     tpi_alignment_figures,
     wid_alignment_figures,
 )
-from ._cb_plugins import (
-    plot_cb_plugin_acx,
-    plot_cb_plugin_m1,
-    plot_cb_plugin_trav,
-    plot_cb_plugin_vml,
-    plot_cb_stim_snippets,
-)
-from ._cell_browser import CELL_BROWSER_KEYS, CellBrowserSession, CellBrowserView
 from ._manual_registration import (
     MANUAL_REGISTRATION_KEYS,
     ManualRegistrationInputs,
@@ -55,12 +42,9 @@ from ._manual_registration import (
 from ._stack_aligner import STACK_ALIGNER_KEYS, StackAlignerSession, StackAlignerView
 
 __all__ = [
-    "CELL_BROWSER_KEYS",
     "MANUAL_REGISTRATION_KEYS",
     "STACK_ALIGNER_KEYS",
     "AlignmentDecision",
-    "CellBrowserSession",
-    "CellBrowserView",
     "ManualRegistrationInputs",
     "ManualRegistrationSession",
     "ManualRegistrationView",
@@ -68,12 +52,6 @@ __all__ = [
     "StackAlignerView",
     "manual_registration_inputs",
     "manual_registration_matlab_code",
-    "plot_cb_plugin_acx",
-    "plot_cb_plugin_m1",
-    "plot_cb_plugin_trav",
-    "plot_cb_plugin_vml",
-    "plot_cb_stim_snippets",
-    "run_cell_browser",
     "run_register_widefield_exp_manual",
     "run_stack_aligner",
     "run_tpi_alignment_visualize",
@@ -85,7 +63,6 @@ __all__ = [
 ]
 
 _RUNNERS = {
-    "run_cell_browser": "._qt_cell_browser",
     "run_stack_aligner": "._qt_registration",
     "run_register_widefield_exp_manual": "._qt_registration",
     "run_tpi_alignment_visualize": "._qt_alignment",

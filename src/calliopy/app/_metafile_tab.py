@@ -9,7 +9,7 @@ Differences from MATLAB
 -----------------------
 - The text of a new entry is there as soon as the metafile is selected (MATLAB has the button "Doc." for it).
 - The list shows the metafiles of one project, which is chosen above it; MATLAB lists those of all projects of the user.
-- Nothing is analyzed here, so the buttons "Load" and "Cell browser" are gone.
+- In place of "Load" and "Cell browser" there is "Cell responses" (:mod:`calliopy.responses`), which reads the file itself.
 - A new metafile is called a merged dataset, and is made for the chosen project. People choose exp group
   codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
 - Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from .. import _qt as qt
 from ..labstyle import SIZE, Panel
+from ..responses import launch_responses
 from ._code_dialogs import ask_experiments
 from ._metafiles import (
     DELETED,
@@ -57,6 +58,7 @@ from ._metafiles import (
     delete_metafile,
     first_description,
     list_metafiles,
+    metafile_dir,
     projects_to_read,
     without_video,
 )
@@ -210,11 +212,12 @@ class MetafileTab(QWidget):
         self.list.changed.connect(self.on_select)
         self.new_button = qt.button("New merged dataset", self.on_new)
         self.delete_button = qt.button("Delete", self.on_delete, "danger")
+        self.responses_button = qt.button("Cell responses", self.on_responses)
         self.show_deleted = QCheckBox("Show deleted")
         self.show_deleted.toggled.connect(self.on_show_deleted)
         left.body.addWidget(self.list, 1)
         left.body.addWidget(self.show_deleted)
-        left.body.addLayout(qt.row(self.new_button, self.delete_button))
+        left.body.addLayout(qt.row(self.new_button, self.responses_button, self.delete_button))
 
         form = Panel("Description")
         self.boxes = {"projectid": qt.Choice(), **{key: qt.Choice(free=True) for key in _TITLES}}
@@ -403,7 +406,20 @@ class MetafileTab(QWidget):
         self.project_box.setEnabled(usable and bool(self.found.projects))
         self.delete_button.setEnabled(usable and file is not None and file.state in (DESCRIBED, DELETED_BUT_THERE) and not file.locked
                                       and bool(self.site.save_function("delete_metafile")))
+        self.responses_button.setEnabled(file is not None and file.state in (DESCRIBED, NOT_DESCRIBED))
         self.new_button.setEnabled(usable and bool(self.project))
+
+    # ------------------------------------------------------------------ cells
+    def on_responses(self) -> None:
+        """Show what the cells of the selected file respond to, in a program of its own."""
+        file = self.selected
+        if file is None:
+            return
+        win = self.win
+        viewer = win._guard(lambda: launch_responses(metafile_dir(self.site) / file.name), "Cell responses")
+        if viewer:
+            win.viewers = [v for v in win.viewers if v.poll() is None] + [viewer]
+            log.info("Cell responses: %s", file.name)
 
     def on_save(self) -> None:
         """MATLAB ``MetaSaveButtonPushed``."""

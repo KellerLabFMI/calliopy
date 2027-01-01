@@ -604,3 +604,26 @@ def test_an_explog_without_deletion(open_tab, site):
     tab = open_tab(site)
     pick(tab, "PRA_1_meta.mat")
     assert not tab.delete_button.isEnabled() and not tab.history.text()
+
+
+def test_cell_responses_of_the_selected_file(open_tab, site, monkeypatch):
+    opened = []
+
+    class Program:
+        stdin = property(lambda self: self)
+
+        def poll(self):
+            return None
+
+        def close(self):
+            opened.append("closed")
+
+    monkeypatch.setattr("calliopy.app._metafile_tab.launch_responses", lambda path: (opened.append(path), Program())[1])
+    tab = open_tab(site)
+    pick(tab, "PRA_1_meta.mat")
+    tab.responses_button.click()
+    assert opened == [site.adata_dir / "_metaData" / "PRA_1_meta.mat"]
+    pick(tab, "PRA_9_meta.mat")
+    assert not tab.responses_button.isEnabled()  # there is no file
+    tab.win.close()
+    assert opened[1:] == ["closed"]
