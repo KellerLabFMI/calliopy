@@ -39,6 +39,14 @@ from ._beside import WorkWindow
 from ._load import _struct_items, get_info_from_adata, is_activity, var_names
 from ._session import EEG_RING_TEMPLATE_FILE, RoiQuestSession
 from ._site_window import CellImage, limits, outline_path
+from ._templates_window import (
+    Template,
+    TemplateChooser,
+    read_template,
+    templates,
+    templates_dir,
+    title,
+)
 
 __all__ = ["WidefieldSite", "WidefieldWindow"]
 
@@ -235,6 +243,7 @@ class WidefieldWindow(WorkWindow):
         self.days: dict[int, tuple[DayImage, QLabel]] = {}
         self.paths: dict[int, QPainterPath] = {}  # the outlines of the ROIs of each day
         self._todo: list[int] = []  # what is to be saved
+        self.chooser: TemplateChooser | None = None
         self._build()
         self.fit(1600, 980)
         self.show()
@@ -327,9 +336,9 @@ class WidefieldWindow(WorkWindow):
                 check_write(p)
         except PermissionError as err:
             self.problem("Saving", f"You can look at the ROIs, but not save them: {err}")
-        last = self.settings.value("template", "")
-        if not site.points and last and Path(last).is_file():  # the ROIs of a site that has some stay as they are
-            self.use_template(Path(last))
+        last = self._last_template()
+        if not site.points and last is not None:  # the ROIs of a site that has some stay as they are
+            self.use_template(last)
         self.draw()
         start_once("roiquest widefield", self.seen, self.walk)
 
@@ -380,7 +389,7 @@ class WidefieldWindow(WorkWindow):
                  for r, c in np.round(np.array(site.points).reshape(-1, 2)).astype(int)]
         self.picture.show_cells("chosen", cross)
         n = len(site.points)
-        self.template_text.setText(site.template.stem if site.template is not None else "")
+        self.template_text.setText(title(site.template) if site.template is not None else "")
         if n < 2:
             self.prompt.setText(f"Click {site.names[n]} on the image.")
         elif site.template is None and not site.rois(site.exp_ids[0]):
@@ -422,13 +431,32 @@ class WidefieldWindow(WorkWindow):
     def choose_template(self) -> None:
         if self.site is None:
             return
-        last = self.settings.value("template", "")
-        name = self.dialogs.askopenfilename("Choose a template with ROIs", str(Path(last).parent) if last else None)
-        if name and self.eeg is not None and Path(name).name == EEG_RING_TEMPLATE_FILE:
+        last = self.site.template or self._last_template()
+
+        def show(shown: list[Template]) -> None:
+            self.chooser = TemplateChooser(self, shown, last)
+            self.chooser.picked.connect(self._picked)
+            self.chooser.other.connect(self._own_template)
+
+        self.work(lambda: [read_template(p) for p in templates()], show, "Reading the templates")
+
+    def _last_template(self) -> Path | None:
+        """The template that was used last; if calliopy has it, its own file."""
+        last = Path(self.settings.value("template", "") or ".")
+        own = templates_dir() / last.name
+        return own if own.is_file() else last if last.is_file() else None
+
+    def _own_template(self) -> None:
+        name = self.dialogs.askopenfilename("Choose a template with ROIs", None)
+        if name:
+            self._picked(Path(name))
+
+    def _picked(self, name: Path) -> None:
+        if self.eeg is not None and name.name == EEG_RING_TEMPLATE_FILE:
             if self.close():
                 self.eeg()
-        elif name:
-            self.use_template(Path(name))
+        else:
+            self.use_template(name)
 
     def _write(self, path: Path, variables: Any) -> None:
         with _persist.backups_until_saved(self):
@@ -480,7 +508,7 @@ class WidefieldWindow(WorkWindow):
             self.walkthrough = None
 
         self.walkthrough = Walkthrough(self, [
-            Step(self.template_button, "Choose a template", "It has the ROIs. The one that you used last is chosen already."),
+            Step(self.template_button, "Choose a template", "It has the ROIs. All templates are shown with a picture. The one that you used last is chosen already."),
             Step(self.picture, "Click the two points", f"Click {self.site.names[0]} and {self.site.names[1]} on the first day. "
                  "The ROIs are placed by them. Another click corrects the nearer point."),
             Step(self.days_panel, "Look at the other days", "They have the same ROIs, moved as the registration says. If they do not fit on one "
