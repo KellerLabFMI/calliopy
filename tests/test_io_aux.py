@@ -247,6 +247,7 @@ auxrec.channel0.description = "opens = starts"
 auxrec.channel0.physical_channel = "Dev9/ai0"
 auxrec.channel1 = "Running"
 auxrec.channel1.values = "[-10:0.1:10]"
+auxrec.channel1.description = "Running speed"
 auxrec.channel1.physical_channel = "Dev9/ai1"
 auxrec.scanrate = "1000"
 mfb.PSduration = "1.500000"
@@ -268,7 +269,37 @@ def test_read_ini_ach_with_channel_details(tmp_path):
     assert dict(s.VR_controller) == {
         "Feedback": "True", "file(usedialog)": "Data is not parsed", "PSduration[s]": 1.0, "PSvalues": 1.0,
     }
-    assert len(messages) == 1 and "6 line(s) left out" in messages[0] and "line 3" in messages[0]
+    assert len(messages) == 1 and "7 line(s) left out" in messages[0] and "line 3" in messages[0]
+
+
+def test_no_line_about_a_channel_is_lost(tmp_path):
+    f = write(tmp_path / "S1-T5.ach", ACH_DETAILS)
+    with captured_log() as messages:
+        s, pdef = read_ini(f, conflicts="details"), parse_ach(f)
+    assert messages == []
+    assert dict(s.auxrec) == {"channel0": "shutter", "channel1": "Running", "scanrate": 1000.0}
+    assert pdef.auxrec == {"channel0": "shutter", "channel1": "velM", "scanrate": "1000"}
+    assert pdef.aux_chans.tolist() == [[1, "shutter"], [2, "velM"]]
+    for details in (s.details, pdef.details):
+        assert details.auxrec.channel0 == {"values": "[0 1]", "key": "[closed,open]", "description": "opens = starts",
+                                           "physical_channel": "Dev9/ai0"}
+        assert details.auxrec.channel1.description == "Running speed"  # only labels are renamed
+    assert pdef.VR_controller == {"Feedback": "True", "file(usedialog)": "Data is not parsed", "PSduration[s]": "1.000000", "PSvalues": " 1"}
+
+
+def test_read_ini_details_loses_nothing_and_never_stops(tmp_path):
+    text = "a = 1\na.b = 2\na.b.c = 3\nd.e = 4\nd = 5\nd.f = 6\ng =\ng.h = 7\ndetails = 8\n"
+    s = read_ini(write(tmp_path / "a.ini", text), conflicts="details")
+    assert (s.a, s.d, s.g) == (1, 5, {"h": 7})
+    assert s.details == 8 and s.details_.d == {"e": 4, "f": 6}  # a tag of this name in the file
+    text = text.replace("details = 8\n", "")
+    s = read_ini(write(tmp_path / "a.ini", text), conflicts="details")
+    assert s.details == {"a": {"b": 2}, "details": {"a": {"b": {"c": 3}}}, "d": {"e": 4, "f": 6}}
+    with captured_log() as messages:
+        s = read_ini(write(tmp_path / "b.ini", "a = 1\nno delimiter\n = 3\nb..c = 4\nd = 5\n"), conflicts="details")
+    assert s == {"a": 1, "d": 5}
+    assert messages == ["b.ini: 3 line(s) could not be read, the first is line 2: no delimiter"]
+    assert read_ini(write(tmp_path / "c.ini", "a\t1\tx\na.b\t2\n"), conflicts="details") == {"a": 1, "details": {"a": {"b": 2}}}
 
 
 def test_read_ini_conflicts_as_in_matlab(tmp_path):
@@ -542,7 +573,7 @@ def test_parse_ach_value_types(tmp_path):
     assert rig.quote == "it's"  # MATLAB: eval error
 
 
-def test_parse_ach_skips_unreadable_lines_with_a_warning(tmp_path):
+def test_parse_ach_skips_unreadable_lines_with_one_warning(tmp_path):
     text = (
         "[main]\nauxrec.channel0 = \"A\"\n[a section]\nauxrec.bad = {1, 2}\nauxrec.worse = foo\n"
         "1bad.name = 3\n\nauxrec.channel1 = \"B\"\nx = 1 2\n"
@@ -552,9 +583,8 @@ def test_parse_ach_skips_unreadable_lines_with_a_warning(tmp_path):
     assert list(pdef.aux_chans[:, 1]) == ["A", "B"]
     assert list(pdef.auxrec) == ["channel0", "channel1"]
     assert "x" not in pdef
-    skipped = [m for m in messages if "skipped" in m]
-    assert len(skipped) == 5  # the blank line is not reported
-    assert any("line 3" in m and "[a section]" in m for m in skipped)
+    # the blank line is not counted
+    assert messages == ["a.ach: 5 line(s) could not be read, the first is line 3: [a section]"]
 
 
 def test_parse_ach_without_auxrec_lines(tmp_path):
@@ -575,13 +605,13 @@ def test_parse_ach_channel_number_from_digits_in_field_name(tmp_path):
     assert np.array_equal(ch[2, 0], [2, 3])  # two digit groups, as MATLAB's vector
 
 
-def test_parse_ach_struct_conflicts_follow_matlab(tmp_path):
+def test_parse_ach_keeps_both_a_value_and_what_is_below_it(tmp_path):
     text = "[main]\na = 1\na.b = 2\nc.d = 1\nc = 5\nauxrec.channel0 = \"X\"\n"
     with captured_log() as messages:
         pdef = parse_ach(write(tmp_path / "a.ach", text))
-    assert pdef.a == 1.0  # MATLAB: assigning into a number fails, the line is skipped
-    assert pdef.c == 5.0  # MATLAB: a value replaces a struct
-    assert len(messages) == 1 and "line 3" in messages[0]
+    assert pdef.a == 1.0  # MATLAB: assigning into a number fails, and a.b is lost
+    assert pdef.c == 5.0  # MATLAB: a value replaces a struct, and c.d is lost
+    assert pdef.details == {"a": {"b": 2}, "c": {"d": 1}} and messages == []
 
 
 def test_parse_ach_accepts_lf_and_missing_file(tmp_path):

@@ -627,7 +627,7 @@ def heeg_proj_meta(proj_id: str, uuid: str, exp_log, acodes, site_ids, exp_ids, 
         folder = Path(file_paths[int(np.flatnonzero(exp_ids[:, 0] == s)[0])])
         pm = MatStruct(projID=proj_id, uuid=uuid, Acode=_acode_str(acodes), animal=animal[rows[0]],
                        ExpGroup=cur.reshape(1, -1))
-        ini = read_ini(folder / f"S1-T{int(cur[0])}.ini")
+        ini = read_ini(folder / f"S1-T{int(cur[0])}.ini", conflicts="details")
         pm["p"] = ini["p"]
         pm["MM"] = ini["MM"]
         eye_only = "eye_tracking_only" in ini and float(np.ravel(ini["eye_tracking_only"])[0]) == 1
@@ -1032,7 +1032,7 @@ def generate_proj_meta(
                         raise ValueError(f"ExpID {e} was registered with {used[1]} as the primary channel, which is {main} now")
                 if exp_type == 0:
                     if tp == 0:
-                        ini = read_ini(folder / f"S1-T{e}_{main}.ini")
+                        ini = read_ini(folder / f"S1-T{e}_{main}.ini", conflicts="details")
                         try:
                             nbr_piezo_layers = int(np.ravel(ini["piezo"]["nbrlayers"])[0])
                         except (KeyError, IndexError, TypeError):
