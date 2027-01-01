@@ -618,8 +618,12 @@ class CalliopyWindow(qt.Window):
             return f"{job.title}: {job.exp_ids[0]}", ("opening" if job.percent is None else f"{job.percent} %", "active")
         n, failed = len(job.exp_ids), sum(r.error is not None for r in job.results)
         if job.state == RUNNING:
-            text = f"{job.title}: {min(job.n_done + 1, n)} of {n}, {job.whose}"
-            return text, ("stops after this one" if job.stopping else duration_text(self.jobs.time_left(job)), "active")
+            text = f"{job.title}: " + (f"{min(job.n_done + 1, n)} of {n}, {job.whose}" if n > 1 else job.whose)
+            share = job.share
+            if self.jobs.late(job):
+                return text, ("takes longer" if share is None else "no progress", "warning")
+            at = "" if share is None else f"{int(100 * share)} %, "
+            return text, (at + ("stops after this one" if job.stopping else duration_text(self.jobs.time_left(job))), "active")
         text = f"{job.title}: {n}, {job.whose}" if n > 1 else f"{job.title}: {job.whose}"
         if job.active:
             return text, (duration_text(self.jobs.time_left(job)), "text_secondary")
@@ -647,7 +651,9 @@ class CalliopyWindow(qt.Window):
         else:
             left = self.jobs.time_left(active[-1])
             end = None if left is None else datetime.datetime.now() + datetime.timedelta(seconds=left)
-            text = ("The time is known when the first experiment is done." if end is None else
+            late = next(filter(None, map(self.jobs.late, active)), "")
+            text = (f"{active[0].title}: {late}. When it is done is not known." if late else
+                    "The time is known when the first experiment is done." if end is None else
                     f"All done in about {duration_text(left)}, {end:%H:%M}" + (f" on {end:%d %b}" if end.date() != datetime.date.today() else ""))
         self.jobs_text.setText(text)
         job = chosen[0] if chosen and chosen[0] in jobs else None
