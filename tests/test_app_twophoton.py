@@ -388,7 +388,8 @@ def test_from_the_raw_files_to_a_merged_dataset(tmp_path, site):
         new = NewMetafile(site, "PRA")
         new.read([3])
         new.align(lambda name, known: None)
-        types, channels = new.suggested()
+        assert not new.blocked and not new.incomplete
+        (types, _), (channels, _) = new.type_choices(), new.channel_choices()
         made = new.generate(types, channels)
         new.name = "PRA_M0001.h5"
         new.save(made, "a test")
