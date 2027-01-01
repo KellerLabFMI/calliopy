@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
+from scipy.ndimage import binary_dilation
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
@@ -73,6 +74,8 @@ OFF = 3
 TOO_DIM = 0.5
 """No fix is suggested if the halves of fewer images agree."""
 STRETCH = 50
+AROUND, MOST_PLACES = 10, 40
+"""Frames before and after a jump, and places with jumps, that are compared with the new shifts. Jumps elsewhere count as wrong."""
 
 
 # ---------------------------------------------------------------------------------- experiments
@@ -302,16 +305,26 @@ def suggest(site: Site, check: TwoPhotonCheck, *, source: BinFrames | None = Non
         return Suggestion("dim", "The images are too dim to register: the two halves of an image do not agree on where it belongs, "
                                  "also if all layers and many frames are averaged. Use only what you can see in the images.", plan)
     length = min(STRETCH, source.n_frames)
-    new, old = [], []
+
+    def difference(a: int, b: int) -> np.ndarray:  # [layers x frames x 2]
+        part = robust_shifts(source, plan, frames=(a, b), stop=stop)
+        return np.stack([np.hstack([x[a:b] - u, y[a:b] - v]) for x, y, u, v in zip(check.dx, check.dy, part.dx, part.dy, strict=True)])
+
+    marks = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy))
+    near = binary_dilation(marks.any(axis=0), iterations=AROUND) if marks.any() else marks[0]
+    at_jumps = [(a, min(a + STRETCH, int(end))) for first, end in runs(near) for a in range(int(first), int(end), STRETCH)][:MOST_PLACES]
+    steps, apart = len(plan.places) + len(at_jumps), []
     for i, a in enumerate(plan.places):
-        progress(0.7 + 0.3 * i / len(plan.places))
-        part = robust_shifts(source, plan, frames=(int(a), int(a) + length), stop=stop)
-        new.append(np.stack([np.hstack([x, y]) for x, y in zip(part.dx, part.dy, strict=True)]))
-        old.append(np.stack([np.hstack([x[a : a + length], y[a : a + length]]) for x, y in zip(check.dx, check.dy, strict=True)]))
-    apart = np.concatenate(old, axis=1) - np.concatenate(new, axis=1)  # [layers x frames x 2]
-    apart = np.abs(apart - np.median(apart, axis=1, keepdims=True)).max(axis=2)
+        progress(0.7 + 0.3 * i / steps)
+        apart.append(difference(int(a), int(a) + length))
+    apart = np.concatenate(apart, axis=1)
+    place = np.median(apart, axis=1, keepdims=True)
+    apart = np.abs(apart - place).max(axis=2)
     off = (apart > OFF).mean(axis=1)
-    jumps = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy)).sum(axis=1)
+    for i, (a, b) in enumerate(at_jumps, len(plan.places)):  # the brain can really move that far: then the new shifts jump too
+        progress(0.7 + 0.3 * i / steps)
+        marks[:, a:b] &= np.abs(difference(a, b) - place).max(axis=2) > OFF
+    jumps = marks.sum(axis=1)
     bad = [k for k in range(check.n_layers) if off[k] > 0.01 or jumps[k]]
     if not bad:
         return Suggestion("good", f"The saved registration is good: in {apart[0].size} frames from the whole recording, a second, "

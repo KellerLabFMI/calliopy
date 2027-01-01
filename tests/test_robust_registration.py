@@ -17,12 +17,13 @@ from calliopy.twophoton._streaming import ArrayFrames, open_bin_frames
 H, W, N = 128, 140, 240
 
 
-def recording(photons, *, n_layers=2, bright=False, seed=4):
+def recording(photons, *, n_layers=2, bright=False, seed=4, jolt=()):
     """``n_layers`` stacks of cells that move together, and the shifts that undo it. ``bright``: single cells of
-    the second layer become very bright, one after the other."""
+    the second layer become very bright, one after the other. ``jolt``: how far all of it moves in addition, in the frames from 120 on."""
     rng, pad = np.random.default_rng(seed), 30
     move = gaussian_filter(rng.normal(size=(N, 2)), (8, 0))
     move = np.round(3 * move / move.std()).astype(int)
+    move[120 : 120 + len(jolt), 0] = jolt
     yy, xx = np.ogrid[: H + 2 * pad, : W + 2 * pad]
     stacks = []
     for k in range(n_layers):

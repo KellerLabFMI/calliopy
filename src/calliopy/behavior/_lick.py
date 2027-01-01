@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .._matlab import mround
+from .._rates import needed
 from ._eye import nearest_frames
 
 __all__ = ["get_lick_times", "lick_times_video", "map_lick_to_frame_times"]
@@ -32,7 +33,7 @@ def lick_times_video(ldata) -> np.ndarray:
     return np.array([ld[-31:, :, k].mean(dtype=np.float64) for k in range(ld.shape[2])])
 
 
-def get_lick_times(lmeta, auxd, nbr_lframes=None, *, scan_rate: float = 1000) -> np.ndarray:
+def get_lick_times(lmeta, auxd, nbr_lframes=None, *, scan_rate: float | None = None) -> np.ndarray:
     """Times of the images of the tongue video, in aux samples.
 
     Port of calliope ``99_Archive/Behavior/get_lick_times.m``.
@@ -46,7 +47,7 @@ def get_lick_times(lmeta, auxd, nbr_lframes=None, *, scan_rate: float = 1000) ->
     nbr_lframes : array_like, optional
         Images of each stack, one shutter opening each. Default: one stack.
     scan_rate : float
-        Samples per second of the aux data.
+        Samples per second of the aux data. Needed.
 
     Returns
     -------
@@ -65,6 +66,7 @@ def get_lick_times(lmeta, auxd, nbr_lframes=None, *, scan_rate: float = 1000) ->
     the first shutter opening for all of them, and the times are wrong from the second stack on
     (bug, corrected). It also adds milliseconds to samples, which is right only at 1000 Hz.
     """
+    scan_rate = needed(scan_rate, "get_lick_times", "scan_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     lm = np.asarray(lmeta, dtype=np.float64)
     opened = np.flatnonzero(np.diff(np.asarray(auxd, dtype=np.float64)[0]) > 2.5) + 1
     counts = [lm.shape[1]] if nbr_lframes is None else np.ravel(nbr_lframes).astype(int).tolist()

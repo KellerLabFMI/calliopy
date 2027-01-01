@@ -21,7 +21,8 @@ from calliopy.app._session import (
     _tform_matrix,
 )
 from calliopy.explog import exp_log_to_sqlite
-from calliopy.io import MatStruct, save_mat
+from calliopy.io import MatStruct, save_mat, update_mat
+from calliopy.protect import ProtectedError, check_write
 from calliopy.widefield import warp_image
 
 NAN = np.nan
@@ -194,6 +195,22 @@ def test_selected_file_types_kept(session):
     assert session.file_selection == [1]
     select(session, 10)
     assert session.file_selection == [0]
+
+
+def test_images_stay_selected_from_widefield_to_two_photon(session, monkeypatch):
+    session.user_changed("usera")
+    session.project_changed("PRA")
+    session.mice_changed("AA_1")
+    kinds = {30: [".eye", ".lvd", "405.wid", "470.wid"], 10: [".eye", ".lvd", "525.bin", "610.bin"]}
+    monkeypatch.setattr(type(session.site), "file_types", lambda self, exp: kinds[exp])
+    select(session, 30)
+    session.files_changed([1, 3])
+    select(session, 10)
+    chosen = session.selected_file_types
+    assert ".lvd" in chosen and any(t.endswith(".bin") for t in chosen) and ".eye" not in chosen
+    session.files_changed([1])  # only the aux file, on purpose
+    select(session, 30)
+    assert session.selected_file_types == [".lvd"]
 
 
 def test_project_without_mice_clears_lists(session):
@@ -462,6 +479,7 @@ def test_roi_site_files(session, site):
     assert session.roi_site_files() == []  # widefield
     images = np.random.default_rng(0).random((6, 8))
     for e in (10, 30):
+        site.adata_path(e).unlink()  # that of exp 10 is locked
         save_mat(site.adata_path(e), {"template": images, "dx": np.zeros((3, 1)), "dy": np.zeros((3, 1))})
     files = session.roi_site_files()
     assert (30, site.adata_path(30)) in files and [e for e, _ in files] == sorted(e for e, _ in files)
@@ -536,3 +554,25 @@ def test_selection_chain_on_test_site(pipeline):
     assert len(s.stack_items) == int(np.sum(expid == e)) and s.file_types
     failed = s.list_failed()
     assert set(failed) == set(np.unique(expid[sel]).tolist())
+
+
+# ---------------------------------------------------------------- adata whose raw data is deleted
+def test_adata_is_locked_from_status_2_on(site):
+    old = site.adata_path(10)
+    before = old.read_bytes()
+    assert "raw data status 2 in ExpLog" in site.locked(10) and not any(map(site.locked, (20, 30, 40, 999)))
+    for change in (lambda: update_mat(old, {"x": 1}), lambda: save_mat(old, {"x": 1}), lambda: check_write(old)):
+        with pytest.raises(ProtectedError, match="the adata of exp 10 is locked"):
+            change()
+    assert old.read_bytes() == before and [p.name for p in old.parent.iterdir() if "T10" in p.name] == [old.name]
+    update_mat(site.adata_path(30), {"x": 1})
+    save_mat(old.with_name("Adata-S1-T20.mat"), {"x": 1})  # status 1
+    old.unlink()
+    save_mat(old, {"x": 1})  # a new file overwrites nothing
+
+
+@pytest.mark.parametrize("status, locked", [(NAN, False), (0, False), (1, False), (2, True), (3, True)])
+def test_which_status_locks(site, monkeypatch, status, locked):
+    table = MatStruct(expid=np.array([5]), rawdatastatus=np.array([status]))
+    monkeypatch.setattr(site, "exp_log_of", lambda exp_id: table)
+    assert bool(site.locked(5)) == locked

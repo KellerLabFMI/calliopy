@@ -60,26 +60,25 @@ def test_ref_aux(matlab_ref):
     check(pulsed_to_continuous(r.out1, 1000, 2), r.out2, rtol=0, atol=0)
     r = matlab_ref("projmeta_lick")
     check(get_lick_times_thrsh(r.out1), r.out2, rtol=0, atol=0)
-    r = matlab_ref("projmeta_extend_trig")
-    got = assign_processed_aux(np.ravel(r.out1), ["extend_trig_to_200ms"], "Reward")[0][1]
-    check(got, np.asarray(r.out2)[..., : got.shape[-1]], rtol=0, atol=0)  # MATLAB can make it longer
     r = matlab_ref("projmeta_aux_method")
     pairs = np.asarray(r.out1, dtype=object)
     expected = [str(x) for x in np.ravel(np.asarray(r.out2, dtype=object), order="F")]
     got = [",".join(assign_aux_method(str(pairs[k, 0]), str(pairs[k, 1]))) for k in range(pairs.shape[0])]
-    assert got == expected
+    lengthened = {"extend_trig_to_200ms": "do_nothing", "do_nothing,pulsed_to_continuous": "do_nothing", "pulsed_to_continuous": "do_nothing",
+                  "extract_pulse_envelope": "do_nothing"}  # by MATLAB only
+    assert got == [lengthened.get(x, x) for x in expected]
 
 
 def test_ref_velocity(matlab_ref):
     need("ftfil", "smooth2")
     r = matlab_ref("projmeta_vel")
-    res = get_vel_ind_from_adata(np.ravel(r.out1))
+    res = get_vel_ind_from_adata(np.ravel(r.out1), sample_rate=1000)
     check(res.vel, r.out2)
     check(res.vel_ind, r.out3, rtol=0, atol=0)
     check(res.vel_smoothed, r.out4)
     check(res.vel_raw, r.out5)
     r = matlab_ref("projmeta_vr_vel")
-    check(assign_processed_aux(np.ravel(r.out1), ["VR_pos_to_vel_smoothed"], "VRx")[0][1], r.out2)
+    check(assign_processed_aux(np.ravel(r.out1), ["VR_pos_to_vel_smoothed"], "VRx", sample_rate=1000)[0][1], r.out2)
 
 
 def test_ref_act2mat_trig2snps(matlab_ref):

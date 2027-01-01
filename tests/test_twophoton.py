@@ -363,12 +363,12 @@ def test_get_iframe_times():
     sh[120:190] = 5
     im = np.zeros((4, 5))
     im[1] = [100, 110, 120, 500, 530]
-    out = get_iframe_times(im, sh, [3, 2])
+    out = get_iframe_times(im, sh, [3, 2], scan_rate=1000)
     # first sample above 2.5: 1-based 21 (and 121); MATLAB adds one more
     assert out.shutter_open.tolist() == [[22, 122]]
     np.testing.assert_allclose(out.iframe_times, [[22, 32, 42, 122, 152]])
     with pytest.raises(ValueError):
-        get_iframe_times(im, sh, [5])
+        get_iframe_times(im, sh, [5], scan_rate=1000)
 
 
 @pytest.mark.filterwarnings("ignore:get_frame_times")

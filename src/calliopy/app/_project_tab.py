@@ -4,25 +4,33 @@ Port of the Project tab of calliope ``kalliope.mlapp`` (``updateProjectList``, `
 ``NewProjectButtonPushed``, ``SaveProjectButtonPushed``). What saves are the functions ``create_project``
 and ``update_project`` of ``Site.saves``, with the form ``projectid``, ``name``, ``pis``, ``description``,
 ``startdate`` (``datetime.date`` or None), ``status``. The panel "Exp group codes" lists the codes of the project;
-``define_exp_group_code`` and ``reword_exp_group_code`` save them (:data:`calliopy.app.DATA_FUNCTIONS`).
+``define_exp_group_code`` and ``reword_exp_group_code`` save them (:data:`calliopy.app.DATA_FUNCTIONS`). The panel
+"Fields of the experiments" lists what else is known about each experiment, such as the time point;
+``create_experiment_field``, ``update_experiment_field`` and ``set_experiment_values`` save that
+(:data:`calliopy.app.TAB_FUNCTIONS`).
 
 Differences from MATLAB
 -----------------------
 - An existing project keeps its ID; MATLAB takes an ID that is typed over it as another project.
 - The status is saved too (MATLAB shows the field and does not save it).
 - The exp group codes of a project are listed and defined here (MATLAB has only the number).
+- The fields of the experiments take the place of the MetaInfo Excel tables.
 - The settings of a new project are up to the installation; MATLAB copies a template file.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import _qt as qt
 from ..labstyle import SIZE, Panel
 from ._code_dialogs import CODE_TIP, CodeTable, edit_text
+from ._field_dialogs import FIELD_TIP, FieldTable, ask_field, fill_fields
+from ._fields import ExperimentField, ProjectFields, Values, read_fields, read_project_fields
 from ._mice_tab import DATE_FORMAT, parse_date
 from ._session import SELECT_USER, ExpGroupCode, exp_group_codes, text_of
 
@@ -30,6 +38,8 @@ if TYPE_CHECKING:
     from ._window import CalliopyWindow
 
 __all__ = ["LINE", "TEMPLATE", "ProjectTab"]
+
+log = logging.getLogger(__name__)
 
 LINE = " --- "
 """Between the lines of a description in the ExpLog, as MATLAB writes it."""
@@ -81,13 +91,33 @@ class ProjectTab(QWidget):
         self.new_code_button = qt.button("New code", lambda: self.on_code(""))
         self.edit_code_button = qt.button("", lambda: self.on_code(self.codes.chosen.code))
         codes.body.addLayout(qt.row(self.new_code_button, self.edit_code_button))
-        self.codes_of = ""  # project whose codes were read
+        self.codes_of = ""  # project whose codes and fields were read
+
+        fields = Panel("Fields of the experiments")
+        fields.body.addWidget(qt.label(FIELD_TIP, wrap=True))
+        self.fields = FieldTable()
+        self.fields.itemSelectionChanged.connect(self.update_state)
+        fields.body.addWidget(self.fields, 1)
+        self.field_note = qt.label("", "", wrap=True)
+        self.field_note.hide()
+        fields.body.addWidget(self.field_note)
+        self.new_field_button = qt.button("New field", lambda: self.on_field(None))
+        self.edit_field_button = qt.button("Change", lambda: self.on_field(self.fields.chosen))
+        self.fill_button = qt.button("Fill in", self.on_fill)
+        fields.body.addLayout(qt.row(self.new_field_button, self.edit_field_button, self.fill_button))
+        self.unsaved: dict[str, Values] = {}  # by project, what was filled in and is not saved
+        self.ask_field: Callable[..., dict[str, Any] | None] = ask_field
+        self.fill_fields: Callable[..., tuple[Values, bool]] = fill_fields
+        right = QVBoxLayout()
+        right.setSpacing(gap)
+        right.addWidget(codes, 1)
+        right.addWidget(fields, 1)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(gap)
         layout.addWidget(left, 1)
         layout.addWidget(form, 2)
-        layout.addWidget(codes, 2)
+        layout.addLayout(right, 2)
 
     # ------------------------------------------------------------------ list
     def show_user(self) -> None:
@@ -147,31 +177,74 @@ class ProjectTab(QWidget):
         chosen = self.list.chosen()
         return self.projects[chosen[0]]["projectid"] if chosen else ""
 
-    def show_codes(self, code: str | None = None) -> None:
-        """Read the codes of the chosen project if another one is shown, or again to select ``code``."""
+    def show_codes(self, code: str | None = None, field: str | None = None) -> None:
+        """Read the codes and fields of the chosen project if another one is shown, or again to select ``code`` or ``field``."""
         project = self.project
-        if self.win.busy or (project == self.codes_of and code is None):
+        if self.win.busy or (project == self.codes_of and code is None and field is None):
             return
         self.codes_of = project  # also after an error: not again by itself
         self.codes.fill(project, [])
+        self.fields.fill([])
+        self.field_note.setText("")
         if not project:
             self.update_state()
             return
 
-        def done(codes: list[ExpGroupCode]):
+        def read() -> tuple[list[ExpGroupCode], list[ExperimentField], str]:
+            codes = exp_group_codes(self.site, project)
+            try:
+                return codes, read_fields(self.site, project), ""
+            except Exception as err:  # noqa: BLE001 - the codes can be used without the fields
+                log.warning("The fields of the experiments of %s could not be read: %s", project, err)
+                return codes, [], f"The fields could not be read: {err}"
+
+        def done(found: tuple[list[ExpGroupCode], list[ExperimentField], str]):
             self.win.status.setText("")
             if project == self.project:
+                codes, fields, problem = found
                 self.codes.fill(project, codes)
                 self.codes.choose(code or "")
+                self.fields.fill(fields)
+                self.fields.choose(field or "")
+                self.field_note.setText(problem)
+                self.field_note.setVisible(bool(problem))
                 self.update_state()
             else:  # another one was chosen meanwhile
                 self.show_codes()
 
-        self.win.run_job("Read the exp group codes", lambda: exp_group_codes(self.site, project), done, note=False)
+        self.win.run_job("Read the exp group codes", read, done, note=False)
 
     def on_code(self, code: str) -> None:
         """Define a new code (``code`` empty) or one that is in use, or change what it stands for."""
         self.win.define_code(self.project, self.codes.codes, code, self.show_codes)
+
+    # ------------------------------------------------------------------ fields of the experiments
+    def on_field(self, old: ExperimentField | None) -> None:
+        """Define a new field, or change what ``old`` means and what can be chosen."""
+        form = self.ask_field(self.win, self.project, self.fields.fields, old)
+        if form is not None:
+            again = lambda: self.show_codes(field=form["name"])
+            title, function = ("Change field", "update_experiment_field") if old else ("New field", "create_experiment_field")
+            self.win.check_and_save(title, function, form, again, again)
+
+    def on_fill(self) -> None:
+        """Fill in the values of the experiments of the project."""
+        project = self.project
+
+        def done(found: ProjectFields):
+            self.win.status.setText("")
+            changes, save = self.fill_fields(self.win, project, found, self.unsaved.get(project))
+            self.unsaved[project] = changes
+            self.update_state()
+            if save:
+                self.win.check_and_save("Fill in fields", "set_experiment_values", {"projectid": project, "values": changes},
+                                        saved, lambda: self.show_codes(field=""))
+
+        def saved():
+            del self.unsaved[project]
+            self.show_codes(field="")
+
+        self.win.run_job("Read the fields of the experiments", lambda: read_project_fields(self.site, project), done, note=False)
 
     # ------------------------------------------------------------------ save
     def update_state(self) -> None:
@@ -190,6 +263,14 @@ class ProjectTab(QWidget):
         self.new_code_button.setEnabled(usable and define and bool(self.project) and self.project == self.codes_of)
         self.edit_code_button.setText(edit_text(code))
         self.edit_code_button.setEnabled(usable and code is not None and (reword if code.defined else define))
+        create, change, fill = (bool(self.site.save_function(f))
+                                for f in ("create_experiment_field", "update_experiment_field", "set_experiment_values"))
+        ready = usable and bool(self.project) and self.project == self.codes_of
+        many = sum(map(len, self.unsaved.get(self.project, {}).values()))
+        self.new_field_button.setEnabled(ready and create and not self.field_note.text())
+        self.edit_field_button.setEnabled(ready and change and self.fields.chosen is not None)
+        self.fill_button.setEnabled(ready and fill and bool(self.fields.fields))
+        self.fill_button.setText(f"Fill in ({many} not saved)" if many else "Fill in")
 
     def form(self) -> dict[str, Any]:
         """What was entered. ValueError if something that is needed is missing."""

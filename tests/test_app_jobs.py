@@ -80,19 +80,18 @@ def test_a_running_job_stops_after_the_present_experiment():
     assert job.state == "stopped" and job.n_done == 1 and step.started == [1]
 
 
-@pytest.mark.parametrize("stop", [True, False])
-def test_errors(stop):
+def test_errors():
     def run(exp_id):
         if exp_id == 1:
             raise OSError("no file")
         return [ExpResult(exp_id, (), None, None)]
 
     jobs = JobList(lambda job: None, threaded=False)
-    job, after = Job("A", "a", [1, 2], run, stop_on_error=stop), Job("B", "a", [3], run)
+    job, after = Job("A", "a", [1, 2], run), Job("B", "a", [3], run)
     jobs.add(job)
     jobs.add(after)
-    assert job.state == "failed" and job.n_done == (1 if stop else 2) and isinstance(job.results[0].error, OSError)
-    assert after.state == "done"  # an error ends only its own job
+    assert job.state == "failed" and job.n_done == 2 and isinstance(job.results[0].error, OSError)
+    assert after.state == "done"  # an error stops neither its own job nor the next
 
 
 def test_estimated_time(tmp_path, monkeypatch):
@@ -210,15 +209,14 @@ def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [10])
+    wait_for(lambda: steps.started == [20])
     win.on_calc_act()  # the selected one
     win.drain()
-    assert win.job_list.texts() == ["Register data: 1 of 6, AA_1", "Calculate activity: 30"]
+    assert win.job_list.texts() == ["Register data: 1 of 5, AA_1", "Calculate activity: 30"]
     win.on_register()
     assert "in the list of jobs already" in win.dialogs.kinds("msgbox")[-1][2] and len(win.jobs.jobs) == 2
     win.on_roi_data()  # its adata is about to change
     assert win.dialogs.kinds("msgbox")[-1][1] == "ROI data"
-    win.session.stop_on_error = False  # counts for the next job only
     win.mouse_box.set_text("AA_10")  # look at something else meanwhile
     win.on_mouse()
     assert state(win, "load") == "normal"
@@ -233,8 +231,8 @@ def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
     assert win.job_list.words() == ["stops after this one"] and not win.remove_button.isEnabled()
     steps.go.release()
     win.wait()
-    assert steps.started == [10] and win.job_list.words()[0].startswith("stopped ")
-    assert "5 experiments were not processed" in info_text(win) and not errors(win)
+    assert steps.started == [20] and win.job_list.words()[0].startswith("stopped ")
+    assert "4 experiments were not processed" in info_text(win) and not errors(win)
     assert win.session.mouse == "AA_10"
 
 
@@ -243,7 +241,7 @@ def test_closing_waits_for_the_jobs(open_window, steps, answer):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [10])
+    wait_for(lambda: steps.started == [20])
     assert not win.close() and not win.closing  # Cancel
     win.dialogs.q["calliopy"] = answer
     assert not win.close() and win.closing
@@ -252,7 +250,7 @@ def test_closing_waits_for_the_jobs(open_window, steps, answer):  # noqa: F811
     win.close()
     steps.go.release(6)
     wait_for(lambda: win.drain() or not win.exists())
-    assert steps.started == ([10] if answer.endswith("experiment") else [10, 20, 30, 32, 40, 50])
+    assert steps.started == ([20] if answer.endswith("experiment") else [20, 30, 32, 40, 50])
 
 
 PROGRAM = """
@@ -329,12 +327,12 @@ def test_jobs_are_stopped_at_once(open_window, steps):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)", "calliopy": "Stop jobs and close now"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [10])
+    wait_for(lambda: steps.started == [20])
     win.close()
     wait_for(lambda: win.drain() or not win.exists())
     steps.go.release(6)
     wait_for(lambda: not win.jobs.works)
-    assert steps.started == [10]
+    assert steps.started == [20]
 
 
 def test_another_step_finishes_its_file(open_window):  # noqa: F811

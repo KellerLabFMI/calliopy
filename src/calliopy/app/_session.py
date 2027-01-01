@@ -64,10 +64,23 @@ FIX_REG_METHODS = (
 
 TAB_FUNCTIONS = {
     "Mice": ("create_mouse", "set_date_of_death", "create_human_subject", "suggest_human_subject"),
-    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code"),
-    "Metafile": ("describe_metafile", "create_merged_dataset"),
+    "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code",
+                "create_experiment_field", "update_experiment_field", "set_experiment_values"),
+    "Metafile": ("describe_metafile", "create_merged_dataset", "delete_metafile", "locked_metafiles"),
+    "Images": ("import_images",),
 }
-"""Tabs beside Data, with the functions of ``Site.saves`` that they call."""
+"""Tabs beside Data, with the functions of ``Site.saves`` that they call.
+
+``create_experiment_field``: form ``projectid``, ``name``, ``meaning``, ``type`` (``number``, ``text`` or ``list``) and
+``choices`` (texts, for a list); ``update_experiment_field`` changes meaning and choices, with the same form.
+``set_experiment_values``: form ``projectid`` and ``values``, ``{exp_id: {name: number, text, or None to clear it}}``.
+``import_images``: form ``user``, ``mouse``, ``project``, ``region``, ``comment`` and ``images``, a list of ``(ImageSet, time)``
+(:mod:`calliopy.microscopy`), one recording each. It copies them into the raw data and enters them in the ExpLog. It comes with
+``found_images(user)``, which saves nothing and answers with :class:`calliopy.microscopy.FoundImages`.
+``delete_metafile`` marks a metafile as deleted and leaves the file to calliopy: form ``metadataname``, ``sha256``, ``reason`` and
+``supersededby``; without ``reason`` it is only checked whether this person may delete this file. ``locked_metafiles()`` saves
+nothing: it returns the names of the metafiles that nobody can delete or change, because a posting or a paper uses them.
+"""
 
 DATA_FUNCTIONS = {
     "set_code": ("set_exp_group_code",),
@@ -271,7 +284,7 @@ class CalliopySession:
     loaded, loaded_exp_id
         Result of the last Load (:func:`calliopy.data.load_exp`) and its ExpID.
     stop_on_error
-        Stop a batch at the first failing experiment (MATLAB) or continue.
+        Stop a batch at the first failing experiment (MATLAB) or continue. For scripts: the window always continues.
     """
 
     def __init__(self, site: Site, *, missing: str = "error", match: str = "contains",
@@ -601,8 +614,8 @@ class CalliopySession:
         StackIDs are all ExpLog rows of that ExpID, in ExpLog order, shown as
         ``'<stackid> - <comment>'``. ``site_id`` is its site and ``exp_group`` the ExpIDs of
         the mouse at that site. The Files list is :meth:`Site.file_types` or
-        ``{'no data'}``; the selected file types are kept when present, else the images of the
-        project's main channel and the aux file are selected.
+        ``{'no data'}``; the selected file types are kept when present. If no images are among them any more, or
+        nothing was selected before, the images of the project's main channel are selected, with the aux file.
 
         Differences from MATLAB
         -----------------------
@@ -625,9 +638,12 @@ class CalliopySession:
             ftypes = []
         self.file_types = ftypes if ftypes else ["no data"]
         keep = [i for i, t in enumerate(self.file_types) if t in old]
-        if not keep:
+        images = (".bin", ".wid")
+        if not keep or (any(t.endswith(images) for t in old) and not any(self.file_types[i].endswith(images) for i in keep)):
             main = self.site.defaults(self.site.project(exp_id)).main_channel.removeprefix("ch")
-            keep = [i for i, t in enumerate(self.file_types) if t in (f"{main}.bin", f"{main}.wid", ".lvd")]
+            shown = [t for t in self.file_types if t in (f"{main}.bin", f"{main}.wid")]
+            shown = shown or [t for t in self.file_types if t.endswith(images)]
+            keep = [i for i, t in enumerate(self.file_types) if i in keep or t in shown or (not keep and t == ".lvd")]
         self.file_selection = keep if keep else [0]
 
     # ------------------------------------------------------------------ selected things
@@ -768,6 +784,8 @@ class CalliopySession:
         from ..io import write_adata
 
         ids = [int(e) for e in exp_ids]
+        for e in ids:
+            self.site.check_raw_files(e)  # before anything is deleted
         for e in ids:
             write_adata(self.site.adata_path(e), {}, "Delete the projections of the old registration", remove=["projections"])
         self.last_results = _k.calc_act(self.site, ids, calc_on_ch=calc_on_ch, override=True, stop_on_error=self.stop_on_error)

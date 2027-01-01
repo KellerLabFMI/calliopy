@@ -18,28 +18,21 @@ from calliopy.widefield import _proj_meta_tools as pmt
 # --- synthetic proj_meta -------------------------------------------------------------------
 
 
-def make_roiinfo(n=818, extra_ref=False):
-    """ROIinfo struct array (1, n): grid ML -20..20, AP 0..; acronyms by AP band."""
-    rois = []
-    if extra_ref:
-        rois += [MatStruct(ML_index=0.0, AP_index=0.0, Allen_acronym="", name="",
-                           label="Bregma"),
-                 MatStruct(ML_index=0.0, AP_index=30.0, Allen_acronym="", name="",
-                           label="Lambda")]
-    k = 0
-    for ap in range(40):
-        for ml in range(-20, 21):
-            if k == n - (2 if extra_ref else 0):
-                break
-            acr = ["VISp", "RSP", "MOp", "SSp"][min(ap // 6, 3)]
-            name = "left hemisphere" if ml < 0 else "right hemisphere"
-            rois.append(MatStruct(ML_index=float(ml), AP_index=float(ap), Allen_acronym=acr,
-                                  name=name, label=""))
-            k += 1
-    arr = np.empty((1, len(rois)), dtype=object)
-    for i, r in enumerate(rois):
-        arr[0, i] = r
+def make_roiinfo(n=818, before=(), after=()):
+    """ROIinfo struct array (1, n + extra): grid ML -20..20, AP 0..; acronyms by AP band. ``before`` and ``after``: names of ROIs outside the grid."""
+    none = np.zeros((0, 0))
+    grid = [(ml, ap) for ap in range(40) for ml in range(-20, 21)][:n]
+    rois = [MatStruct(ML_index=float(ml), AP_index=float(ap), Allen_acronym=["VISp", "RSP", "MOp", "SSp"][min(ap // 6, 3)],
+                      name="left hemisphere" if ml < 0 else "right hemisphere") for ml, ap in grid]
+    first, last = ([MatStruct(ML_index=none, AP_index=none, Allen_acronym="", name=x) for x in names] for names in (before, after))
+    arr = np.empty((1, len(first) + len(rois) + len(last)), dtype=object)
+    arr[0, :] = [*first, *rois, *last]
     return arr
+
+
+CORNERS = wf.CORNER_ROI_NAMES
+LAYOUTS = {"reference points first": (("Lambda", "Bregma"), CORNERS), "grid first": ((), (*CORNERS, "Lambda", "Bregma"))}
+"""Two orders in which files hold the 818 ROIs of the grid and 6 others."""
 
 
 def make_rd(act, nbr_frames, comments=("FB one", "PB two"), **extra):
@@ -118,8 +111,7 @@ def _bp_site(n_frames=8000, fs=100.0, n_roi=818):
     act = 10 + 0.5 * np.sin(2 * np.pi * 2.0 * t)[None, :] + 3 * np.sin(
         2 * np.pi * 0.01 * t)[None, :] + 0.01 * rng.standard_normal((n_roi, n_frames))
     act[5, 100] = np.nan
-    ft = (np.arange(n_frames) * 100.0).reshape(1, -1)  # 10 kHz aux samples, 100 Hz frames
-    return make_site([make_rd(act, [n_frames], comments=("x",), frame_times=ft)])
+    return make_site([make_rd(act, [n_frames], comments=("x",), frame_rate_hz=fs)])
 
 
 def test_wf_bandpass_identity_filter_and_bookkeeping():
@@ -153,14 +145,21 @@ def test_wf_bandpass_framerate_default_and_errors():
     site = _bp_site(2000)
     with pytest.raises(ValueError, match="3000"):
         wf.wf_bandpass([site], (0.2, 8))
-    calls = {}
+    rates = []
 
     def fn(x, fs, band):
-        calls["fs"] = fs
+        rates.append(fs)
         return x
 
-    wf.wf_bandpass([_bp_site(3500)], (0.2, 8), filter_fn=fn)
-    assert calls["fs"] == 100.0
+    # each recording has its own rate
+    wf.wf_bandpass([_bp_site(3500), _bp_site(3500, fs=50.0)], (0.2, 8), filter_fn=fn)
+    assert rates == [100.0, 50.0]
+    old = _bp_site(3500)
+    del old.rd[0, 0]["frame_rate_hz"]
+    with pytest.raises(ValueError, match="frame rate"):
+        wf.wf_bandpass([old], (0.2, 8), filter_fn=fn)
+    wf.wf_bandpass([old], (0.2, 8), 30.0, filter_fn=fn)
+    assert rates[2:] == [30.0]
 
 
 def test_bandpass_fir_matches_ideal_response():
@@ -177,16 +176,33 @@ def test_bandpass_fir_matches_ideal_response():
 # --- wf_trim_stack_frames ------------------------------------------------------------------
 
 
-def test_wf_trim_stack_frames_cell_comments():
+def test_grid_rois_by_name():
+    for before, after in LAYOUTS.values():
+        info = make_roiinfo(818, before, after)
+        np.testing.assert_array_equal(wf.grid_rois(info, 824), np.arange(818) + len(before))
+    with pytest.raises(ValueError, match="822 rows but ROIinfo has 824"):
+        wf.grid_rois(info, 822)
+    for roi in info.ravel():
+        roi["name"] = ""
+    with pytest.raises(ValueError, match="do not say"):
+        wf.grid_rois(info)
+    np.testing.assert_array_equal(wf.grid_rois([MatStruct(name=x) for x in ("Bregma", "V1", "", "upper left corner")]), [1, 2])
+
+
+@pytest.mark.parametrize("before, after", LAYOUTS.values(), ids=LAYOUTS)
+def test_wf_trim_stack_frames_cell_comments(before, after):
     n = 14
     act = np.arange(824 * n, dtype=float).reshape(824, n)
     rd = make_rd(act, [10, 4], frame_times=np.arange(1, n + 1, dtype=float).reshape(1, -1),
-                 ROIinfo=make_roiinfo(824, extra_ref=True))
+                 median_act=np.arange(824.0).reshape(-1, 1), ROIinfo=make_roiinfo(818, before, after))
     out = wf.wf_trim_stack_frames([make_site([rd])], 2)
     r = out[0, 0].rd[0, 0]
     np.testing.assert_array_equal(r.nbr_frames, [[6, 0]])
     assert r.act.shape == (818, 6)
-    np.testing.assert_array_equal(r.act, act[:818, 2:8])
+    grid = np.arange(818) + len(before)
+    np.testing.assert_array_equal(r.act, act[grid, 2:8])
+    np.testing.assert_array_equal(r.median_act.ravel(), grid)
+    assert {x.name for x in r.ROIinfo.ravel()} == {"left hemisphere", "right hemisphere"}
     np.testing.assert_array_equal(r.frame_times, [[3, 4, 5, 6, 7, 8]])
     assert r.Running.shape == (0, 0)  # missing field created, as MATLAB
     assert r.ROIinfo.shape == (1, 818)
@@ -197,9 +213,14 @@ def test_wf_trim_stack_frames_char_comments():
     rd = make_rd(np.ones((818, 10)), [10])
     rd.comments = "single"
     rd.Running = np.arange(10.0).reshape(1, -1)
+    rd.frame_times = np.arange(1.0, 11).reshape(1, -1)
+    rd.Reward = np.arange(10.0, 20).reshape(1, -1)
+    rd.lickTimes = np.arange(10.0).reshape(1, -1)
     r = wf.wf_trim_stack_frames([make_site([rd])], 3)[0, 0].rd[0, 0]
     assert r.nbr_frames == 4
     np.testing.assert_array_equal(r.Running, [[3, 4, 5, 6]])
+    np.testing.assert_array_equal(r.Reward, [[13, 14, 15, 16]])  # every trace, not only those that MATLAB lists
+    assert r.lickTimes.size == 10  # times, not a trace
     r = wf.wf_trim_stack_frames([make_site([rd])], 5)[0, 0].rd[0, 0]
     assert r.nbr_frames == 0 and r.act.shape == (818, 0)
 
@@ -253,12 +274,13 @@ def test_avg_psd_matches_periodogram(n):
     assert math.isnan(pmt._avg_psd_in_range(x[:, :1], 50.0, (2, 7), axis=1))
 
 
-def _commodore_pm(n_sites=2, n_roi=818, stacks=(1000, 900)):
+def _commodore_pm(n_sites=2, before=(), after=(), stacks=(1000, 900)):
+    n_roi = 818 + len(before) + len(after)
     rng = np.random.default_rng(2)
     sites = []
     for s in range(n_sites):
         act = rng.standard_normal((n_roi, sum(stacks)))
-        sites.append(make_site([make_rd(act, list(stacks))], site_id=s + 1))
+        sites.append(make_site([make_rd(act, list(stacks), ROIinfo=make_roiinfo(818, before, after))], site_id=s + 1))
     return sites
 
 
@@ -283,7 +305,8 @@ def test_wf_commodore_shapes_and_values():
     assert m2[0].shape == (818, 11)
 
 
-def test_wf_commodore_one_window_and_824_rois():
+@pytest.mark.parametrize("before, after", LAYOUTS.values(), ids=LAYOUTS)
+def test_wf_commodore_one_window_and_824_rois(before, after):
     sites = _commodore_pm(stacks=(600,))  # 200 usable frames
     one = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=15.0)  # one window
     ps = [pmt._avg_psd_in_range(s.rd[0, 0].act[:, 200:350], 10.0, (1, 2), axis=1)[:, 0] for s in sites]
@@ -292,11 +315,12 @@ def test_wf_commodore_one_window_and_824_rois():
     with pytest.warns(UserWarning, match="larger than recording"):
         long_win = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=100.0)
     assert long_win[0].shape == (818, 1) and np.isnan(long_win[0]).all()
-    sites824 = _commodore_pm(n_roi=824, stacks=(600,))
+    sites824 = _commodore_pm(before=before, after=after, stacks=(600,))
+    grid = np.arange(818) + len(before)
     r = wf.wf_commodore(sites824, frame_rate=10.0, analysis_window=10.0)
     act = sites824[0].rd[0, 0].act
-    p = pmt._avg_psd_in_range(act[2:820, 200:300], 10.0, (1, 2), axis=1)[:, 0]
-    p1 = pmt._avg_psd_in_range(sites824[1].rd[0, 0].act[2:820, 200:300], 10.0, (1, 2),
+    p = pmt._avg_psd_in_range(act[grid, 200:300], 10.0, (1, 2), axis=1)[:, 0]
+    p1 = pmt._avg_psd_in_range(sites824[1].rd[0, 0].act[grid, 200:300], 10.0, (1, 2),
                                axis=1)[:, 0]
     np.testing.assert_allclose(r[0][:, 0], (p + p1) / 2, rtol=1e-12)
     with pytest.warns(UserWarning):
@@ -318,6 +342,15 @@ def test_wf_commodore_site_without_timepoint_and_short_stack():
 def test_plot_wf_commodore_fallback_and_template():
     sites = _commodore_pm()
     res = wf.wf_commodore(sites, frame_rate=10.0, analysis_window=10.0)
+    with pytest.raises(ValueError, match="pass frame_rate, images/s"):
+        wf.wf_commodore(sites, analysis_window=10.0)
+    for site in sites:  # the rate in the file is used
+        for rd in site.rd.ravel():
+            rd["frame_rate_hz"] = 10.0
+    np.testing.assert_array_equal(wf.wf_commodore(sites, analysis_window=10.0)[0], res[0])
+    sites[0].rd[0, 0]["frame_rate_hz"] = 20.0
+    with pytest.raises(ValueError, match="10 to 20 images/s"):
+        wf.wf_commodore(sites, analysis_window=10.0)
     fig = wf.plot_wf_commodore(res, [0], roi_info=sites[0].rd[0, 0].ROIinfo)
     assert isinstance(fig, plt.Figure)
     tmpl = make_template()

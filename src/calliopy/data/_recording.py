@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from ..io import (
     load_wid_data,
     read_ini,
 )
+from ..io._aux import read_lvd_channels
 from ..preprocessing import get_frame_times
 from ..twophoton import get_iframe_times
 from ..widefield import frame_times_widefield
@@ -317,6 +318,7 @@ def open_recording(
     nbr_piezo_layers: int | None = None,
     adata_file: str | os.PathLike | None = None,
     stack_ids: Sequence[int] | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> Recording:
     """Open the files of one stack ID, with the time of every image on the aux clock.
 
@@ -345,6 +347,9 @@ def open_recording(
     stack_ids : sequence of int, optional
         All stack IDs of the experiment in the order of the ExpLog, which is that of the frames in the
         adata file. Default: only this one.
+    progress : callable, optional
+        Called as ``progress(what, done, total)`` while it reads: what is read, in words, and how far it is (``total`` 0:
+        not known). What it raises ends the opening.
 
     Returns
     -------
@@ -382,7 +387,7 @@ def open_recording(
     names: list[str] = []
     if files is not None and not aux_file.is_file():
         problems.append(f"there is no aux file {aux_file.name}")
-        aux, rate = np.empty((0, 0)), 1000.0
+        aux, rate = np.empty((0, 0)), 1000.0  # no samples, so any rate gives no time
     else:
         lvd = load_lvd(aux_file, mmap=True)
         aux, rate = lvd.data, lvd.scan_rate
@@ -394,6 +399,13 @@ def open_recording(
     rec = Recording(aux_file, aux, names, rate, {}, problems)
     bins, wids, eyes, videos = _image_files(aux_file, None if files is None else [Path(f) for f in files])
 
+    tell = progress or (lambda what, done, total: None)
+    read: dict[int, np.ndarray] = {}
+    needed = [names.index(c) for c, used in ((shutter_channel, wids or eyes or videos), (camera_channel, wids),
+                                             (frame_channel, bins)) if used and c in names]
+    if bins and isinstance(frame_channel, int) and frame_channel >= 0:
+        needed.append(frame_channel)
+
     def channel(which: str | int) -> np.ndarray:
         if isinstance(which, str):
             if which not in names:
@@ -401,7 +413,12 @@ def open_recording(
             which = names.index(which)
         elif not 0 <= which < aux.shape[0]:
             raise ValueError(f"no aux channel number {which}")
-        return np.array(aux[which], dtype=np.float64)
+        if which not in read:
+            wanted = sorted({which, *(c for c in needed if c < aux.shape[0])} - read.keys())
+            values = read_lvd_channels(aux_file, wanted, *aux.shape, lambda *at: tell("Aux file", *at))
+            values.flags.writeable = False
+            read.update(zip(wanted, values, strict=True))
+        return read[which]
 
     def times_or_none(name: str, n: int, find) -> np.ndarray:
         """``find()``, with its warnings among the problems; no times if it fails."""
@@ -454,8 +471,8 @@ def open_recording(
             problems.append(f"{p.name} cannot be opened: {err}")
             continue
 
-        def camera(p=p):
-            meta = load_wid_data(p, "meta").wid_meta_info
+        def camera(p=p, name=name):
+            meta = load_wid_data(p, "meta", progress=lambda *at: tell(f"Times of the images, {name}", *at)).wid_meta_info
             found = frame_times_widefield(channel(camera_channel), channel(shutter_channel), meta, rate)
             return (found.frame_times_timestamp - 1) / rate
 
@@ -463,7 +480,7 @@ def open_recording(
 
     def shutter_opens() -> float:
         signal = channel(shutter_channel if shutter_channel in names else 0)
-        return (get_iframe_times(np.zeros((2, 1)), signal, 1).shutter_open[0, 0] - 1) / rate
+        return (get_iframe_times(np.zeros((2, 1)), signal, 1, scan_rate=rate).shutter_open[0, 0] - 1) / rate
 
     for p in eyes:
         name = p.name[len(aux_file.stem):].replace(".", " ").strip()
@@ -495,6 +512,7 @@ def open_recording(
         add(name, "video", data, times_or_none(name, data.shape[2], start_signal))
     if adata_file is not None:
         own = re.search(r"T(\d+)$", aux_file.stem)
+        tell("Registration", 0, 0)
         _add_registration(rec, Path(adata_file), stack_ids if stack_ids is not None else [int(own[1])] if own else [])
     for line in problems:
         log.warning("%s: %s", aux_file.stem, line)

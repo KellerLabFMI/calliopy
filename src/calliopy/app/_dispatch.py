@@ -59,6 +59,14 @@ def _changed_at(path: Path) -> int | None:
     return path.stat().st_mtime_ns if path.is_file() else None
 
 
+def _is_widefield(site: Site, exp_id: int) -> bool:
+    """For an experiment whose first stack has no images: from the other stacks, else from the adata file."""
+    from ..io import Adata
+
+    path = site.adata_path(exp_id)
+    return site.has_widefield(exp_id) or path.is_file() and any(n.startswith("first_frame") for n in Adata(path).variables)
+
+
 def register_exp(
     site: Site, exp_ids, *, reg_on_ch: int = 1, missing: str = "error", stop_on_error: bool = True
 ) -> list[ExpResult]:
@@ -113,6 +121,8 @@ def register_exp(
                 if "owl.avi" in ftypes:
                     path = preprocess_owl_exp(site, exp_id, missing=missing)
                     steps.append("preprocess_owl")
+            if not steps and missing == "error" and not site.adata_path(exp_id).is_file():
+                site.check_raw_files(exp_id)  # the file types are those of the first stack only
             log.info("exp %d: %s took %s; calliopy %s", exp_id, ", ".join(steps) or "nothing to register", used, __version__)
         except Exception as err:
             if stop_on_error:
@@ -220,7 +230,8 @@ def calc_act(
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
             info = site.exp_info(exp_id)
-            if any(k in info for k in _WID_FIELDS):
+            # the ExpID info lists the files only if the first stack has them
+            if any(k in info for k in _WID_FIELDS) or "fnames" not in info and _is_widefield(site, exp_id):
                 with recording(**_stacks(missing)):
                     path = calc_widefield_act_exp(site, exp_id, missing=missing)
                 steps.append("calc_widefield_act")
@@ -277,6 +288,8 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True, recheck: boo
                 path, ok = _tpi_check(site, exp_id, recheck=recheck)
                 checks.append(ok)
                 steps.append("tpi_adata_check")
+            if not steps and site.adata_path(exp_id).is_file():
+                site.check_raw_files(exp_id)
         except Exception as err:
             if stop_on_error:
                 raise

@@ -50,7 +50,8 @@ beside the clone. `calliopy.bat` then only calls that file, with the same argume
 ## Look at a recording
 
 Load on the Data tab opens the files of the selected types in the data viewer: the images and the aux traces move together,
-text files have a tab of their own. The viewers close with calliopy. It also opens by itself, with any number of files:
+text files have a tab of their own. A bar shows how far the opening is, also in the list of jobs.
+The viewers close with calliopy. Playback goes on from the beginning at the end. It also opens by itself, with any number of files:
 
 ```
 uv run --all-extras python -m calliopy.dataviewer S1-T1234.lvd S1-T1234_ch525.bin S1-T1234.eye
@@ -83,13 +84,13 @@ The version is taken from git tags (e.g. tag `v0.1.0` gives version `0.1.0`).
 ## Porting progress
 
 Coverage of calliope (MATLAB, revision r2003) by calliopy, counted in `.m` files and computed
-from `docs/matlab_map.csv`. Last updated: 2026-12-29.
+from `docs/matlab_map.csv`. Last updated: 2026-12-31.
 
-**Overall: 303 of 382 MATLAB files (79.3 %).**
+**Overall: 305 of 382 MATLAB files (79.8 %).**
 
 | Folder | MATLAB files | Ported | Elsewhere | Deferred | Not ported | Not started | Coverage |
 |---|---|---|---|---|---|---|---|
-| `01_DataManagement` | 30 | 10 | 1 | 1 | 18 | 0 | 36.7 % |
+| `01_DataManagement` | 30 | 12 | 1 | 1 | 16 | 0 | 43.3 % |
 | `02_ExpLog` | 21 | 14 | 2 | 3 | 2 | 0 | 76.2 % |
 | `03_Network` | 2 | 1 | 0 | 0 | 1 | 0 | 50.0 % |
 | `04_Calliope` | 21 | 17 | 0 | 2 | 2 | 0 | 81.0 % |
@@ -108,7 +109,7 @@ from `docs/matlab_map.csv`. Last updated: 2026-12-29.
 | `23_Prefs` | 4 | 0 | 0 | 0 | 4 | 0 | 0.0 % |
 | `24_ProjMeta` | 15 | 12 | 0 | 2 | 1 | 0 | 80.0 % |
 | repository root | 2 | 0 | 0 | 0 | 1 | 1 | 0.0 % |
-| **Total** | 382 | 282 | 21 | 18 | 56 | 5 | 79.3 % |
+| **Total** | 382 | 284 | 21 | 18 | 54 | 5 | 79.8 % |
 
 - *Ported*: the computation of the file is available in calliopy. Parts that need ExpLog,
   the database or writing adata files may still be deferred; `docs/matlab_map.csv` says which.

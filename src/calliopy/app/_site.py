@@ -32,7 +32,7 @@ from ..explog import (
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
 from ..io import MatStruct, adata_file_path
-from ..protect import protect_existing, protect_raw_data
+from ..protect import lock_files, protect_existing, protect_raw_data
 
 __all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
 
@@ -190,6 +190,9 @@ class Site:
     mouse_dir : path, optional
         Root of the folders with the score sheets, holding ``<user>/<animal>/ScoreSheet_<animal>.xlsx``
         (default: ``adata_dir``).
+    lab_notes : callable, optional
+        ``lab_notes(mice)`` returns ``{mouse: [text, ...]}``, the pages about each of these mice in the lab book of the
+        installation. New merged datasets keep them. Without it they say that no lab notes were found.
     user_dir : path, optional
         Folder with the settings and the log of each person who uses the calliopy window, for all
         computers of the installation (``calliopy.app._userfiles``). Without it nothing is kept.
@@ -216,6 +219,7 @@ class Site:
     testing: bool = False
     mouse_dir: Path | None = None
     user_dir: Path | None = None
+    lab_notes: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
 
@@ -232,6 +236,7 @@ class Site:
             protect_existing(self.adata_dir)
             if not self.mouse_dir.is_relative_to(self.adata_dir):
                 protect_existing(self.mouse_dir)
+        lock_files(self.adata_dir, self._why_locked)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -418,6 +423,42 @@ class Site:
         self._rows(exp_id)
         return list_file_types(exp_id, self.raw_data_dir, self.exp_log_of(exp_id))
 
+    def _raw_ends(self, exp_id: int) -> dict[int, set[str]]:
+        """What follows ``S1-T<stack>`` in the names of the raw files, for every stack that the ExpLog has for an experiment."""
+        ends: dict[int, set[str]] = {s: set() for s in self.stack_ids(exp_id).tolist()}
+        with contextlib.suppress(FileNotFoundError):
+            for name in os.listdir(self.raw_data_folder(exp_id)):
+                if (m := re.match(r"S1-T(\d+)(.*)$", name)) and int(m[1]) in ends:
+                    ends[int(m[1])].add(m[2])
+        return ends
+
+    def has_widefield(self, exp_id: int) -> bool:
+        """Whether some stack of an experiment has a ``.wid`` or ``.roi`` file."""
+        return any(e.endswith((".wid", ".roi")) for have in self._raw_ends(exp_id).values() for e in have)
+
+    def missing_files(self, exp_id: int) -> list[str]:
+        """Names of the raw files that are missing for some stacks of an experiment.
+
+        The ExpLog says which stacks belong to the experiment. Each needs the images (``.bin`` in the channels of
+        the project, ``.wid``, or ``.roi`` if there is no ``.wid``) and the ``.lvd`` file that any other stack of the
+        experiment has. A kind of file that no stack has is not known to be missing.
+        """
+        ends = self._raw_ends(exp_id)
+        found = set().union(*ends.values())
+        if not found:
+            return [f"S1-T{s} (all files)" for s in ends]
+        project = self.defaults(self.project(exp_id))
+        planes = {f"_{c}.bin" for c in (project.main_channel, *project.secondary_channels[:1])}
+        wide = {".wid", f"_{project.main_channel}.wid", "_ch525.wid", "_ch610.wid"} & found or {".roi"}
+        needed = sorted((planes | wide | {".lvd"}) & found)
+        return [f"S1-T{s}{e}" for s, have in ends.items() for e in needed if e not in have]
+
+    def check_raw_files(self, exp_id: int) -> None:
+        """Raise ``FileNotFoundError`` with the names if :meth:`missing_files` finds any."""
+        missing = self.missing_files(exp_id)
+        if missing:
+            raise FileNotFoundError(f"raw files are missing: {', '.join(missing)}")
+
     def raw_bytes(self, exp_ids: Iterable[int]) -> dict[int, int]:
         """Bytes of the images (``.bin``, ``.wid``, ``.roi``) of experiments; each folder is listed once."""
         listed: dict[Path, dict[int, int]] = {}
@@ -441,6 +482,31 @@ class Site:
         user = str(np.asarray(el["pi"])[rows][0])
         mouse = str(np.asarray(el["animalid"])[rows][0])
         return adata_file_path(self.adata_dir, user, mouse, int(exp_id))
+
+    def locked(self, exp_id: int) -> str:
+        """Why the adata of an experiment must not be changed any more, empty if it can be (MATLAB ``Adata.is_raw_data_available``).
+
+        It is locked from raw-data status 2 on, when its raw files are marked for deletion or deleted, and with a status
+        that is not known. An experiment that is not in the ExpLog is not locked.
+        """
+        if self._exp_log is None and self.explog is None and self.connection is None:
+            return ""
+        table = self.exp_log_of(exp_id)
+        rows = exp_log_rows(table, exp_id)
+        if not rows.size or "rawdatastatus" not in table:
+            return ""
+        # a column without any value can come back as empty texts
+        status = np.array([np.nan if v is None or v == "" else v for v in np.asarray(table["rawdatastatus"])[rows]], dtype=np.float64)
+        known = np.isnan(status) | np.isin(status, (0, 1))
+        if known.all():
+            return ""
+        why = ("its raw data is deleted or marked for deletion" if (status == 2).any() else "calliopy does not know what this status means")
+        return (f"the adata of exp {int(exp_id)} is locked: {why} (raw data status {status[~known][0]:g} in ExpLog). What is overwritten "
+                "could not be calculated again")
+
+    def _why_locked(self, path: str) -> str:
+        found = re.fullmatch(r"adata-.*?-?T(\d+)\.(?:mat|h5)", os.path.basename(path), re.IGNORECASE)
+        return self.locked(int(found[1])) if found else ""
 
     def adata_exp_ids(self, folders: Iterable[tuple[str, str]] | None = None) -> np.ndarray:
         """ExpIDs that have an adata file under ``adata_dir`` (int64, sorted).

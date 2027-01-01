@@ -47,16 +47,35 @@ def test_shared_installation(clone):
     assert "SHARED --no-update" in said and "UV" not in said and "CHANGED" not in said
 
 
+def powershell(command, link):
+    return subprocess.run(["powershell", "-NoProfile", "-Command", "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); " + command],
+                          env={**os.environ, "LINK": str(link)}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=60, check=True).stdout.splitlines()
+
+
+def look_at(link):
+    return powershell("$s.TargetPath; $s.WorkingDirectory; $s.IconLocation", link)
+
+
 def test_shortcut_with_the_icon(clone):
     """Made by the first start, also in a folder with a space and brackets; one that is there stays as it is."""
     said = start(clone)[1]
     link = clone / "calliopy.lnk"
     assert link.is_file() and "UV" in said
-    ask = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); $s.TargetPath; $s.WorkingDirectory; $s.IconLocation"
-    told = subprocess.run(["powershell", "-NoProfile", "-Command", ask], env={**os.environ, "LINK": str(link)},
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=True).stdout.splitlines()
+    told = look_at(link)
     assert Path(told[0]).samefile(clone / "calliopy.bat") and Path(told[1]).samefile(clone)
-    assert told[2].endswith(r"calliopy\src\calliopy\calliopy.ico,0") and (BAT.parent / "src/calliopy/calliopy.ico").is_file()
+    assert told[2].endswith(r"calliopy\src\calliopy\wings.ico,0") and (BAT.parent / "src/calliopy/wings.ico").is_file()
     link.write_bytes(b"own")
     start(clone)
     assert link.read_bytes() == b"own"
+
+
+def test_shortcut_with_the_symbol_from_before(clone):
+    """Windows would go on showing the picture that it has kept for that file. So the shortcut is made again, once."""
+    link = clone / "calliopy.lnk"
+    powershell(f"$s.TargetPath = '{clone / 'calliopy.bat'}'; $s.IconLocation = '{clone / 'src/calliopy/calliopy.ico'}'; $s.Save()", link)
+    assert "calliopy.ico" in look_at(link)[2]
+    assert "UV" in start(clone)[1] and look_at(link)[2].endswith(r"calliopy\src\calliopy\wings.ico,0")
+    made = link.stat().st_mtime_ns
+    start(clone)
+    assert link.stat().st_mtime_ns == made

@@ -44,6 +44,7 @@ import numpy as np
 from ._h5 import _save_file
 from ._mat import MatFile, MatStruct, load_mat
 from ._update import delete_mat_variables, update_mat
+from ._whole import whole
 
 __all__ = ["HISTORY_VARIABLE", "history_line", "history_text", "read_history", "recording", "set_person", "write_adata"]
 
@@ -246,7 +247,8 @@ def write_adata(adata_path: str | PathLike, variables: Mapping[str, Any], step: 
     gone = [n for n in remove if n in stored and n not in variables]
     if not variables and not gone:
         return path
-    update_mat(path, {**variables, HISTORY_VARIABLE: with_entry(path, new_entry(step, settings, variables, gone))})
-    if gone:
-        delete_mat_variables(path, gone)
+    with whole(path):  # both changes, or none
+        update_mat(path, {**variables, HISTORY_VARIABLE: with_entry(path, new_entry(step, settings, variables, gone))})
+        if gone:
+            delete_mat_variables(path, gone)
     return path

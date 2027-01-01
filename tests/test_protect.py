@@ -156,7 +156,7 @@ def test_new_files_can_be_changed_again(file):
     update_mat(new, {"b": 3})
     assert load_mat(new).b == 3
     protect.save_records()
-    with pytest.raises(ProtectedError, match="testing version"):
+    with pytest.raises(ProtectedError, match="exists already"):
         update_mat(file, {"b": 2})
 
 
@@ -196,7 +196,7 @@ def test_files_of_another_calliopy(file):
 def test_site(tmp_path, file):
     raw = tmp_path / "raw"
     raw.mkdir()
-    site = Site(raw, file.parent.parent, tmp_path / "x.sqlite")
+    site = Site(raw, file.parent.parent)
     with pytest.raises(ProtectedError):
         (raw / "x").write_text("x")
     update_mat(file, {"b": 1})
@@ -210,3 +210,21 @@ def test_raw_data_dir_of_the_environment_without_a_site(tmp_path):
     r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=False, capture_output=True, text=True,
                        env={**os.environ, "CALLIOPY_RAW_DATA_DIR": str(tmp_path)})
     assert r.returncode and "ProtectedError" in r.stderr and not list(tmp_path.iterdir())
+
+
+def test_only_a_part_of_the_folder(tmp_path):
+    adata = tmp_path / "adata"
+    (adata / "mice").mkdir(parents=True)
+    (adata / "a.txt").write_text("old")
+    (adata / "mice" / "a.txt").write_text("old")
+    protect_existing(adata, only=adata / "mice")
+    (adata / "a.txt").write_text("new")
+    with pytest.raises(ProtectedError, match="exists already"):
+        (adata / "mice" / "a.txt").write_text("new")
+    (adata / "mice" / "b.txt").write_text("1")
+    (adata / "mice" / "b.txt").write_text("2")
+    protect.save_records()
+    assert "b.txt" in next((adata / protect.RECORDS).iterdir()).read_text()  # beside the records of the whole folder
+    protect_existing(adata)  # then the rest as well
+    with pytest.raises(ProtectedError):
+        (adata / "a.txt").write_text("old")

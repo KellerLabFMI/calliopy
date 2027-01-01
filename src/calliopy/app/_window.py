@@ -60,8 +60,9 @@ from . import _chain, _stage
 from . import _report as report
 from ._check_tab import CheckTab
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
-from ._dispatch import inspect_adata
-from ._jobs import RUNNING, Job, JobList, duration_text
+from ._dispatch import ExpResult, inspect_adata
+from ._images_tab import ImagesTab
+from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._pages import Pages
@@ -88,8 +89,9 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
-TAB_ICONS = {"Data": "stack", "To check": "list-checks", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table"}
-TAB_NAMES = {"Metafile": "Merged datasets"}
+TAB_ICONS = {"Data": "stack", "To check": "list-checks", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table",
+             "Images": "microscope"}
+TAB_NAMES = {"Metafile": "Merged datasets", "Images": "Import images"}
 """What the bar calls a page of ``TAB_FUNCTIONS``, where that is not its key."""
 STATES = {"red": (_stage.FAILED, "error"), "magenta": (_stage.CHECKED, "ok"), "green": ("to be deleted", "idle"),
           "blue": ("...", "text_secondary"), "black": ("", "")}
@@ -163,7 +165,8 @@ class CalliopyWindow(qt.Window):
         speeds = {k: float(self._speeds.value(k)) for k in self._speeds.childKeys()}
         self.jobs = JobList(lambda job: self._queue.put(("job", job)), speeds, threaded=threaded)
         self._ended: list[Job] = []  # jobs that have ended while something else was going on
-        self._shown_jobs: list[Job] = []
+        self._shown_jobs: list[Job | ViewerOpening] = []
+        self.openings: list[ViewerOpening] = []  # data viewers that are not open yet
         self.closing = False  # calliopy closes when no job is left
         self.stopped = False  # calliopy closes as soon as no file is being saved
         self._worker: threading.Thread | None = None  # of the last step
@@ -174,7 +177,6 @@ class CalliopyWindow(qt.Window):
         self.explog_problem = "nobody is signed in" if session.site.account else ""
         self.files: UserFiles | None = None  # settings and log of the person who is there
         self.history: list[str] = []  # what that person did before calliopy was opened, newest first
-        self._choices = session.missing, session.stop_on_error  # of whoever has not chosen
         self._last_user = ""  # whose log and choices are used
         self._before: deque[dict] = deque(maxlen=200)  # for the log, while nobody is signed in yet
         self._notices: dict[str, QFrame] = {}
@@ -259,9 +261,11 @@ class CalliopyWindow(qt.Window):
         self.project_tab = ProjectTab(self)
         self.ask_code, self.ask_definition = ask_code, ask_definition
         self.metafile_tab = MetafileTab(self)
+        self.images_tab = ImagesTab(self)
         self.tab_frames: dict[str, QWidget] = {}
         for name in TAB_FUNCTIONS:
-            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab}[name]
+            self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab,
+                                     "Images": self.images_tab}[name]
             self.tabs.add(self.tab_frames[name], TAB_NAMES.get(name, name), TAB_ICONS[name])
         self.check_tab = None  # there is one where steps start by themselves
         if _chain.is_used(session.site):
@@ -401,15 +405,6 @@ class CalliopyWindow(qt.Window):
             if not any(map(session.site.save_function, functions)):
                 self.buttons[name].setToolTip(f"This installation supplies no function {' or '.join(functions)}")
 
-        self.present_box, self.continue_box = QCheckBox("Process present stacks only"), QCheckBox("Continue after errors")
-        self.present_box.setChecked(session.missing == "skip")
-        self.continue_box.setChecked(not session.stop_on_error)
-        self.present_box.toggled.connect(lambda _: self.on_present_only())
-        self.continue_box.toggled.connect(lambda _: self.on_continue())
-        options = Panel("Options")
-        options.body.addWidget(self.present_box)
-        options.body.addWidget(self.continue_box)
-
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -419,7 +414,7 @@ class CalliopyWindow(qt.Window):
         left.addLayout(filters)
         left.addWidget(columns, 1)
         layout.addLayout(left, 1)
-        for panels in ((reg, act, code, options), (adata, delete)):
+        for panels in ((reg, act, code), (adata, delete)):
             column = QVBoxLayout()
             column.setSpacing(gap)
             for panel in panels:
@@ -505,7 +500,7 @@ class CalliopyWindow(qt.Window):
             work()
 
     def _show_tabs(self) -> None:
-        for tab in (self.mice_tab, self.project_tab, self.metafile_tab, self.check_tab):
+        for tab in (self.mice_tab, self.project_tab, self.metafile_tab, self.images_tab, self.check_tab):
             if tab is not None:
                 tab.show_user()
 
@@ -536,6 +531,7 @@ class CalliopyWindow(qt.Window):
         self.mice_tab.update_state()
         self.project_tab.update_state()
         self.metafile_tab.update_state()
+        self.images_tab.update_state()
         usable = not self.busy and not self.explog_problem
         for box in (self.user_box, self.project_box, self.mouse_box, self.alumni_box):
             box.setEnabled(usable)
@@ -564,10 +560,18 @@ class CalliopyWindow(qt.Window):
                 done: Callable[[list], None] | None = None) -> None:
         """Put a long step into the list of jobs. It runs beside the window, after the jobs before it.
 
-        Experiments that a waiting or running job of the same ``kind`` still has are left out. ``done(results)``
+        Experiments that a waiting or running job of the same ``kind`` still has are left out, and those whose adata is locked (:meth:`Site.locked`). ``done(results)``
         replaces what the window does when a job has ended.
         """
         site, session = self.session.site, self.session
+        locked = {int(e): why for e in exp_ids if (why := site.locked(int(e)))}
+        if locked:
+            text = f"{len(locked)} of {len(exp_ids)} experiments are left out, because their adata is locked. For example, {next(iter(locked.values()))}."
+            session.update_info(f"{title}: {text}")
+            exp_ids = [e for e in exp_ids if int(e) not in locked]
+            if not exp_ids:
+                self.dialogs.msgbox(title, text, "warn")
+                return
         held = self.jobs.held(exp_ids, kind)
         ids = [int(e) for e in exp_ids if int(e) not in held]
         if not ids:
@@ -601,15 +605,17 @@ class CalliopyWindow(qt.Window):
                 self._queue.put(("exp done", None))
             return results
 
-        job = Job(title, kind, ids, run_and_note, whose, session.stop_on_error, sizes, site.adata_path, done)
+        job = Job(title, kind, ids, run_and_note, whose, sizes, site.adata_path, done)
         self.jobs.add(job)
         self._show_jobs()
         self._update_buttons()
         if not self.threaded:
             self.drain()
 
-    def _job_line(self, job: Job) -> tuple[str, tuple[str, str]]:
+    def _job_line(self, job: Job | ViewerOpening) -> tuple[str, tuple[str, str]]:
         """Text of a job, and the word at its right end with its role."""
+        if isinstance(job, ViewerOpening):
+            return f"{job.title}: {job.exp_ids[0]}", ("opening" if job.percent is None else f"{job.percent} %", "active")
         n, failed = len(job.exp_ids), sum(r.error is not None for r in job.results)
         if job.state == RUNNING:
             text = f"{job.title}: {min(job.n_done + 1, n)} of {n}, {job.whose}"
@@ -626,14 +632,15 @@ class CalliopyWindow(qt.Window):
         if self.registration is not None and self.registration.exists():
             self.registration.jobs_changed()
         chosen = [self._shown_jobs[i] for i in self.job_list.chosen() if i < len(self._shown_jobs)]
-        self._shown_jobs = jobs = list(self.jobs.jobs)
+        self._shown_jobs = jobs = [*self.openings, *self.jobs.jobs]
         lines = [self._job_line(j) for j in jobs]
         self.job_list.fill([text for text, _ in lines], [state for _, state in lines])
         self.job_list.choose([i for i, j in enumerate(jobs) if j in chosen])
         for i, job in enumerate(jobs):
             ids = [str(e) for e in job.exp_ids]
             more = f" and {len(ids) - 20} more" if len(ids) > 20 else ""
-            self.job_list.topLevelItem(i).setToolTip(0, f"ExpID {', '.join(ids[:20])}{more}")
+            step = f": {job.what}" if isinstance(job, ViewerOpening) else ""
+            self.job_list.topLevelItem(i).setToolTip(0, f"ExpID {', '.join(ids[:20])}{more}{step}")
         active = self.jobs.active()
         if not active:
             text = "Long steps run here, one after the other. The window can be used meanwhile."
@@ -644,14 +651,18 @@ class CalliopyWindow(qt.Window):
                     f"All done in about {duration_text(left)}, {end:%H:%M}" + (f" on {end:%d %b}" if end.date() != datetime.date.today() else ""))
         self.jobs_text.setText(text)
         job = chosen[0] if chosen and chosen[0] in jobs else None
-        self.remove_button.setText("Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
+        self.remove_button.setText("Close the viewer" if isinstance(job, ViewerOpening) else
+                                   "Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
         self.remove_button.setEnabled(job is not None and not job.stopping)
 
     def on_remove_job(self) -> None:
         """Take the selected job off the list; one that runs stops after the present experiment."""
-        for i in self.job_list.chosen():
-            self.note_action(self._shown_jobs[i].title, self._shown_jobs[i].left, state="taken off the jobs")
-            self.jobs.remove(self._shown_jobs[i])
+        for job in [self._shown_jobs[i] for i in self.job_list.chosen()]:
+            if isinstance(job, ViewerOpening):
+                job.stop()
+                continue
+            self.note_action(job.title, job.left, state="taken off the jobs")
+            self.jobs.remove(job)
         self._show_jobs()
         self._update_buttons()
 
@@ -672,8 +683,8 @@ class CalliopyWindow(qt.Window):
                 self._speeds.setValue(kind, speed)
             self.jobs.forget_ended(10)
             errors = [r for r in job.results if r.error is not None]
-            if errors and job.stop_on_error:
-                self._error(job.title, errors[0].error)
+            if errors:
+                self._show_failed(job, errors)
             left = len(job.exp_ids) - job.n_done
             if left:
                 self.session.update_info(f"{job.title}: stopped, {left} experiments were not processed")
@@ -764,9 +775,6 @@ class CalliopyWindow(qt.Window):
                 self.session.info_lines = []  # those of someone else
             self._last_user = self.files.user
             kept = self.files.wait_settings(seconds)
-            missing, stop_on_error = self._choices
-            self.present_box.setChecked(bool(kept.get("present_only", missing == "skip")))
-            self.continue_box.setChecked(bool(kept.get("continue_after_errors", not stop_on_error)))
             if isinstance(kept.get("page_names"), bool):
                 self.tabs.show_names(kept["page_names"])
             self._show_place(kept.get(self._place_key()))
@@ -956,7 +964,12 @@ class CalliopyWindow(qt.Window):
         if changed:
             self._show_info()
         self._end_jobs()
-        if self.jobs.active():
+        for opening in [o for o in self.openings if o.ended]:
+            self.openings.remove(opening)
+            self._show_jobs()
+            if opening.error is not None:
+                self._error("Load", opening.error)
+        if self.jobs.active() or self.openings:
             self._show_jobs()
 
     def _finish(self) -> None:
@@ -972,6 +985,17 @@ class CalliopyWindow(qt.Window):
         self.session.update_info(msg)
         self._show_info()
         self.problems.add(msg)
+
+    def _show_failed(self, job: Job, errors: Sequence[ExpResult]) -> None:
+        """Say which experiments of a job failed and why, until it is acknowledged; all of them are in the info area."""
+        lines = [f"exp {r.exp_id} failed: {type(r.error).__name__}: {r.error}" for r in errors]
+        for line in lines:
+            log.error("%s: %s", job.title, line)
+            self.session.update_info(line)
+        self.last_problem = report.Problem(job.title, errors[-1].error)
+        more = [f"... and {len(lines) - 10} more, see the info area"] if len(lines) > 10 else []
+        head = f"{job.title}: {len(lines)} of {job.n_done} experiments failed"
+        self.problems.add("\n".join([head, *lines[:10], *more]) if len(job.exp_ids) > 1 else f"{job.title}: {lines[0]}")
 
     def _guard(self, fn: Callable[[], Any], label: str = "calliopy") -> Any:
         """Run a quick step in the GUI thread, showing an error instead of raising."""
@@ -1175,14 +1199,6 @@ class CalliopyWindow(qt.Window):
     def on_files(self) -> None:
         self.session.files_changed(self.files_list.chosen())
 
-    def on_present_only(self) -> None:
-        self.session.missing = "skip" if self.present_box.isChecked() else "error"
-        self._remember(present_only=self.present_box.isChecked())
-
-    def on_continue(self) -> None:
-        self.session.stop_on_error = not self.continue_box.isChecked()
-        self._remember(continue_after_errors=self.continue_box.isChecked())
-
     # ------------------------------------------------------------------ buttons
     def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None) -> list[int] | None:
         """Ask what a step runs on; each button says how many experiments that are. None: nothing."""
@@ -1209,9 +1225,6 @@ class CalliopyWindow(qt.Window):
     def _batch_done(self, results) -> None:
         self.session.after_batch()
         failed = [r for r in results or [] if getattr(r, "error", None) is not None]
-        for r in failed:
-            self.session.update_info(f"exp {r.exp_id} failed: {r.error}")
-            self.last_problem = report.Problem(self.steps[-1].partition("  ")[2] if self.steps else "Batch", r.error)
         self.session.update_info(f"done: {len(results or [])} ExpIDs, {len(failed)} failed")
         self.refresh()
         self.status.setText("")
@@ -1225,15 +1238,15 @@ class CalliopyWindow(qt.Window):
         def view() -> int:
             files = self.session.files_to_view()
             site = self.session.site
-            viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]),
-                                   attached=True)
+            opening = ViewerOpening(exp[0])
+            viewer = opening.viewer = launch_viewer(files, adata_file=site.adata_path(exp[0]), stack_ids=site.stack_ids(exp[0]),
+                                                    attached=True)
             self.viewers = [v for v in self.viewers if v.poll() is None] + [viewer]
-            try:
-                code = viewer.wait(2)
-            except subprocess.TimeoutExpired:
-                code = 0  # it is open
-            if code:
-                raise RuntimeError(f"the data viewer did not open (exit code {code}); the reason is in the console")
+            self.openings.append(opening)
+            if self.threaded:
+                threading.Thread(target=opening.follow, name="calliopy-viewer", daemon=True).start()
+            else:
+                opening.follow()
             return len(files)
 
         self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"), exp_ids=exp)
@@ -1246,8 +1259,7 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        missing = self.session.missing  # as it was set when the job was added
-        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing=missing))
+        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing="error"))
 
     def on_calc_act(self) -> None:
         """MATLAB ``CalcactButtonPushed``."""
@@ -1257,8 +1269,7 @@ class CalliopyWindow(qt.Window):
         ch = self._ask_channel(ids)
         if ch is None:
             return
-        missing = self.session.missing
-        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing=missing))
+        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing="error"))
 
     def on_check_adata(self) -> None:
         """MATLAB ``checkadataButtonPushed``."""
@@ -1705,7 +1716,8 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
         ``adata_dir`` and ``explog`` replacing the environment variables
         ``CALLIOPY_RAW_DATA_DIR``, ``CALLIOPY_ADATA_DIR`` and ``CALLIOPY_EXPLOG``.
     missing : {'error', 'skip'}
-        Initial state of "process present stacks only" (``'skip'`` = checked).
+        Has no effect any more: the window never processes an experiment with missing raw files.
+        :func:`calliopy.app.register_exp` and :func:`calliopy.app.calc_act` can.
     block : bool, default True
         Run until the window is closed; ``False`` returns at once
         (:meth:`CalliopyWindow.mainloop` runs it then).
@@ -1732,7 +1744,7 @@ def run(site: Site | None = None, *, raw_data_dir=None, adata_dir=None, explog=N
     """
     if site is None:
         site = Site.from_env(raw_data_dir=raw_data_dir, adata_dir=adata_dir, explog=explog)
-    session = CalliopySession(site, missing=missing)
+    session = CalliopySession(site)
     if site.account is None:
         session.startup()
     qt.application()

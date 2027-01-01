@@ -1,7 +1,7 @@
 """Assembling a project meta file (``proj_meta``): calliope ``24_ProjMeta/generate_proj_meta.m``
 with its helpers ``hEEG_proj_meta.m``, ``generateMetaInfo.m`` and ``lab_note_page_get.m``.
 
-``generate_proj_meta.m`` asks the user several questions (Acodes, file types, aux channel
+``generate_proj_meta.m`` asks the user several questions (exp group codes, file types, aux channel
 mapping, channels to include, downsampling) and reads the project defaults, the lab paths
 and the MetaInfo Excel sheet. Here each answer and each location is an argument, and the
 steps that only compute are public functions of their own:
@@ -18,16 +18,18 @@ Nothing is saved: the proj_meta struct array is returned.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
-import struct as _struct
 import uuid as _uuid
-from collections.abc import Callable, Mapping
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._rates import joined_aux_rate, read_frame_rate, stated_layer_rate
 from ..behavior import (
     find_saccades,
     get_lick_times,
@@ -38,8 +40,22 @@ from ..behavior import (
 from ..data import get_adata_filename, list_file_types, load_exp
 from ..explog import as_exp_log
 from ..explog._query import _num2str
-from ..io import Adata, MatStruct, load_ach_chans, load_heeg, load_heyetracking, parse_vrd, read_ini
-from ._aux import assign_aux_method, assign_load_ftypes, assign_processed_aux
+from ..io import (
+    Adata,
+    MatStruct,
+    load_ach_chans,
+    load_heeg,
+    load_heyetracking,
+    parse_vrd,
+    read_ini,
+)
+from ._aux import (
+    assign_aux_method,
+    assign_load_ftypes,
+    assign_processed_aux,
+    pulse_threshold,
+    sample_pulses,
+)
 from ._rois import _wf_endings, get_smoothed_rois, widefield_rois_for_proj_meta
 from ._struct import (
     analysis,
@@ -52,6 +68,7 @@ from ._struct import (
 )
 
 __all__ = [
+    "DATASET_FIELDS",
     "AlignAuxChannelsResult",
     "ExpTypeResult",
     "ProjMetaSelection",
@@ -70,8 +87,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFERRED_LFT = ("vid", "vid3")
-
-
 # --------------------------------------------------------------------------------------
 # selection of stacks
 # --------------------------------------------------------------------------------------
@@ -131,7 +146,7 @@ def project_acodes(exp_log, proj_id: str) -> dict:
 
 
 class ProjMetaSelection(NamedTuple):
-    """Stacks, experiments and sites of a project and its Acodes (:func:`proj_meta_selection`)."""
+    """Stacks, experiments and sites of a project and its exp group codes (:func:`proj_meta_selection`)."""
 
     rows: np.ndarray
     stack_ids: np.ndarray
@@ -148,7 +163,7 @@ class ProjMetaSelection(NamedTuple):
 
 
 def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
-    """The stacks of a project with the given Acodes, grouped as ``generate_proj_meta`` does.
+    """The stacks of a project with the given exp group codes, grouped as ``generate_proj_meta`` does.
 
     Parameters
     ----------
@@ -172,13 +187,13 @@ def proj_meta_selection(exp_log, proj_id: str, acodes) -> ProjMetaSelection:
     Raises
     ------
     ValueError
-        An Acode that the project does not have (MATLAB asks again).
+        An exp group code that the project does not have (MATLAB asks again).
     """
     el = as_exp_log(exp_log)
     acodes = [float(a) for a in np.atleast_1d(np.asarray(acodes, dtype=np.float64))]
     have = project_acodes(el, proj_id)
     if len(set(have) & set(acodes)) != len(acodes):
-        raise ValueError(f"Acodes {acodes} are not all codes of project {proj_id}: {sorted(have)}")
+        raise ValueError(f"the exp group codes {acodes} are not all codes of project {proj_id}: {sorted(have)}")
     proj = np.asarray(el["project"], dtype=object)
     ac = np.asarray(el["expgroupcode"], dtype=object)
     sel = np.zeros(len(proj), dtype=bool)
@@ -419,38 +434,13 @@ def _nbr_frames_widefield(meta_info_wid) -> np.ndarray:
     return np.array([[int(np.sum(ids == i)) for i in u]])
 
 
-def read_frame_rate(filename: str | os.PathLike) -> float | None:
-    """Camera frame rate of a ``.wii`` file (``readFrameRate`` in ``generate_proj_meta.m``).
+NO_NOTES = "No lab notes found"
+"""What ``lab_notes`` holds for a mouse without a page, as in MATLAB."""
 
-    Tries a text line ``FrameRate = <value>``, then the platform format: a 4-byte
-    little-endian length followed by a ``label=value;...`` string holding
-    ``param.cameraFrameRate``.
 
-    Returns
-    -------
-    float or None
-        None when neither format gives a frame rate.
-    """
-    raw = Path(filename).read_bytes()
-    for line in raw.decode("latin-1").split("\n"):
-        m = re.match(r"^\s*FrameRate\s*=\s*(\S+)", line.rstrip("\r"))
-        if m:
-            try:
-                return float(m.group(1))
-            except ValueError:
-                return float("nan")
-    if len(raw) < 4:
-        return None
-    n = _struct.unpack("<I", raw[:4])[0]
-    n = min(n, len(raw) - 4)
-    cfg = raw[4 : 4 + n].decode("latin-1")
-    m = re.search(r"(?:^|;)\s*param\.cameraFrameRate\s*=\s*([^;]+)", cfg)
-    if m:
-        try:
-            return float(m.group(1).strip())
-        except ValueError:
-            return float("nan")
-    return None
+def names_mouse(name: str, mouse_id: str) -> bool:
+    """Whether a file name contains this mouse ID, and not only one that begins or ends the same (``AA_1`` in ``AA_12``)."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(mouse_id)}(?![0-9])", name, re.IGNORECASE) is not None
 
 
 def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
@@ -467,7 +457,8 @@ def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     Differences from MATLAB
     -----------------------
     ``lab_books_dir`` is an argument (MATLAB ``set_lab_paths('LabBooks_dir')``); folders
-    whose name contains the ID are skipped (MATLAB tries to read them and fails).
+    whose name contains the ID are skipped (MATLAB tries to read them and fails). A page of
+    another mouse whose ID begins the same (``AA_1`` and ``AA_12``) is not taken (an error, corrected).
     """
     el = as_exp_log(exp_log)
     animal = np.asarray(el["animalid"], dtype=object)
@@ -476,9 +467,9 @@ def lab_note_page_get(mouse_id: str, exp_log, lab_books_dir) -> list[str]:
     for pi in pis:
         folder = Path(lab_books_dir) / pi
         if folder.is_dir():
-            paths += sorted(p for p in folder.rglob(f"*{mouse_id}*") if p.is_file())
+            paths += sorted(p for p in folder.rglob("*") if names_mouse(p.name, mouse_id) and p.is_file())
     if not paths:
-        return ["No lab notes found"]
+        return [NO_NOTES]
     return [p.read_text(encoding="utf-8", errors="replace") for p in paths]
 
 
@@ -532,6 +523,39 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
     width = max(len(r) for r in existing)
     body = [r + ["N/A"] * (width - len(r)) for r in body]
     return existing + body
+
+
+DATASET_FIELDS = frozenset((
+    "act", "act_fissa", "act_map", "act_raw", "aux_rate_hz", "blink", "blinkR", "comments", "dendrite", "dendrite_length", "dx", "dy",
+    "facial_mov", "facial_movR", "fnames", "frame_rate_hz", "frame_times", "lick", "lickTimes", "nbr_frames", "owl", "piezo_layer",
+    "pupil_diam", "pupil_diamR", "pupil_pos", "pupil_posR", "rTMS_stim", "ROIinfo", "session", "spine_tracking", "spines",
+    "spiny_region", "spks", "template", "template_sec", "trace_rate_hz", "velM", "velM_smoothed", "vrd", "VRypos",
+    "whisker_pos", "whisker_posR", "y_resets"))
+"""Fields of ``rd`` that a field of an experiment cannot be called (``exp_fields``). The names of aux channels are not all here."""
+
+
+class _ExpFields:
+    """``exp_fields`` of :func:`generate_proj_meta` for the ``rd`` entries."""
+
+    def __init__(self, given, exp_ids):
+        rows = {int(e): (given or {}).get(int(e), {}) for e in exp_ids}
+        names = list(dict.fromkeys(name for row in rows.values() for name in row))
+        if clash := sorted(DATASET_FIELDS.intersection(names)):
+            raise ValueError(f"proj_meta has fields of its own that are called {', '.join(clash)}")
+        texts = {n for row in rows.values() for n, v in row.items() if isinstance(v, str)}
+        self.rows = {e: {n: row.get(n, "" if n in texts else np.nan) for n in names} for e, row in rows.items()}
+        if all(isinstance(v := row.get("timepoint", np.nan), float) and np.isnan(v) for row in self.rows.values()):
+            for row in self.rows.values():  # nobody filled it in: the count stays
+                row.pop("timepoint", None)
+
+    def __getitem__(self, exp_id) -> dict:
+        return self.rows[int(exp_id)]
+
+    def check(self, exp_id, r) -> None:
+        """An aux channel must not replace a field without a word."""
+        for name, value in self[exp_id].items():
+            if r[name] is not value:
+                raise ValueError(f"ExpID {int(exp_id)}: there is an aux channel and a field of the experiments that are both called {name}")
 
 
 def _meta_info_values(meta_info, columns, exp_id) -> dict:
@@ -630,7 +654,7 @@ def _cells(v) -> list:
     return as_cell_list(v) if not isinstance(v, dict) else [v]
 
 
-def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, lab_books_dir):
+def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns, notes_of, fields):
     sites = []
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
@@ -645,7 +669,7 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
                 pm.update(projID=proj_id, uuid=uid, Acode=_acode_str(acodes), exp_type=6, animal=mouse,
                           animalNbr=sel.animal_ids.index(mouse) + 1, siteNbr=int(sel.site_order[knd]),
                           cortical_layer=sel.locations[knd], ExpGroup=cur_exps.reshape(1, -1),
-                          lab_notes=_lab_notes(mouse, el, lab_books_dir), nbr_spiny_regions=len(regions))
+                          lab_notes=notes_of(mouse), nbr_spiny_regions=len(regions))
             spines, dendrite = _cells(orig["spines"]), _cells(orig["dendrite"])
             first = e == cur_site
             tracking = _cells(orig["spine_tracking"]) if first else None
@@ -653,6 +677,7 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
             for sr in range(len(regions)):
                 r = MatStruct(timepoint=tp + 1, comments=sel.comments[sel.stack_ids[:, 1] == e])
                 r.update(_meta_info_values(meta_info, meta_info_columns, e))
+                r.update(fields[e])
                 r["spiny_region"] = regions[sr]
                 r["spines"] = empty() if is_empty(spines[sr]) else spines[sr]
                 r["dendrite"] = empty() if is_empty(dendrite[sr]) else dendrite[sr]
@@ -669,10 +694,12 @@ def _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_
     return sites
 
 
-def _lab_notes(mouse, el, lab_books_dir):
-    if lab_books_dir is None:
+def _lab_notes(mouse, el, lab_books_dir, given=None):
+    if given is not None:
+        notes = [str(text) for text in given.get(mouse, ())] or [NO_NOTES]
+    elif lab_books_dir is None:
         log.info("no lab_books_dir given: lab_notes not searched")
-        notes = ["No lab notes found"]
+        notes = [NO_NOTES]
     else:
         notes = lab_note_page_get(mouse, el, lab_books_dir)
     arr = np.empty(len(notes), dtype=object)
@@ -723,6 +750,28 @@ def _eye_values(ws: dict, side: str, frame_times: np.ndarray, exp_id: int) -> di
     return values._asdict()
 
 
+def _stack_starts(nbr_frames, n_layers: int = 1, layer: int = 0) -> np.ndarray:
+    """The first frame of each stack among those of ``layer``, 0-based. ``nbr_frames``: of one layer, as in ``rd``."""
+    before = np.cumsum(np.ravel(np.asarray(nbr_frames, dtype=np.float64)) * n_layers)[:-1]
+    return np.concatenate(([0], np.ceil((before - layer) / n_layers).astype(np.int64)))
+
+
+def _frame_rate(frame_times: np.ndarray, nbr_frames, aux_rate: float, stated: float | None, what: str) -> float | np.ndarray:
+    """Frames/s of one layer, from the median step of its frame times within the stacks. Empty if there are fewer than two frames.
+
+    ``stated``: the rate that the camera or the microscope wrote down, only compared.
+    """
+    steps = np.diff(frame_times)
+    ends = _stack_starts(nbr_frames)[1:] - 1
+    steps = np.delete(steps, ends[(ends >= 0) & (ends < steps.size)])
+    if not steps.size or not np.median(steps) > 0:
+        return empty()
+    rate = aux_rate / float(np.median(steps))
+    if stated and math.isfinite(stated) and abs(rate - stated) > 0.02 * stated:
+        warnings.warn(f"{what}: {rate:.4g} frames/s from the frame times, but {stated:.4g} in the file of the images", stacklevel=3)
+    return rate
+
+
 def generate_proj_meta(
     proj_id: str,
     acodes,
@@ -741,12 +790,14 @@ def generate_proj_meta(
     main_channel: str = "ch525",
     secondary_channels=(),
     lab_books_dir: str | os.PathLike | None = None,
+    lab_notes: Mapping[str, Sequence[str]] | None = None,
+    exp_fields: Mapping[int, Mapping[str, float | str]] | None = None,
     heeg: bool = False,
     filtered_exp_log: bool = False,
 ) -> np.ndarray:
     """Assemble the project meta file of a project (calliope ``24_ProjMeta/generate_proj_meta.m``).
 
-    For every site (all stacks of ``proj_id`` with the given Acodes, data not deleted)
+    For every site (all stacks of ``proj_id`` with the given exp group codes, data not deleted)
     and every timepoint (experiment of the site), the experiment's files are loaded with
     :func:`calliopy.data.load_exp`, the aux channels are processed
     (:func:`assign_aux_method`, :func:`assign_processed_aux`) and sampled at the frame
@@ -796,6 +847,13 @@ def generate_proj_meta(
     lab_books_dir : path, optional
         Lab books root for ``lab_notes`` (:func:`lab_note_page_get`); without it
         ``lab_notes`` is ``['No lab notes found']``.
+    lab_notes : mapping, optional
+        ``{animal: texts}``, the lab note pages of the animals, if they are not files in a folder. Used in
+        place of ``lab_books_dir``; an animal without texts gets ``['No lab notes found']``.
+    exp_fields : mapping, optional
+        ``{ExpID: {name: value}}``, more fields of the experiments, such as the drug, for every ``rd`` entry. A value is a
+        number or a text; where an experiment has none, the field is NaN, or an empty text. ``timepoint`` replaces the
+        count of the experiments of the site, unless no experiment has a value. Not in the human EEG variant.
     heeg : bool, default False
         Build the human EEG variant (:func:`heeg_proj_meta`).
     filtered_exp_log : bool, default False
@@ -811,7 +869,11 @@ def generate_proj_meta(
         (1-based numbers), ``cortical_layer``, ``ExpGroup``, ``lab_notes``, ``rd``
         ([nLayers x nTimepoints]). ``rd`` fields as MATLAB (``timepoint`` and
         ``piezo_layer`` 1-based, ``frame_times`` and ``lickTimes`` 1-based sample indices,
-        ``y_resets`` 1-based).
+        ``y_resets`` 1-based), and the sampling rates of the recording: ``aux_rate_hz``
+        (``frame_times`` and ``lickTimes`` count these samples), ``frame_rate_hz`` (images per layer,
+        ``act``; only with image data) and ``trace_rate_hz`` (the traces of the aux channels: the
+        frame rate with image data, else the rate of the auxiliary recording, a tenth of it with
+        ``downsample_behavior``).
 
     Raises
     ------
@@ -820,14 +882,21 @@ def generate_proj_meta(
         nothing calculates its ``vid_vel``; '.vid3'), EEG ('EEG.dat'); also everything :func:`calliopy.data.load_exp` defers.
     ValueError
         Missing answers (``file_types``, ``chans_to_include``, ``raw_data_dir``) or bad
-        Acodes.
+        exp group codes. A recording that does not say its sampling rate, or whose files disagree about it.
     ImportError
         ``psmooth``/``ftfil``/``smooth2`` of :mod:`calliopy.analysis` are not available.
 
     Differences from MATLAB
     -----------------------
+    - The sampling rates are stored (new fields), and a recording without one is an error. MATLAB stores
+      none, and took the rate of the first stack for all stacks of an experiment.
+    - A pulse (rewards, air puffs, stimulation, triggers) covers at least one sample of its trace. MATLAB takes the
+      value at each frame time, so a pulse between two frames of a layer is lost. The traces that MATLAB lengthens against
+      that (``_extended``, ``_cont``, the envelope of ``StimulationPower``) are plain traces here (``Reward``, ``Stim``).
     - Every question is an argument; nothing is saved and ``pm_info`` is not run (call
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
+    - ``exp_fields`` can take the place of the MetaInfo sheet. MATLAB writes an empty matrix where a value is missing, which
+      is skipped when the values of all experiments are put side by side; here it is NaN or an empty text.
     - The MetaInfo sheet and the project defaults are arguments (MATLAB reads
       ``MetaInfo-<proj>.xlsx`` and ``ProjectDefaults_<proj>``).
     - Two-photon ``act``, ``act_raw``, ``act_fissa`` and ``spks`` are in single precision, as widefield
@@ -855,15 +924,20 @@ def generate_proj_meta(
     uid = str(_uuid.uuid4()) if uuid is None else str(uuid)
     sel = proj_meta_selection(el, proj_id, acodes)
     if sel.exp_ids.shape[0] == 0:
-        raise ValueError(f"no experiments for project {proj_id} with Acodes {acodes}")
+        raise ValueError(f"no experiments for project {proj_id} with the exp group codes {acodes}")
     acode_s = _acode_str(acodes)
     animal_col = np.asarray(el["animalid"], dtype=object)
     expid_col = np.asarray(el["expid"], dtype=np.int64)
     pi_col = np.asarray(el["pi"], dtype=object)
 
+    def notes_of(mouse):
+        return _lab_notes(mouse, el, lab_books_dir, lab_notes)
+
     def folder_of(e) -> Path:
         i = int(np.flatnonzero(expid_col == e)[0])
         return Path(raw_data_dir) / str(pi_col[i]) / str(animal_col[i])
+
+    fields = _ExpFields(exp_fields, sel.exp_ids[:, 1])
 
     if heeg:
         if raw_data_dir is None:
@@ -879,7 +953,7 @@ def generate_proj_meta(
         spines_flag = False
     if spines_flag:
         sites = _spines_proj_meta(proj_id, uid, acodes, sel, el, adata_dir, meta_info, meta_info_columns,
-                                  lab_books_dir)
+                                  notes_of, fields)
         if filtered_exp_log:
             sites[0]["ExpLog"] = el
         return struct_array(sites)
@@ -979,6 +1053,7 @@ def generate_proj_meta(
             else:
                 session = paradigms[stack_sel]
 
+            aux_rate = joined_aux_rate(folder, sel.stack_ids[stack_sel, 2]) if has_aux else None
             analysed: list = []
             if "aux_data" in ws and has_aux:
                 aux_data = np.asarray(ws["aux_data"], dtype=np.float64)
@@ -988,11 +1063,10 @@ def generate_proj_meta(
                     methods = assign_aux_method(name, proj_id)
                     hit = np.flatnonzero(chan_id[uexp] == c)
                     if hit.size:
-                        pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None,
-                                                     float(ws.get("aux_scanrate", 1000)))
+                        pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None, aux_rate)
                     else:
                         pdata = [(name, np.full((1, aux_data.shape[1]), np.nan))]
-                    analysed.extend([list(p) for p in pdata])
+                    analysed.extend([*p, pulse_threshold(name) if hit.size else None] for p in pdata)
 
             frame_times = np.ravel(np.asarray(ws.get("frame_times", np.zeros(0)), dtype=np.float64))
             eyes = {side: _eye_values(ws, side, frame_times, e) for side in ("", "R") if lft["eye" + side]}
@@ -1010,14 +1084,17 @@ def generate_proj_meta(
                     pm.update(projID=proj_id, uuid=uid, Acode=acode_s, nbr_piezo_layers=nbr_piezo_layers,
                               animal=mouse_id, animalNbr=sel.animal_ids.index(mouse_id) + 1,
                               siteNbr=int(sel.site_order[knd]), cortical_layer=sel.locations[knd],
-                              ExpGroup=cur_exps.reshape(1, -1), lab_notes=_lab_notes(mouse_id, el, lab_books_dir))
+                              ExpGroup=cur_exps.reshape(1, -1), lab_notes=notes_of(mouse_id))
                 r = MatStruct(timepoint=tp + 1)
                 r.update(_meta_info_values(meta_info, meta_info_columns, e))
+                r.update(fields[e])
                 r["piezo_layer"] = zl + 1
                 r["comments"] = sel.comments[stack_sel]
                 for p in analysed:
                     if p[0][:1].isdigit():
                         p[0] = "Z" + p[0]
+                if aux_rate is not None:
+                    r["aux_rate_hz"] = aux_rate
                 if lft.owl:
                     r["owl"] = ws.get("owl", empty())
                 ft_index = frame_times[zl::nbr_piezo_layers]
@@ -1053,23 +1130,32 @@ def generate_proj_meta(
                             raise ValueError(f"no frame rate in the .wii file(s) of ExpID {e}")
                         r.update(widefield_rois_for_proj_meta(layer, frs, raw_act=raw_act, exp_id=e))
                     r["frame_times"] = ft_index.reshape(1, -1)
+                    if aux_rate is not None:
+                        stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_ch525.ini")
+                        r["frame_rate_hz"] = r["trace_rate_hz"] = _frame_rate(ft_index, r.get("nbr_frames", 0), aux_rate, stated, f"ExpID {e}")
                     if sec_template is not None and not is_empty(sec_template):
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template
                     idx = ft_index.astype(np.int64) - 1
-                    for name, data in analysed:
+                    starts = _stack_starts(r.get("nbr_frames", 0), nbr_piezo_layers, zl)
+                    for name, data, threshold in analysed:
                         if name in ("lickTimes", "rTMS_stim"):
                             r[name] = data
                         elif not is_empty(data):
-                            r[re.sub(r"\s+", "_", name)] = np.asarray(data, dtype=np.float64).ravel()[idx] \
-                                .astype(np.float32).reshape(1, -1)
+                            d = np.asarray(data, dtype=np.float64).ravel()
+                            d = sample_pulses(d, idx, starts, threshold) if threshold else d[idx]
+                            r[re.sub(r"\s+", "_", name)] = d.astype(np.float32).reshape(1, -1)
                         else:
                             r[name] = data
                 else:
-                    for name, data in analysed:
+                    if aux_rate is not None:
+                        r["trace_rate_hz"] = aux_rate / 10 if downsample_behavior else aux_rate
+                    for name, data, threshold in analysed:
                         key = name.replace(" ", "_")
                         d = np.asarray(data)
                         if downsample_behavior:
-                            d = d.ravel()[::10].reshape(1, -1) if d.ndim == 2 and d.shape[0] == 1 else d.ravel()[::10]
+                            row, d = d.ndim == 2 and d.shape[0] == 1, d.ravel()
+                            d = sample_pulses(d, np.arange(0, d.size, 10), threshold=threshold) if threshold else d[::10]
+                            d = d.reshape(1, -1) if row else d
                         r[key] = d
                 for side, values in eyes.items():
                     for name in ("pupil_diam", "pupil_pos", "blink", "facial_mov", "whisker_pos"):
@@ -1084,6 +1170,7 @@ def generate_proj_meta(
                         r["y_resets"] = (np.flatnonzero(np.diff(yp) < -4.5) + 2).reshape(1, -1)
                     except KeyError:
                         pass
+                fields.check(e, r)
                 cells[(zl, tp)] = r
         n_rows = max((k[0] for k in cells), default=-1) + 1
         pm["rd"] = grid_struct_array(cells, n_rows, len(cur_exps))

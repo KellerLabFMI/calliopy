@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -44,6 +46,8 @@ from ._engine import (
 from ._export import save_areas, save_video
 from ._panels import Area, ImagePanel, TracePanel, color_tables
 
+log = logging.getLogger(__name__)
+
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _TICK_MS = 33
 _TEXT_LIMIT = 2_000_000  # characters of a text file
@@ -51,6 +55,9 @@ _TEXT_LIMIT = 2_000_000  # characters of a text file
 
 class ViewerWindow(QMainWindow):
     """Images and aux traces of a recording, moved together; see :func:`calliopy.dataviewer.open_viewer`."""
+
+    opening_at = Signal(str, int)  # what is read while a recording opens, and percent (-1: not known)
+    opening_ended = Signal()  # it is open, or an error is shown
 
     def __init__(self, paths, parent=None, *, adata_file=None, stack_ids=None):
         super().__init__(parent)
@@ -62,7 +69,7 @@ class ViewerWindow(QMainWindow):
         self.position: Position | None = None
         self.images: list[ImagePanel] = []
         self.traces: TracePanel | None = None
-        self._opening: Future | None = None
+        self._opening: tuple[Progress, Future] | None = None
         self._drawn = None
         self._images_pool = ThreadPoolExecutor(1, "images")
         self._traces_pool = ThreadPoolExecutor(1, "traces")
@@ -211,12 +218,43 @@ class ViewerWindow(QMainWindow):
         layout.setSpacing(SIZE["gap"])
         layout.addLayout(row)
         layout.addWidget(self.main_split, 1)
+        layout.addWidget(self._opening_panel(), 1)
         self.play_button.toggled.connect(self._show_playing)
         self.slider.valueChanged.connect(self._slider_moved)
         self.colormap.currentTextChanged.connect(self._set_colormap)
         self.contrast.toggled.connect(self._show_contrast)
         self.adjust.clicked.connect(self.adjust_contrast)
         return tab
+
+    def _opening_panel(self) -> QWidget:
+        """What is shown instead of the images until the recording is open."""
+        self.opening_text = QLabel()
+        self.opening_bar = QProgressBar()
+        self.opening_bar.setTextVisible(False)
+        self.opening_bar.setFixedWidth(420)
+        self.opening = QWidget()
+        layout = QVBoxLayout(self.opening)
+        layout.setSpacing(SIZE["gap"])
+        layout.addStretch()
+        layout.addWidget(self.opening_text, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.opening_bar, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch()
+        self.opening.hide()
+        return self.opening
+
+    def _show_opening(self, progress: Progress | None) -> None:
+        """How far the opening is; None: it has ended."""
+        self.opening.setVisible(progress is not None)
+        self.main_split.setVisible(progress is None)
+        if progress is None:
+            self.opening_ended.emit()
+            return
+        known = bool(progress.what and progress.total)
+        self.opening_bar.setRange(0, 100 if known else 0)  # 0: a bar that moves
+        self.opening_bar.setValue(progress.percent if known else 0)
+        self.opening_at.emit(progress.what, progress.percent if known else -1)
+        self.opening_text.setText(f"Opening the recording: {progress.what or 'Files'}"
+                                  + (f", {progress.percent} %" if known else ""))
 
     def _text_tab(self) -> QWidget:
         self.text_list = QListWidget()
@@ -258,10 +296,17 @@ class ViewerWindow(QMainWindow):
         self.tabs.setTabEnabled(1, bool(group.texts))
         if group.texts:
             self.text_list.setCurrentRow(0)
+        self._stop_opening()
+        progress = Progress()
+        self._opening = progress, self._images_pool.submit(
+            _open, group.aux_file, files=group.images, adata_file=self.adata_file, stack_ids=self.stack_ids,
+            progress=progress)
+        self._show_opening(progress)
+
+    def _stop_opening(self) -> None:
         if self._opening is not None:
-            self._opening.cancel()
-        self._opening = self._images_pool.submit(
-            _open, group.aux_file, files=group.images, adata_file=self.adata_file, stack_ids=self.stack_ids)
+            self._opening[0].stop = True
+            self._opening[1].cancel()
 
     def _opened(self, rec: Recording, levels: dict[str, tuple[float, float]]) -> None:
         self.position = Position(rec)
@@ -524,8 +569,11 @@ class ViewerWindow(QMainWindow):
         """Take what the threads have read, and ask them for what the present position needs."""
         now = time.monotonic()
         passed, self._last_tick = now - self._last_tick, now
-        if self._opening is not None and self._opening.done():
-            opening, self._opening = self._opening, None
+        if self._opening is not None and not self._opening[1].done():
+            self._show_opening(self._opening[0])
+        elif self._opening is not None:
+            (_, opening), self._opening = self._opening, None
+            self._show_opening(None)
             try:
                 opened = opening.result()
             except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
@@ -536,9 +584,8 @@ class ViewerWindow(QMainWindow):
         self._look_at_job()
         if self.position is None:
             return
-        if self.play_button.isChecked() and not self.position.play(
-                min(passed, 0.25) * _SPEEDS[self.speed.currentIndex()]):
-            self.play_button.setChecked(False)
+        if self.play_button.isChecked():
+            self.position.play(min(passed, 0.25) * _SPEEDS[self.speed.currentIndex()])
         frames = self.position.frames()
         self._read_images(frames)
         self._read_traces()
@@ -555,13 +602,13 @@ class ViewerWindow(QMainWindow):
         for panel in self.images:
             panel.show_position(frames[panel.series.name], self.registered)
         self.traces.show_time(self.position.time if self.position.by_time
-                              else next(iter(self.position.loose.values()), 0) + 1)
+                              else self.position.loose_frame + 1)
         self.slider.blockSignals(True)
         if self.position.by_time:
             self.slider.setValue(round(self.position.time * 1000))
             self.time_label.setText(f"{self.position.time:.3f} s of {self.position.rec.duration:.3f} s")
         else:
-            self.slider.setValue(next(iter(self.position.loose.values()), 0))
+            self.slider.setValue(self.position.loose_frame)
         self.slider.blockSignals(False)
 
     def _read_images(self, frames: dict[str, int | None]) -> None:
@@ -597,6 +644,7 @@ class ViewerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.timer.stop()
+        self._stop_opening()
         self._stop_job()
         for area in self.traces.areas if self.traces is not None else []:
             area.progress.stop = True
@@ -605,12 +653,15 @@ class ViewerWindow(QMainWindow):
         event.accept()
 
 
-def _open(*args, **kwargs) -> tuple[Recording, dict[str, tuple[float, float]]]:
-    rec = open_recording(*args, **kwargs)
+def _open(*args, progress: Progress, **kwargs) -> tuple[Recording, dict[str, tuple[float, float]]]:
+    progress.report("Files", 0, 0)
+    rec = open_recording(*args, progress=progress.report, **kwargs)
     try:
-        return rec, contrast(rec.series.values())
+        levels = contrast(rec.series.values(), progress.report)
     except (OSError, ValueError):  # the first image that can be read decides, and the error shows with its frame
-        return rec, {}
+        levels = {}
+    log.info("%s is open: %s", rec.path.stem, progress.times())
+    return rec, levels
 
 
 def _opened_name(file_name: str, rec: Recording) -> bool:

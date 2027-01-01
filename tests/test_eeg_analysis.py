@@ -160,7 +160,7 @@ def test_eeg_grating_erps_end_to_end():
     for s in on_s:
         eeg[probe0, int(s * fs) : int((s + 0.1) * fs)] = 50.0
     res = eeg_grating_erps([{"eeg": eeg, "fs": fs, "grating": grating, "aux_sync": aux_sync}],
-                           common_avg=False)
+                           common_avg=False, f_aux=f_aux)
     assert res.time_on.shape == (1, 1501)
     k0 = int(np.flatnonzero(np.isclose(res.time_on[0], 0.05))[0])
     assert res.erp_on[0, k0] > 30

@@ -9,11 +9,13 @@ is written in its description in the ExpLog.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
+import stat
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -23,6 +25,7 @@ import numpy as np
 from .. import explog as _explog
 from ..data import LOAD_EXP_DEFERRED_FTYPES, list_file_types
 from ..io import load_ach_chans, load_metafile, save_h5
+from ..io._guard import changing
 from ..projmeta import (
     align_aux_channels,
     generate_proj_meta,
@@ -30,7 +33,8 @@ from ..projmeta import (
     proj_meta_selection,
     project_acodes,
 )
-from ..protect import DELETE
+from ..protect import DELETE, check_write
+from ._fields import ExperimentField, Values, for_dataset, missing_values, read_fields, read_values
 from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
 
@@ -38,14 +42,19 @@ if TYPE_CHECKING:
     from ._session import CalliopySession
     from ._site import Site
 
-__all__ = ["DESCRIBED", "NOT_DESCRIBED", "NO_FILE", "PLACES", "Metafile", "MetafileList", "NewMetafile", "contents", "count_new",
-           "first_description", "list_metafiles", "metafile_dir", "next_dataset_name", "projects_to_read", "read_metafile",
+__all__ = ["DELETED", "DELETED_BUT_THERE", "DESCRIBED", "NOT_DESCRIBED", "NO_FILE", "PLACES", "FileState", "Metafile", "MetafileList",
+           "NewMetafile", "check_deletion", "contents", "count_new", "delete_metafile", "file_state", "first_description", "list_metafiles", "metafile_dir", "next_dataset_name", "projects_to_read", "read_metafile",
            "save_summary", "without_video"]
 
 log = logging.getLogger(__name__)
 
 DESCRIBED, NOT_DESCRIBED, NO_FILE = "described", "not described", "no file"
 """State of a metafile: MATLAB's ``status`` 0, 1 and -1."""
+DELETED, DELETED_BUT_THERE = "deleted", "deleted, file still there"
+"""The ExpLog says that it was deleted. In the second state deleting the file failed, or somebody has copied it back."""
+
+RECORD = ("madeby", "madeat", "deletedby", "deletedat", "deletereason", "deletedsha256", "supersededby")
+"""What the ExpLog records about a merged dataset. Not every ExpLog has these columns."""
 
 PLACES = ("recordinglocation", "stimulationlocation", "paradigm", "marker")
 """Fields that offer the values in use."""
@@ -53,6 +62,9 @@ PLACES = ("recordinglocation", "stimulationlocation", "paradigm", "marker")
 NO_SUMMARY = "Load the file first to get a summary of it here"
 NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, "sec.eye", ".run", ".vid", ".vid2", ".vid3")
 """File types from which :func:`calliopy.projmeta.generate_proj_meta` takes nothing."""
+
+NOTES_NOT_READ = "The lab notes could not be read when this file was made"
+"""In ``lab_notes``, so that nobody takes it for a mouse without notes."""
 
 _CAMERA_FIELDS = {"pupil_diam": ".eye", "pupil_diamR": ".eyeR", "lick": ".ton"}
 
@@ -123,12 +135,28 @@ def contents(description: str) -> Contents | None:
 @dataclass
 class Metafile:
     """One entry of the list. ``values``: ``projectid``, ``description`` and :data:`PLACES`. ``new``: experiments that
-    have one of its exp group codes now and did not when it was made (:func:`count_new`)."""
+    have one of its exp group codes now and did not when it was made (:func:`count_new`). ``record``: who made and who
+    deleted it, :data:`RECORD`. ``locked``: nobody can change or delete the file, because a posting or a paper uses it."""
 
     name: str
     state: str
     values: dict[str, str]
     new: int = 0
+    record: dict[str, str] = field(default_factory=dict)
+    locked: bool = False
+
+    @property
+    def history(self) -> str:
+        """Who made it, who deleted it and why, and whether it is locked."""
+        r, lines = {**dict.fromkeys(RECORD, ""), **self.record}, []
+        if r["madeby"]:
+            lines.append(f"Made by {r['madeby']}{_on(r['madeat'])}.")
+        if r["deletedat"]:
+            lines.append(f"Deleted by {r['deletedby']}{_on(r['deletedat'])}: {r['deletereason'].rstrip('.')}."
+                         + (f" Superseded by {r['supersededby']}." if r["supersededby"] else ""))
+        elif self.locked:
+            lines.append("A posting or a paper uses this file, so it cannot be changed or deleted. To change the data, make a new merged dataset.")
+        return " ".join(lines)
 
     @property
     def contents(self) -> Contents | None:
@@ -146,9 +174,15 @@ class Metafile:
         return " - ".join([self.name, ", ".join(what), self.values["description"].split("\n", 1)[0].strip()])
 
 
+def _on(day: str) -> str:
+    """`` on 31.12.2026`` for an ISO date."""
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)", day)
+    return f" on {m[3]}.{m[2]}.{m[1]}" if m else ""
+
+
 def projects_to_read(site: Site, files: Iterable[Metafile]) -> list[str]:
     """Projects of merged datasets whose experiments have not been read yet; :meth:`Site.fetch_project` reads them."""
-    names = {f.values["projectid"] for f in files if f.state != NO_FILE and (c := f.contents) and c.known}
+    names = {f.values["projectid"] for f in files if f.state == DESCRIBED and (c := f.contents) and c.known}
     return sorted(p for p in names if site.reads_parts and _kept(site, p) is None)
 
 
@@ -163,7 +197,7 @@ def count_new(site: Site, files: Iterable[Metafile]) -> None:
     for f in files:
         project, c = f.values["projectid"], f.contents
         f.new = 0
-        if f.state == NO_FILE or c is None or not c.known:
+        if f.state != DESCRIBED or c is None or not c.known:
             continue
         if project not in codes:
             table = _kept(site, project) if site.reads_parts else site.exp_log()
@@ -200,13 +234,16 @@ def list_metafiles(session: CalliopySession, user: str) -> MetafileList:
     mine = [p for p, pis in zip(ids, map(text_of, projects["pis"])) if user in pis]
     columns = ("metadataname", "projectid", "description", *PLACES)
     rows = [dict(zip(columns, map(text_of, values))) for values in zip(*(table[c] for c in columns))]
+    kept = [c for c in RECORD if c in table]
+    records = [dict(zip(kept, map(text_of, values))) for values in zip(*(table[c] for c in kept))] or [{}] * len(rows)
     files = [Metafile(name, NOT_DESCRIBED, {**dict.fromkeys(columns[1:], ""), "projectid": project})
              for name, project in undocumented_metafiles(stored, [r["metadataname"] for r in rows], ids).items()
              if project in mine]
-    for row in rows:
+    for row, record in zip(rows, records, strict=True):
         if row["projectid"] in mine:
             name = row.pop("metadataname")
-            files.append(Metafile(name, DESCRIBED if name in stored else NO_FILE, row))
+            states = (DELETED_BUT_THERE, DELETED) if record.get("deletedat") else (DESCRIBED, NO_FILE)
+            files.append(Metafile(name, states[name not in stored], row, record=record))
     files.sort(key=lambda f: f.name)
     menus = {c: sorted({v for v in map(text_of, table[c]) if v}, key=str.lower) for c in PLACES}
     return MetafileList(files, sorted(mine), menus)
@@ -251,6 +288,85 @@ def read_metafile(site: Site, name: str) -> np.ndarray:
     return proj_meta
 
 
+# ---------------------------------------------------------------------- deleting one
+class FileState(NamedTuple):
+    """The content of a file (``sha256``), and size and time that it had then."""
+
+    sha256: str
+    size: int
+    time_ns: int
+
+
+def _the_file(site: Site, name: str) -> Path:
+    """The path of the metafile ``name``. Nothing else can be deleted: no other folder, no link, no other kind of file."""
+    path = metafile_dir(site) / name
+    if re.search(r"[\\/:]", name) or not name.lower().endswith((".h5", ".mat")):
+        raise ValueError(f"{name} is not the name of a metafile")
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"{name} is not a file")
+    return path
+
+
+def file_state(site: Site, name: str) -> FileState:
+    """Read the metafile ``name`` as a whole for its SHA-256."""
+    path = _the_file(site, name)
+    before = path.stat()
+    with path.open("rb") as f:
+        sha = hashlib.file_digest(f, "sha256").hexdigest()
+    now = path.stat()
+    if (before.st_size, before.st_mtime_ns) != (now.st_size, now.st_mtime_ns):
+        raise RuntimeError(f"{name} is being changed by another program. Try again later")
+    return FileState(sha, now.st_size, now.st_mtime_ns)
+
+
+def check_deletion(site: Site, file: Metafile) -> tuple[FileState, SaveReport]:
+    """Whether the metafile may be deleted, before anybody is asked for a reason.
+
+    ``delete_metafile`` of ``Site.saves`` says so, with the form ``metadataname`` and ``sha256``, as a check.
+    """
+    check_write(_the_file(site, file.name))
+    now = file_state(site, file.name)
+    if file.state == DELETED_BUT_THERE:
+        same = now.sha256 == file.record.get("deletedsha256", "").lower()
+        return now, SaveReport([file.name]) if same else SaveReport(errors=[
+            f"{file.name} is not the file that was deleted: its content is different. It was left as it is"])
+    if file.state != DESCRIBED:
+        return now, SaveReport(errors=[f"{file.name} has no entry in the ExpLog. Describe it first, so that its entry stays"])
+    return now, site.save_function("delete_metafile")({"metadataname": file.name, "sha256": now.sha256}, dry_run=True)
+
+
+def delete_metafile(site: Site, file: Metafile, checked: FileState, why: Mapping[str, str]) -> SaveReport:
+    """Mark the metafile as deleted in the ExpLog, then delete the file. Its entry and its summary stay.
+
+    ``checked`` is from :func:`check_deletion`; a file that has changed since then stays. ``why``: ``reason``, and
+    ``supersededby`` (a name, or empty). They go to ``delete_metafile`` of ``Site.saves`` with ``metadataname`` and
+    ``sha256``. If the file cannot be deleted after that, its state is :data:`DELETED_BUT_THERE`, and calling this
+    again deletes only the file.
+    """
+    def path_of_same() -> Path:
+        path = _the_file(site, file.name)
+        now = path.stat()
+        if (now.st_size, now.st_mtime_ns) != checked[1:]:
+            raise RuntimeError(f"{file.name} was changed meanwhile. The file was not deleted")
+        check_write(path)
+        return path
+
+    with changing():
+        path_of_same()
+        if file.state != DELETED_BUT_THERE:
+            report = site.save_function("delete_metafile")(
+                {"metadataname": file.name, "sha256": checked.sha256, "reason": why["reason"], "supersededby": why.get("supersededby", "")},
+                dry_run=False)
+            if report.errors or not report.saved:
+                return report
+        try:
+            path_of_same().unlink()
+        except (OSError, RuntimeError) as err:
+            return SaveReport([file.name], errors=[
+                f"The ExpLog says now that {file.name} is deleted, but the file is still there: {err}. Select it and delete it again"])
+    return SaveReport([f"deleted {file.name}"], saved=True)
+
+
 # ---------------------------------------------------------------------- a new one
 class Experiment(NamedTuple):
     """What helps to choose an experiment for a merged dataset."""
@@ -269,7 +385,8 @@ class NewMetafile:
 
     ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for. After
     :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
-    channels of all experiments. ``name`` is the name of the file, after :meth:`register`.
+    channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
+    lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields of the experiments, after :meth:`read`.
     """
 
     def __init__(self, site: Site, project: str):
@@ -283,6 +400,9 @@ class NewMetafile:
         self.not_read: list[str] = []
         self.channels: list[str] = []
         self.name, self.uuid = "", str(uuid.uuid4())
+        self.no_notes = ""
+        self.fields: list[ExperimentField] = []
+        self._values: Values = {}
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
@@ -333,6 +453,8 @@ class NewMetafile:
                  if not t.endswith(DELETE)}
         self.file_types = sorted(t for t in found if t not in NOT_READ)
         self.not_read = sorted(t for t in found if t in NOT_READ)
+        self.fields = read_fields(self.site, self.project)
+        self._values = read_values(self.site, self.project, self.fields)
         self._labels = []
         if any(".lvd" in t for t in found):
             stacks = np.asarray(el["stackid"]).astype(np.int64)
@@ -340,6 +462,11 @@ class NewMetafile:
                 row = int(np.flatnonzero(stacks == stack)[0])
                 folder = self.site.raw_data_dir / str(el["pi"][row]) / str(el["animalid"][row])
                 self._labels.append(load_ach_chans(folder / f"S1-T{int(stack)}.ach"))
+
+    def not_filled_in(self) -> list[str]:
+        """The fields that some of the chosen experiments have no value for, and which ones."""
+        return [f"{name}: ExpID {_id_text(ids)}" if len(ids) < len(self.exp_ids) else f"{name}: all of them"
+                for name, ids in missing_values(self.fields, self._values, self.exp_ids)]
 
     def align(self, ask: Callable[[str, list[str]], int | None]) -> None:
         """Find the channels. ``ask(name, known)`` says which of the ``known`` channels ``name`` is, None for a new one."""
@@ -393,6 +520,19 @@ class NewMetafile:
             self.name = report.name
         return report
 
+    def _lab_notes(self) -> dict[str, list[str]] | None:
+        """The pages about the mice. A lab book that cannot be read does not stop the merged dataset, which then says so."""
+        self.no_notes = ""
+        if self.site.lab_notes is None:
+            return None
+        mice = sorted({str(a) for a in self._selection.animal_ids})
+        try:
+            return {mouse: list(texts) for mouse, texts in self.site.lab_notes(mice).items()}
+        except Exception as err:  # noqa: BLE001 - whatever is wrong with the lab book
+            self.no_notes = str(err) or type(err).__name__
+            log.warning("The lab notes could not be read: %s", self.no_notes)
+            return {mouse: [NOTES_NOT_READ] for mouse in mice}
+
     def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
         defaults = self.site.defaults(self.project)
@@ -400,7 +540,8 @@ class NewMetafile:
             self.project, self.acodes, exp_log=self._chosen, adata_dir=self.site.adata_dir, raw_data_dir=self.site.raw_data_dir,
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
             channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, main_channel=defaults.main_channel,
-            secondary_channels=defaults.secondary_channels,
+            secondary_channels=defaults.secondary_channels, lab_notes=self._lab_notes(),
+            exp_fields=for_dataset(self.fields, self._values, self.exp_ids),
             filtered_exp_log=bool(self.left_out))
 
     def save(self, proj_meta: np.ndarray) -> None:

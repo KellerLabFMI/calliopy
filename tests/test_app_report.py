@@ -115,7 +115,7 @@ def test_the_last_error_is_filled_in(win, opened):
 
 def test_a_failed_experiment_of_a_batch_is_reported(win):
     failed = ExpResult(290700, (), None, ValueError("no frames in exp 290700"))
-    win.run_job("Calc act", lambda: [failed], win._batch_done)
+    win.add_job("Calc act", "activity", [290700], lambda e: [failed])
     win.on_report()
     assert win.report_window.title.text() == "Calc act failed: ValueError: no frames in exp <number>"
 

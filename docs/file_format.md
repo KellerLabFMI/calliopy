@@ -41,6 +41,28 @@ indices into the image.
 The variable `history` of an adata file is a text with one JSON object per line, one for each change: who, when,
 with which version, the step, its settings and the variables. `calliopy.io.read_history` reads it.
 
+## Sampling rates
+
+Every recording in a metafile (`rd`) says its rates, in Hz. Files made by MATLAB, or by calliopy before 2027, do not have them.
+
+- `aux_rate_hz`: samples/s of the auxiliary recording. `frame_times` and `lickTimes` are numbers of these samples, starting at 1.
+- `frame_rate_hz`: images/s of one layer, i.e., of `act`. Only in recordings with images.
+- `trace_rate_hz`: samples/s of the traces from the auxiliary channels, e.g., `Running`. With images it is the frame rate.
+
+A pulse in these traces (e.g., rewards, air puffs, optogenetic stimulation) covers at least one sample. If it lies between two samples, it is at the
+later one, with its median height. Files made by MATLAB, or by calliopy before 2027, lack such pulses.
+
+These traces have the plain name of their channel. Files made by MATLAB have lengthened ones instead, which calliopy does not write:
+
+| MATLAB | calliopy |
+|---|---|
+| `<name>_extended` (rewards, air puffs: 200 ms after each onset) | `<name>`, e.g., `Reward` |
+| `<name>_cont` (stimulation: one block for each train) | `<name>`; `calliopy.projmeta.pulsed_to_continuous(trace, trace_rate_hz)` makes blocks |
+| `StimulationPower` as a line from pulse to pulse (one project) | `StimulationPower`: the height during each pulse, 0 between them |
+
+A new adata file has `aux_rate_hz` and `frame_rate_hz` too, with one value for each stack (`1 x nStacks`). NaN: there is no image file, or no file says
+the rate. Adata files that were made before do not get them.
+
 ## Reading without calliopy
 
 ```python

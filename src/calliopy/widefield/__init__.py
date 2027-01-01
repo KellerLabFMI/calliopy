@@ -117,6 +117,7 @@ from ._onsets import (
 from ._proj_meta_tools import (
     BANDPASS_PAD,
     N_GRID_ROIS,
+    grid_rois,
     plot_roi_velocity_field,
     plot_wf_commodore,
     select_sites,
@@ -265,6 +266,7 @@ __all__ = [
     "generate_template_grid_whole_cortex_lambda_icv",
     "generate_template_only_eeg_electrode_positions_lambda_bregma",
     "grid2vid",
+    "grid_rois",
     "horn_schunck",
     "image_similarity",
     "image_similarity_snippets",

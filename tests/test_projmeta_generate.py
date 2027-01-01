@@ -53,8 +53,8 @@ def write_lvd(path, data, scan_rate=1000.0):
         fh.write(data.T.astype(">f8").tobytes())
 
 
-def write_ach(path, names):
-    lines = ["[main]", 'auxrec.scanrate = "1000"'] + [f'auxrec.channel{i} = "{n}"' for i, n in enumerate(names)]
+def write_ach(path, names, scan_rate=1000):
+    lines = ["[main]", *([] if scan_rate is None else [f'auxrec.scanrate = "{scan_rate}"'])] + [f'auxrec.channel{i} = "{n}"' for i, n in enumerate(names)]
     path.write_text("\n".join(lines) + "\n")
 
 
@@ -86,7 +86,7 @@ def test_behaviour_only(tmp_path, fakes):
     np.testing.assert_array_equal(site.ExpGroup, [[700]])
     assert site.lab_notes.tolist() == [["No lab notes found"]]
     rd = site.rd[0, 0]
-    assert list(rd)[:4] == ["timepoint", "piezo_layer", "comments", "Running"]
+    assert list(rd)[:6] == ["timepoint", "piezo_layer", "comments", "aux_rate_hz", "trace_rate_hz", "Running"]
     assert rd.timepoint == 1 and rd.piezo_layer == 1 and rd.session == ["ori", "omission"]
     np.testing.assert_allclose(rd.Running, np.diff(running))  # fake ftfil: identity
     np.testing.assert_allclose(rd.Running_smoothed, 2 * np.diff(running))
@@ -95,8 +95,10 @@ def test_behaviour_only(tmp_path, fakes):
 
     ds = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".ach"],
                             chans_to_include=[1], downsample_behavior=True, filtered_exp_log=True)
+    assert (rd.aux_rate_hz, rd.trace_rate_hz) == (1000, 1000) and "frame_rate_hz" not in rd
     rd = ds[0, 0].rd[0, 0]
     np.testing.assert_array_equal(rd.Lick, lick[::10])
+    assert (rd.aux_rate_hz, rd.trace_rate_hz) == (1000, 100)
     assert "Running" not in rd and "ExpLog" in ds[0, 0]
     with pytest.raises(ValueError, match="chans_to_include"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd"])
@@ -110,6 +112,37 @@ def _cell(*items):
     for i, x in enumerate(items):
         c[0, i] = x
     return c
+
+
+def test_sampling_rate(tmp_path, fakes, caplog):
+    """Every recording states its rate, and one that does not, or disagrees with itself, makes no file."""
+    raw, adir, folder = tmp_path / "raw", tmp_path / "adata", tmp_path / "raw" / PI / MOUSE
+    folder.mkdir(parents=True)
+    adir.mkdir()
+
+    def write(stack, header, ach):
+        write_lvd(folder / f"S1-T{stack}.lvd", np.zeros((2, 100)), scan_rate=header)
+        write_ach(folder / f"S1-T{stack}.ach", ["Running", "Lick"], scan_rate=ach)
+
+    def make():
+        return generate_proj_meta("PRJ", 1, exp_log=exp_log([700, 701, 702], [700, 700, 702]), adata_dir=adir, raw_data_dir=raw,
+                                  file_types=[".lvd", ".ach"], chans_to_include=["Lick"])[0, 0].rd
+
+    for stack, rate in ((700, 10_000), (701, 10_000), (702, 1000)):
+        write(stack, rate, rate)
+    assert [rd.aux_rate_hz for rd in make()[0]] == [10_000, 1000]
+    write(701, 1000, 1000)  # two stacks of one experiment
+    with pytest.raises(ValueError, match=r"different sampling rates.*S1-T700.lvd: 10000.*S1-T701.lvd: 1000"):
+        make()
+    write(701, 10_000, 1000)  # .lvd and .ach
+    with pytest.raises(ValueError, match="different sampling rates"):
+        make()
+    write(701, 0, 10_000)  # one of the two is enough
+    write(700, 10_000, None)
+    assert make()[0, 0].aux_rate_hz == 10_000
+    write(701, 0, None)
+    with pytest.raises(ValueError, match="neither S1-T701.lvd nor S1-T701.ach"):
+        make()
 
 
 def test_two_photon(tmp_path, fakes):
@@ -152,9 +185,14 @@ def test_two_photon(tmp_path, fakes):
     np.testing.assert_array_equal(rd.nbr_frames, [[6, 6]])
     ft = rd.frame_times
     assert ft.shape == (1, 12) and ft.min() >= 1
+    assert rd.aux_rate_hz == 1000 and rd.frame_rate_hz == rd.trace_rate_hz == 1000 / 150  # the period of the galvo in samples
     vel = np.diff(np.arange(galvo(n_frames).size) * 0.01)
     assert rd.Running.dtype == np.float32 and rd.Running.shape == (1, 12)
     np.testing.assert_allclose(rd.Running[0, :6], vel[ft[0, :6].astype(int) - 1], rtol=1e-6)
+    (folder / "S1-T802_ch525.ini").write_text("[main]\npiezo.nbrlayers = 1\npyris.framerate_per_layer_hz = 60\n")
+    with pytest.warns(UserWarning, match="ExpID 802: 6.667 frames/s from the frame times, but 60"):
+        generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw,
+                           file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0])
     assert rd.session == ["fb", "fb"] and site.rd[0, 1].timepoint == 2
     with pytest.raises(ValueError, match="raw_data_dir"):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
@@ -337,7 +375,7 @@ def test_metafile_with_camera_files(cameras):
     rd = pm[0, 0].rd
     assert rd.shape == (2, 2)
     ws = load_exp(800, types, el, raw_data_dir=raw, adata_dir=adir)
-    times = get_iframe_times(ws.imeta_data, ws.aux_data[0], [20, 20]).iframe_times
+    times = get_iframe_times(ws.imeta_data, ws.aux_data[0], [20, 20], scan_rate=1000).iframe_times
     for side in ("", "R"):
         found = find_saccades(np.array(ws["idata" + side]))
         want = map_eye_data_to_frame_times(found.pupil_diam, found.pupil_pos, found.blink, found.facial_mov,
@@ -375,13 +413,13 @@ def test_lick_functions():
     aux[0, 10:50] = aux[0, 60:90] = 5
     lmeta = np.array([[0.0] * 3, [1000, 1010.6, 1020.2], [0] * 3, [0] * 3])
     # MATLAB: sample 10 is the last closed one
-    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55]), [10, 21, 30])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55], scan_rate=1000), [10, 21, 30])
     np.testing.assert_array_equal(get_lick_times(lmeta, aux[:, :55], scan_rate=2000), [10, 31, 50])
-    np.testing.assert_array_equal(get_lick_times(lmeta, aux, [2, 1]), [10, 21, 60])
+    np.testing.assert_array_equal(get_lick_times(lmeta, aux, [2, 1], scan_rate=1000), [10, 21, 60])
     with pytest.raises(ValueError, match="2 shutter openings in the aux data for 1 stack"):
-        get_lick_times(lmeta, aux)
+        get_lick_times(lmeta, aux, scan_rate=1000)
     with pytest.raises(ValueError, match="shutter"):
-        get_lick_times(lmeta, np.zeros((1, 100)))
+        get_lick_times(lmeta, np.zeros((1, 100)), scan_rate=1000)
     with pytest.raises(ValueError, match="31 rows"):
         lick_times_video(np.zeros((30, 5, 2)))
 
@@ -408,3 +446,73 @@ def test_spines(tmp_path):
     np.testing.assert_array_equal(r.spine_tracking, [[1.0, 0.0]])
     assert site.rd[1, 0].spines.shape == (0, 0)
     assert site.rd[0, 1].spine_tracking.shape == (0, 0) and site.rd[0, 1].timepoint == "+24h"
+
+
+def test_short_pulses_are_kept(tmp_path, fakes):
+    raw, adir = tmp_path / "raw", tmp_path / "adata"
+    folder = raw / PI / MOUSE
+    folder.mkdir(parents=True)
+    (adir / PI / MOUSE).mkdir(parents=True)
+    n_frames, sids = 8, [800, 801]
+    for sid in sids:
+        g = galvo(n_frames)
+        opto = np.zeros(g.size)
+        opto[[2, g.size - 2]] = 5  # before the first and after the last frame
+        opto[500:510] = 5
+        write_lvd(folder / f"S1-T{sid}.lvd", np.vstack((opto, g, opto)))  # the third channel is not one of pulses
+        write_ach(folder / f"S1-T{sid}.ach", ["Opto", "FrameGalvo", "GratID"])
+        with open(folder / f"S1-T{sid}_ch525.bin", "wb") as fh:
+            fh.write(np.array([4, 3], "<i2").tobytes())
+            fh.write(np.zeros(n_frames * 12, "<i2").tobytes())
+    (folder / "S1-T800_ch525.ini").write_text("[main]\npiezo.nbrlayers = 2\n")
+    layers = [struct_array([MatStruct(indices=np.array([[1.0, 2.0]]), activity=np.arange(n_frames, dtype=float).reshape(-1, 1) + 1)])
+              for _ in range(2)]
+    save_mat(adir / PI / MOUSE / "Adata-S1-T800.mat",
+             {"ROIs": _cell(*layers), "template": _cell(*[np.ones((4, 3))] * 2), "act_map": _cell(*[np.zeros((4, 3))] * 2),
+              "dx": _cell(*[np.zeros((1, n_frames))] * 2), "dy": _cell(*[np.zeros((1, n_frames))] * 2),
+              "nbr_frames": np.full((1, 2), float(n_frames)), "fnames": _cell(*[f"data\\S1-T{s}_ch525.bin" for s in sids])})
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log(sids, [800, 800]), adata_dir=adir, raw_data_dir=raw,
+                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=["Opto", "GratID"])
+    start = galvo(n_frames).size
+    assert pm[0, 0].rd.shape == (2, 1)
+    for rd in pm[0, 0].rd[:, 0]:
+        assert rd.Opto.dtype == np.float32 and rd.Opto.shape == rd.GratID.shape == rd.frame_times.shape == (1, n_frames)
+        first = [int(np.flatnonzero(rd.frame_times[0] > at + 500)[0]) for at in (0, start)]  # one pulse per stack, in both layers
+        assert np.flatnonzero(rd.Opto[0]).tolist() == first and set(rd.Opto[0, first]) == {5}
+        at = rd.frame_times[0].astype(int) - 1
+        np.testing.assert_array_equal(rd.GratID[0], np.isin(at % start, range(500, 510)) * 5)
+
+
+def test_fields_of_the_experiments(tmp_path):
+    adir = tmp_path / "adata"
+    (adir / PI / MOUSE).mkdir(parents=True)
+    for exp in (900, 901):
+        save_mat(adir / PI / MOUSE / f"Adata-S1-T{exp}.mat",
+                 {"spiny_regions": _cell(np.array([[1.0, 2.0]])), "spines": _cell(np.array([[5.0]])), "dendrite": _cell(np.array([[6.0]])),
+                  "spine_tracking": _cell(np.array([[1.0, 0.0]])), "dendrite_length": _cell(np.array([[12.5]]))})
+    el = exp_log([900, 901], [900, 901])
+
+    def rd(fields):
+        return generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, exp_fields=fields)[0, 0].rd[0]
+
+    first, second = rd({900: {"drug": "CNO", "dose": 1.5}})
+    assert (first.drug, first.dose, first.timepoint) == ("CNO", 1.5, 1)
+    assert second.drug == "" and np.isnan(second.dose) and second.timepoint == 2
+    first, second = rd({900: {}, 901: {"timepoint": 7.0}})  # filled in for one: no mixture with the count
+    assert np.isnan(first.timepoint) and second.timepoint == 7
+    first, second = rd({900: {"timepoint": np.nan}, 901: {"timepoint": float("nan")}})
+    assert (first.timepoint, second.timepoint) == (1, 2)
+    with pytest.raises(ValueError, match="of its own that are called spines"):
+        rd({900: {"spines": 1.0}})
+
+
+def test_a_field_with_the_name_of_an_aux_channel():
+    from calliopy.projmeta._generate import _ExpFields
+
+    fields = _ExpFields({10: {"Running": 1.0}}, [10])
+    r = MatStruct(timepoint=1)
+    r.update(fields[10])
+    fields.check(10, r)
+    r["Running"] = np.zeros(3)
+    with pytest.raises(ValueError, match="both called Running"):
+        fields.check(10, r)

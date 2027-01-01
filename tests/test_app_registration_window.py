@@ -26,18 +26,22 @@ from calliopy.twophoton import Averaging
 def registered(site):  # noqa: F811
     """ExpID 10, two layers in two files, registered, with ROIs and their activity; layer 2 jumps in frames 51 and 52."""
     data, _ = recording(2)
-    frames = np.stack(data, axis=3).transpose(2, 3, 0, 1).reshape(2 * N, *data[0].shape[:2])
-    with raw_data_open():
-        for name, part in zip(_raw(site, 10, 11), np.split(frames, 2), strict=True):
-            _write_bin(Path(name), part)
-            _write_lvd(Path(name.replace("_ch525.bin", ".lvd")), N)
-    register_exp(site, 10)
+    record(site, data)
     path = site.adata_path(10)
     dx = [np.array(v) for v in _cells(load_mat(path)["dx"])]
     dx[1][50:52] = 30
     update_mat(path, {"dx": _cell(dx), "ROIs": _rois()})
     calc_act(site, 10)
     return site
+
+
+def record(site, data):  # noqa: F811
+    frames = np.stack(data, axis=3).transpose(2, 3, 0, 1).reshape(2 * N, *data[0].shape[:2])
+    with raw_data_open():
+        for name, part in zip(_raw(site, 10, 11), np.split(frames, 2), strict=True):
+            _write_bin(Path(name), part)
+            _write_lvd(Path(name.replace("_ch525.bin", ".lvd")), N)
+    register_exp(site, 10)
 
 
 @pytest.fixture
@@ -89,6 +93,16 @@ def test_suggestion_and_new_registration(registered):
     np.testing.assert_array_equal(shifts(registered)[1], new.dx[1])
     assert "Fix registration, smooth path (all_layers_together: " in log_of(registered.adata_path(10))[-1]
     assert rc.suggest(registered, rc.load_check(registered, 10)).kind == "good"
+
+
+def test_a_real_movement_is_not_a_jump(site):  # noqa: F811
+    record(site, recording(20, jolt=(15, 25, 25, 24, 15))[0])
+    check = rc.load_check(site, 10)
+    marks = rc.find_jumps(check.dx, check.dy, rc.jump_limit(check.dx, check.dy))
+    assert marks[:, 121:124].all()
+    assert rc.suggest(site, check).kind == "good"
+    check.dx[1][122] -= 8  # of the same movement, one frame in one layer is wrong
+    assert rc.suggest(site, check).text.startswith("Layer 2: 1 frame jumps\nSuggested")
 
 
 def test_experiments_without_a_registration(registered):

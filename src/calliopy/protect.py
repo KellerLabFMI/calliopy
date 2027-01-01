@@ -8,7 +8,10 @@ Two rules, both for everything that runs in this Python process, whichever funct
 - **Existing files** (:func:`protect_existing`): new files can be made, but a file that calliopy did
   not make itself cannot be changed, replaced, renamed or deleted. For trying calliopy out on real data.
 
-The one exception is :func:`mark_for_deletion`, which adds ``-DELETE`` to the name of a raw file.
+There are two exceptions: :func:`mark_for_deletion` adds ``-DELETE`` to the name of a raw file, and
+:func:`new_raw_file` lets the backup (:mod:`calliopy.backup`) add a file that is not there yet.
+
+A file that is read-only is not replaced either (:func:`check_write`), although the system would allow that on Linux.
 
 A write that is refused raises :class:`ProtectedError` before anything has happened to the file.
 
@@ -26,13 +29,15 @@ import json
 import logging
 import os
 import re
+import socket
+import stat
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import wraps
 
-__all__ = ["ProtectedError", "check_write", "keep_changeable", "mark_for_deletion", "protect_existing", "protect_raw_data", "save_records"]
+__all__ = ["ProtectedError", "check_write", "keep_changeable", "lock_files", "mark_for_deletion", "new_raw_file", "protect_existing", "protect_raw_data", "save_records"]
 
 log = logging.getLogger(__name__)
 
@@ -106,8 +111,9 @@ class _Existing:
     since, it is protected, unless calliopy has opened it there (:func:`keep_changeable`).
     """
 
-    def __init__(self, folder: str | os.PathLike):
+    def __init__(self, folder: str | os.PathLike, only: str | os.PathLike | None = None):
         self.folder, self.roots = os.path.abspath(os.fspath(folder)), _roots(folder)
+        self.only = None if only is None else _roots(only)
         self.records = os.path.join(self.folder, RECORDS)
         self.made: dict[str, set[tuple[int, float]]] = {}  # by path in the folder
         self.open: dict[str, str] = {}  # written by this process since the last save_records
@@ -117,6 +123,8 @@ class _Existing:
         self.read: dict[str, int] = {}
 
     def below(self, keys: list[str]) -> str | None:
+        if self.only is not None and all(_below(k, r) is None for k in keys for r in self.only):
+            return None
         return next((b for k in keys for r in self.roots if (b := _below(k, r)) is not None), None)
 
     def read_records(self) -> None:
@@ -188,13 +196,21 @@ def _who() -> str:
 # ---------------------------------------------------------------------------------- the check
 _raw: list[str] = []
 _existing: list[_Existing] = []
+_locks: dict[str, Callable[[str], str]] = {}  # by folder: why a file in it is locked, "" if it is not
 _lock = threading.RLock()
 _marking = threading.local()  # .names: the one rename that mark_for_deletion is doing in this thread
+_adding = threading.local()  # .names: the unfinished and the final name of the file that new_raw_file is adding in this thread
 _installed = False
 
 
 def _refuse_raw(path: str) -> None:
     raise ProtectedError(f"calliopy never writes to raw data: {path}")
+
+
+def _is_added(path: str, folder: bool) -> bool:
+    """``path`` is the unfinished file that :func:`new_raw_file` is adding, or a folder above it."""
+    part, _ = getattr(_adding, "names", None) or (None, None)
+    return part is not None and (not os.path.lexists(path) and _below(os.path.dirname(part), path) is not None if folder else path == part)
 
 
 def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
@@ -206,7 +222,7 @@ def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
         return
     path = os.path.abspath(path)
     keys = _keys(path)
-    if any(_below(k, r) is not None for k in keys for r in _raw):
+    if any(_below(k, r) is not None for k in keys for r in _raw) and not _is_added(path, folder):
         _refuse_raw(path)
     for place in _existing:
         name = place.below(keys)
@@ -216,8 +232,8 @@ def _check(path: str, *, folder: bool = False, note: bool = True) -> None:
             if os.path.lexists(path) and not place.ours(name, path):
                 what = "folder" if os.path.isdir(path) else "file"
                 raise ProtectedError(
-                    f"this {what} exists already: {path}. This is a testing version of calliopy. It makes new files, "
-                    "but does not change those that it has not made itself, or that another program has changed since")
+                    f"this {what} exists already: {path}. calliopy is set up to make new files here, "
+                    "but it does not change those that it has not made itself, or that another program has changed since")
             if note and folder:
                 place.folders.add(name)
             elif note:
@@ -266,6 +282,10 @@ def _holds_protected(path: str) -> bool:
 
 def _on_rename(source, target, source_fd=-1, target_fd=-1) -> None:
     a, b = _at(source, source_fd), _at(target, target_fd)
+    if a is not None and b is not None and (a, b) == getattr(_adding, "names", None):
+        if os.path.lexists(b):
+            _refuse_raw(b)
+        return
     if a is not None and b is not None and (a, b) != getattr(_marking, "names", None):
         if _holds_protected(a):
             raise ProtectedError(f"calliopy does not rename a folder with protected data: {a}")
@@ -341,21 +361,45 @@ def protect_raw_data(*folders: str | os.PathLike) -> None:
         _raw.extend(r for f in folders for r in _roots(f) if r not in _raw)
 
 
-def protect_existing(folder: str | os.PathLike) -> None:
+def protect_existing(folder: str | os.PathLike, *, only: str | os.PathLike | None = None) -> None:
     """From now on only files that calliopy has made can be changed in this folder.
+
+    ``only``: a folder in it; what is elsewhere in ``folder`` can be changed.
 
     What calliopy makes is noted down in its folder :data:`RECORDS`, so that it can be changed later
     and by others too, for example the score sheet of a new mouse.
     """
     with _lock:
         _install()
-        if not any(set(place.roots) & set(_roots(folder)) for place in _existing):
-            _existing.append(_Existing(folder))
+        new = _Existing(folder, only)
+        if not any(set(place.roots) & set(new.roots) and place.only in (None, new.only) for place in _existing):
+            _existing.append(new)
+
+
+def lock_files(folder: str | os.PathLike, why: Callable[[str], str]) -> None:
+    """Existing files in ``folder`` for which ``why(path)`` gives a reason cannot be changed by the functions of calliopy.
+
+    Unlike the two rules above, only :func:`check_write` asks for it, which all functions of calliopy that change adata files
+    call: ``why`` may have to look into the ExpLog. A later ``why`` for the same folder replaces the earlier one.
+    """
+    with _lock:
+        _locks.update(dict.fromkeys(_roots(folder), why))
 
 
 def check_write(path: str | os.PathLike) -> None:
     """Raise :class:`ProtectedError` if ``path`` cannot be written, before a long calculation for it."""
-    _check(os.fspath(path), note=False)
+    path = os.path.abspath(os.fspath(path))
+    _check(path, note=False)
+    if _locks and os.path.lexists(path):
+        keys = _keys(path)
+        for why in {w for root, w in list(_locks.items()) if any(_below(k, root) is not None for k in keys)}:
+            if reason := why(path):
+                raise ProtectedError(reason)
+    with contextlib.suppress(FileNotFoundError):
+        mode = os.stat(path).st_mode
+        if stat.S_ISREG(mode) and not mode & stat.S_IWUSR:
+            raise ProtectedError(f"{os.path.basename(path)} is locked (read-only). Metafiles are locked when a posting or a paper uses them: "
+                                 "to change the data, make a new merged dataset")
 
 
 def keep_changeable(path: str | os.PathLike) -> None:
@@ -381,7 +425,7 @@ def mark_for_deletion(path: str | os.PathLike) -> str:
     Raises
     ------
     ProtectedError
-        This is a testing version (:func:`protect_existing`).
+        Files are protected with :func:`protect_existing`, as in a testing version.
     FileExistsError
         There is a file with the new name already.
     ValueError
@@ -400,6 +444,41 @@ def mark_for_deletion(path: str | os.PathLike) -> str:
     finally:
         _marking.names = None
     return path + DELETE
+
+
+@contextlib.contextmanager
+def new_raw_file(path: str | os.PathLike) -> Iterator[str]:
+    """Add a file to the raw data. Yields the name under which it has to be written; at the end it gets the name ``path``.
+
+    Nothing that is there already is changed: an existing ``path`` is refused, before and after the writing. If the block
+    raises, what was written is deleted. Only a file that an earlier, interrupted call on this computer left unfinished
+    is written over; its name ends with ``.part``. Missing folders are made.
+
+    Raises
+    ------
+    FileExistsError
+        There is a file ``path``, or somebody has made one meanwhile.
+    """
+    path = os.path.abspath(os.fspath(path))
+    part = f"{path}.{socket.gethostname()}.part"
+    if getattr(_adding, "names", None):
+        raise RuntimeError("another raw file is being added")
+    if os.path.lexists(path):
+        raise FileExistsError(f"there is already a file {path}")
+    _adding.names = (part, path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            yield part
+            if os.path.lexists(path):
+                raise FileExistsError(f"another program has made {path} meanwhile")
+            os.rename(part, path)  # Windows refuses it too if there is such a file
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(part)
+            raise
+    finally:
+        _adding.names = None
 
 
 def save_records() -> None:

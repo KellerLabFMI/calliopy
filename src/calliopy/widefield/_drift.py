@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from calliopy._matlab import matlab_cast, prctile
+from calliopy._rates import wid_frame_rate
 from calliopy.io import MatStruct, load_wid_data
 from calliopy.widefield._frames import register_frames
 
@@ -67,7 +68,7 @@ def stack_drift(
     *,
     drift_every: int = 1000,
     max_shift: float = 5,
-    frame_rate: float = 100,
+    frame_rate: float | None = None,
     exp_id=None,
     fname_field: str = "wid_fnames",
 ) -> MatStruct:
@@ -94,7 +95,8 @@ def stack_drift(
     max_shift
         Threshold in pixels for flagging movement (MATLAB default 5).
     frame_rate
-        Frame rate in Hz, only for the time axes (MATLAB default 100).
+        Frame rate in Hz, only for the time axes. By default that of the ``.wii`` files beside ``wid_paths``
+        (MATLAB: 100).
     exp_id
         ExpID stored in ``info.ExpID`` and used in plot titles (MATLAB: the input);
         ``None`` stores ``[]``.
@@ -141,6 +143,8 @@ def stack_drift(
     ``channel``), and the ``view_stack`` viewers (``show_viewer``).
     """
     paths = _as_path_list(wid_paths)
+    if frame_rate is None:
+        frame_rate = wid_frame_rate(paths, "stack_drift", "frame_rate")
     n_stacks = len(paths)
     drift_every = int(drift_every)
     if drift_every < 1:

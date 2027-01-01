@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+import queue
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ from unprotected import raw_data_open
 
 import calliopy.app as kpkg
 from calliopy.app._dispatch import ExpResult
+from calliopy.app._jobs import ViewerOpening
 from calliopy.app._window import run
 
 
@@ -165,28 +167,42 @@ def test_register_runs_beside_the_window(open_window, monkeypatch):
         time.sleep(0.02)
     assert "Now processing an exp" in info_text(win) and not win.busy
     assert state(win, "load") == state(win, "register") == "normal"
-    assert win.job_list.texts() == ["Register data: 1 of 6, AA_1"]
+    assert win.job_list.texts() == ["Register data: 1 of 5, AA_1"]
     gate.set()
     win.wait()
     assert state(win, "register") == "normal" and win.job_list.words()[0].startswith("done ")
-    assert [args[1] for args, _ in rec.calls] == [[10], [20], [30], [32], [40], [50]]
+    assert [args[1] for args, _ in rec.calls] == [[20], [30], [32], [40], [50]]  # exp 10 is locked
     assert rec.calls[0][1] == {"reg_on_ch": 1, "missing": "error", "stop_on_error": True}
-    assert "done: 6 ExpIDs, 0 failed" in info_text(win)
+    assert "done: 5 ExpIDs, 0 failed" in info_text(win)
 
 
-def test_only_selected_and_present_only(open_window, monkeypatch):
+def test_only_selected(open_window, monkeypatch):
     rec = Recorder([])
     monkeypatch.setattr(kpkg, "register_exp", rec, raising=False)
     win = open_window(q={"Register data": "Only selected (3)"})
     choose(win, exp=30)
     win.exp_list.choose([win.session.exp_ids.tolist().index(e) for e in (50, 10, 30)])
     win.on_exp_ids()
-    win.present_box.setChecked(True)
-    win.continue_box.setChecked(True)
     win.on_register()
-    assert [args[1] for args, _ in rec.calls] == [[10], [30], [50]]
-    kwargs = rec.calls[0][1]
-    assert kwargs["missing"] == "skip" and kwargs["stop_on_error"] is False
+    assert [args[1] for args, _ in rec.calls] == [[30], [50]]  # exp 10 is locked
+    assert "1 of 3 experiments are left out, because their adata is locked" in info_text(win)
+
+
+def test_a_job_goes_on_after_errors_and_says_which_failed(open_window, monkeypatch):
+    def register(_site, ids, **_kw):
+        if ids[0] in (20, 40):
+            raise FileNotFoundError(f"raw files are missing: S1-T{ids[0]}.lvd")
+        return [ExpResult(ids[0], ("register_bin",), None, None)]
+
+    monkeypatch.setattr(kpkg, "register_exp", register, raising=False)
+    win = open_window(q={"Register data": "Only this animal (6)"})
+    choose(win, exp=30)
+    win.on_register()
+    assert errors(win)[-1].splitlines() == [
+        "Register data: 2 of 5 experiments failed",
+        "exp 20 failed: FileNotFoundError: raw files are missing: S1-T20.lvd", "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd"]
+    assert win.job_list.words()[0].startswith("2 failed") and "done: 5 ExpIDs, 2 failed" in info_text(win)
+    assert "exp 40 failed: FileNotFoundError: raw files are missing: S1-T40.lvd" in info_text(win)
 
 
 def test_cancelled_question_runs_nothing(open_window, monkeypatch):
@@ -201,13 +217,12 @@ def test_cancelled_question_runs_nothing(open_window, monkeypatch):
 def test_error_is_shown(open_window, monkeypatch):
     rec = Recorder(error=RuntimeError("raw files of stack 31 are absent"))
     monkeypatch.setattr(kpkg, "calc_act", rec, raising=False)
-    win = open_window(q={"Calculate activity": "Only this animal (6)"}, threaded=True)
+    win = open_window(q={"Calculate activity": "Only selected (1)"}, threaded=True)
     choose(win, exp=30)
     win.on_calc_act()
     win.wait()
-    msg, = errors(win)
-    assert "Calculate activity failed: RuntimeError: raw files of stack 31 are absent" == msg
-    assert msg in info_text(win)
+    assert errors(win) == ["Calculate activity: exp 30 failed: RuntimeError: raw files of stack 31 are absent"]
+    assert "exp 30 failed: RuntimeError: raw files of stack 31 are absent" in info_text(win)
     assert lamp(win) == "Ready" and state(win, "calc_act") == "normal"
 
 
@@ -234,10 +249,10 @@ def test_what_a_step_runs_on(open_window, monkeypatch):
     assert win.dialogs.kinds("questdlg")[-1][2] == ("Only selected (1)", "Only this animal (6)", "All project experiments (7)", "Cancel")
     win.dialogs.q["Check adata"] = "All project experiments (7)"
     win.on_check_adata()
-    assert [args[1] for args, _ in rec.calls[1:]] == [[e] for e in (10, 20, 30, 32, 40, 50, 80)]
+    assert [args[1] for args, _ in rec.calls[1:]] == [[e] for e in (20, 30, 32, 40, 50, 80)]  # exp 10 is locked
     win.dialogs.q["Check adata"] = "Cancel"
     win.on_check_adata()
-    assert len(rec.calls) == 8
+    assert len(rec.calls) == 7
 
 
 def test_load_list_failed_reload(open_window, monkeypatch):
@@ -245,15 +260,13 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
     class Viewer:
         def __init__(self, code):
-            self.code, self.stdin = code, io.BytesIO()
+            self.code, self.stdin, self.stdout = code, io.BytesIO(), ['["Aux file", 40]\n'] + ['[null, 100]\n'] * (not code)
 
         def poll(self):
             return self.code
 
-        def wait(self, timeout):
-            if self.code is None:
-                raise subprocess.TimeoutExpired("viewer", timeout)
-            return self.code
+        def wait(self):
+            return self.code or 0
 
     code = [None]
     monkeypatch.setattr("calliopy.app._window.launch_viewer",
@@ -279,6 +292,46 @@ def test_load_list_failed_reload(open_window, monkeypatch):
 
 
 # ---------------------------------------------------------------- files, roi data
+def until(win, condition, seconds=20):
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end
+        process()
+        win.drain()
+        time.sleep(0.01)
+
+
+def test_a_viewer_that_opens_is_in_the_list_of_jobs(open_window, monkeypatch):
+    lines = queue.Queue()
+
+    class Viewer:
+        stdin, stdout = io.BytesIO(), iter(lines.get, None)
+        poll = wait = staticmethod(lambda: 0)
+
+    monkeypatch.setattr("calliopy.app._window.launch_viewer", lambda *_, **__: Viewer())
+    win = open_window(threaded=True)
+    choose(win, exp=30)
+    win.on_load()
+    until(win, lambda: win.job_list.texts() == ["Data viewer: 30"])
+    assert win.job_list.words() == ["opening"]
+    lines.put('["Times of the images, ch470", 62]')
+    until(win, lambda: win.job_list.words() == ["62 %"])
+    assert not win.jobs.active()  # it does not wait for the jobs, and they not for it
+    win.job_list.choose([0])
+    win._show_jobs()
+    assert win.remove_button.text() == "Close the viewer"
+    lines.put("[null, 100]")
+    until(win, lambda: win.job_list.texts() == [])
+    win.openings.append(ViewerOpening(30))
+    win.openings[0].viewer = Viewer()
+    win._show_jobs()
+    win.job_list.choose([0])
+    win.on_remove_job()
+    assert Viewer.stdin.closed
+    win.openings.clear()
+    lines.put(None)
+
+
 def test_files_are_ticked(open_window):
     win = open_window()
     choose(win, exp=30)
@@ -384,7 +437,7 @@ def test_run_from_environment(site, monkeypatch):  # noqa: F811
     monkeypatch.setenv("CALLIOPY_EXPLOG", str(site.explog))
     win = run(block=False, dialogs=FakeDialogs(), missing="skip")
     try:
-        assert win.session.missing == "skip" and win.present_box.isChecked()
+        assert win.session.missing == "error"  # the window never processes a part of an experiment
     finally:
         win.close()
 
@@ -514,8 +567,8 @@ def test_explog_that_cannot_be_read_after_signing_in(open_window, site, monkeypa
 
 def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
     win = open_window()
-    assert [win.tabs.name(i) for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
-    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, False, False]
+    assert [win.tabs.name(i) for i in range(5)] == ["Data", "Mice", "Project", "Merged datasets", "Import images"]
+    assert [not win.tabs.problem(i) for i in range(5)] == [True, True, False, False, False]
     assert "create_project" in win._tab_problem("Project") and win._tab_problem("Data") == ""
 
     class Saves:
@@ -524,7 +577,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 
     site.saves = Saves()
     win = open_window()
-    assert [not win.tabs.problem(i) for i in range(4)] == [True, True, True, False]
+    assert [not win.tabs.problem(i) for i in range(5)] == [True, True, True, False, False]
     win.tabs.setCurrentIndex(2)
     win.explog_problem = "gone"
     win._update_buttons()
@@ -534,7 +587,7 @@ def test_tabs_without_functions_are_gray(open_window, site):  # noqa: F811
 def test_bar_with_the_pages(open_window):
     win = open_window()
     bar = win.tabs.list
-    assert [bar.item(i).text() for i in range(4)] == ["Data", "Mice", "Project", "Merged datasets"]
+    assert [bar.item(i).text() for i in range(5)] == ["Data", "Mice", "Project", "Merged datasets", "Import images"]
     assert "Project: " in bar.item(2).toolTip() and not bar.item(2).flags() & Qt.ItemFlag.ItemIsEnabled
     bar.setCurrentRow(1)
     assert win.tabs.currentWidget() is win.mice_tab

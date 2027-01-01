@@ -15,7 +15,7 @@ function ref_projmeta(sample_dir, out_dir) %#ok<INUSL>
 %   project defaults, Excel files and interactive input), TP_checkPmSites and the cell
 %   browser (graphics), pm_info (prints only).
 
-blocks = {@ref_stackid, @ref_remove_html, @ref_pulsed, @ref_lick, @ref_extend_trig, ...
+blocks = {@ref_stackid, @ref_remove_html, @ref_pulsed, @ref_lick, ...
     @ref_vel, @ref_vr_vel, @ref_act2mat, @ref_pm_expids, @ref_qexp, @ref_smoothed_rois, ...
     @ref_preprocess_wf, @ref_aux_method};
 for k = 1:numel(blocks)
@@ -52,13 +52,6 @@ function ref_lick(out_dir)
 % out1 = x, out2 = get_lick_times_thrsh(x)
 x = zeros(1, 500); x([10:12 100 300:305]) = 4; x(400) = 0.5;
 save_ref(out_dir, 'projmeta_lick', 'synthetic', x, get_lick_times_thrsh(x));
-end
-
-function ref_extend_trig(out_dir)
-% out1 = x, out2 = assign_processed_aux(x, {'extend_trig_to_200ms'}, 'Reward'){1,2}
-x = zeros(1, 2000); x(101:105) = 1; x(900:1000) = 2; x(1950:1960) = 1;
-p = assign_processed_aux(x, {'extend_trig_to_200ms'}, 'Reward');
-save_ref(out_dir, 'projmeta_extend_trig', 'synthetic', x, p{1, 2});
 end
 
 function ref_vel(out_dir)

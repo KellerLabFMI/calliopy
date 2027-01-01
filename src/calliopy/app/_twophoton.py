@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._rates import adata_rates
 from ..data import correct_line_shift
 from ..explog import exp_log_rows
 from ..io import Adata, MatStruct, load_bin, load_lvd, read_history, write_adata
@@ -381,6 +382,7 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     - The registration check figure is saved only when ``check_figure_dir`` is given,
       under that folder (MATLAB: a fixed sub-folder of the adata root).
     - ``missing`` and ``max_frames`` are additions.
+    - The sampling rates are saved too (``aux_rate_hz``, ``frame_rate_hz``).
     - Kept from MATLAB: the layer rotation that ``load_bin.m`` applies to stack 231419.
     """
     _check_missing(missing)
@@ -393,6 +395,8 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     info = site.exp_info(exp_id)
     fnames = _paths(info, "fnames")
     sec_fnames = _paths(info, "sec_fnames")
+    if missing == "error":
+        site.check_raw_files(exp_id)
     if not fnames:
         raise FileNotFoundError(f"experiment {exp_id} has no .bin files in the ExpLog")
     present = _present(fnames, missing, ".bin file")
@@ -427,7 +431,10 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
         result = register_bin_frames(source, nbr_frames.reshape(1, -1), sec=sec, reg_on_ch=reg_on_ch,
                                      template_frames=_TEMPLATE_FRAMES)
     check_unchanged(path, before)
-    save_register_bin_results(path, result, aux_files=_paths(info, "aux_files"), fnames=fnames,
+    aux_files = _paths(info, "aux_files")
+    rates = None if "mean_data" in result else adata_rates(
+        aux_files, images=[f if i in present else None for i, f in enumerate(fnames)], n_layers=n_layers)
+    save_register_bin_results(path, result, aux_files=aux_files, fnames=fnames, rates=rates,
                               mouse_id=str(info["mouse_id"]), user_id=str(info["userID"]))
     if check_figure_dir is not None and "mean_data" not in result:
         fig = plot_check_registration(result["dx"], result["dy"], result["template"])
@@ -750,6 +757,10 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     info = site.exp_info(exp_id)
     fnames = _paths(info, "fnames")
     aux_files = _paths(info, "aux_files")
+    if missing == "error":
+        site.check_raw_files(exp_id)
+    if not fnames:
+        raise FileNotFoundError(f"experiment {exp_id}: the first stack has no .bin file")
     present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
     n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
     sec_fnames = _paths(info, "sec_fnames")
@@ -902,6 +913,8 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
         sa = Adata(site.adata_path(site_id))
         site_rois = _cells(sa["ROIs"])
         site_shapes = [np.shape(t) for t in _cells(sa["template"])]
+    if missing == "error":
+        site.check_raw_files(exp_id)
     channel = _activity_channel(path)
     found, rois_cut = _compare(info, adata, rois, channel, missing, max_frames)
     act = np.array([[f.similarity for f in found]])

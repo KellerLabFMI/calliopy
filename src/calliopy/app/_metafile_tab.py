@@ -14,6 +14,10 @@ Differences from MATLAB
   codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
 - Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
   function ``create_merged_dataset`` of ``Site.saves`` gives the number and saves the description.
+- It gets the fields of the experiments (Project tab) in place of the columns of the MetaInfo Excel table, and the
+  question for the files says which are not filled in.
+- A metafile can be deleted with a reason (``delete_metafile`` of ``Site.saves``). Its entry in the ExpLog stays, and deleted ones
+  can be shown. One that a posting or a paper uses is locked.
 - The list says when experiments got one of the codes of a merged dataset after it was made.
 """
 
@@ -25,10 +29,12 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QDialog,
     QGridLayout,
     QHBoxLayout,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -37,6 +43,8 @@ from .. import _qt as qt
 from ..labstyle import SIZE, Panel
 from ._code_dialogs import ask_experiments
 from ._metafiles import (
+    DELETED,
+    DELETED_BUT_THERE,
     DESCRIBED,
     NO_FILE,
     NOT_DESCRIBED,
@@ -44,7 +52,9 @@ from ._metafiles import (
     Metafile,
     MetafileList,
     NewMetafile,
+    check_deletion,
     count_new,
+    delete_metafile,
     first_description,
     list_metafiles,
     projects_to_read,
@@ -56,11 +66,12 @@ from ._session import SELECT_USER
 if TYPE_CHECKING:
     from ._window import CalliopyWindow
 
-__all__ = ["Choice", "MetafileTab", "ask_choices"]
+__all__ = ["Choice", "MetafileTab", "ask_choices", "ask_reason"]
 
 log = logging.getLogger(__name__)
 
-_STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_FILE: ("no file", "idle")}
+_STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_FILE: ("no file", "idle"),
+           DELETED: ("deleted", "idle"), DELETED_BUT_THERE: ("deleted, file still there", "warning")}
 _TITLES = dict(zip(PLACES, ("Recording location", "Stimulation location", "Paradigm", "Marker")))
 _CANCEL, _AGAIN, _NEW_CHANNEL = "Cancel", "Try again", "A new channel"
 
@@ -122,6 +133,61 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
     return (chosen(), checked.isChecked(), typed.text()) if top.exec() == QDialog.DialogCode.Accepted else None
 
 
+def ask_reason(win: CalliopyWindow, file: Metafile, others: Sequence[str]) -> dict[str, str] | None:
+    """Show what is about to be deleted and ask why: the form ``reason``, ``supersededby``. None if it was closed.
+
+    ``others``: the metafiles that can take its place.
+    """
+    top = QDialog(win)
+    top.setWindowTitle("Delete merged dataset")
+    layout = QVBoxLayout(top)
+    layout.setSpacing(SIZE["gap"])
+    purpose = file.values["description"].strip().split("\n", 1)[0]
+    layout.addWidget(qt.label(file.text if file.contents or not purpose else f"{file.name} - {purpose}", "", wrap=True))
+    layout.addWidget(qt.label("The file will be deleted. Its entry in the ExpLog, its number, and the reason will stay.", wrap=True))
+    group = QButtonGroup(top)
+    unused, superseded, other = (QRadioButton(t) for t in ("No longer needed", "Superseded by", "Another reason"))
+    successor, words = qt.Choice(), qt.Line()
+    successor.set_items(["", *others])
+    superseded.setEnabled(bool(others))
+    for button in (unused, superseded, other):
+        group.addButton(button)
+    grid = QGridLayout()
+    grid.setSpacing(SIZE["gap"])
+    grid.setColumnStretch(1, 1)
+    grid.addWidget(unused, 0, 0)
+    for i, (button, box) in enumerate(((superseded, successor), (other, words)), 1):
+        grid.addWidget(button, i, 0)
+        grid.addWidget(box, i, 1)
+    layout.addLayout(grid)
+    cancel, go = qt.button(_CANCEL, top.reject, "quiet"), qt.button("Delete", top.accept, "danger")
+    line = QHBoxLayout()
+    line.addStretch(1)
+    line.addWidget(cancel)
+    line.addWidget(go)
+    layout.addLayout(line)
+    go.setAutoDefault(False)
+    cancel.setDefault(True)
+
+    def answer() -> dict[str, str]:
+        if superseded.isChecked():
+            name = successor.text().strip()
+            return {"reason": f"superseded by {name}" if name else "", "supersededby": name}
+        return {"reason": "no longer needed" if unused.isChecked() else words.text().strip() if other.isChecked() else "", "supersededby": ""}
+
+    def update(*_):
+        successor.setEnabled(superseded.isChecked())
+        words.setEnabled(other.isChecked())
+        go.setEnabled(bool(answer()["reason"]))
+
+    group.buttonToggled.connect(update)
+    successor.currentTextChanged.connect(update)
+    words.textChanged.connect(update)
+    update()
+    top.resize(560, 260)
+    return answer() if top.exec() == QDialog.DialogCode.Accepted else None
+
+
 class MetafileTab(QWidget):
     """List of the metafiles of the user's projects and the form beside it, in the window ``win``."""
 
@@ -129,11 +195,14 @@ class MetafileTab(QWidget):
         super().__init__()
         self.win, self.site = win, win.session.site
         self.found = MetafileList()
+        self._listed: list[Metafile] = []  # those in the list
         self.user = ""  # user whose metafiles are in the list
         self.loaded: tuple[str, Any] | None = None  # name and proj_meta of the last one
         self._begun = ""  # description that a new entry began with
         self.ask: Callable[..., Any] = ask_choices
         self.ask_experiments: Callable[..., Any] = ask_experiments
+        self.ask_reason: Callable[..., Any] = ask_reason
+        self._locked: frozenset[str] | None = None  # names in lower case; None: not read yet
         gap = SIZE["gap"]
         left = Panel("Merged datasets and metafiles")
         self.list = qt.TextList()
@@ -141,9 +210,13 @@ class MetafileTab(QWidget):
         self.load_button = qt.button("Load", self.on_load)
         self.browse_button = qt.button("Cell browser", self.on_browse)
         self.new_button = qt.button("New merged dataset", self.on_new)
+        self.delete_button = qt.button("Delete", self.on_delete, "danger")
+        self.show_deleted = QCheckBox("Show deleted")
+        self.show_deleted.toggled.connect(self.on_show_deleted)
         left.body.addWidget(self.list, 1)
+        left.body.addWidget(self.show_deleted)
         left.body.addLayout(qt.row(self.load_button, self.browse_button))
-        left.body.addLayout(qt.row(self.new_button))
+        left.body.addLayout(qt.row(self.new_button, self.delete_button))
 
         form = Panel("Description")
         self.boxes = {"projectid": qt.Choice(), **{key: qt.Choice(free=True) for key in _TITLES}}
@@ -155,6 +228,8 @@ class MetafileTab(QWidget):
             grid.setColumnStretch(column, 1)
         form.body.addLayout(grid)
         self.description = qt.text_area(wrap=False)  # the lines of a summary are long
+        self.history = qt.label("", wrap=True)
+        form.body.addWidget(self.history)
         form.body.addWidget(qt.label("Description"))
         form.body.addWidget(self.description, 1)
         self.save_button = qt.button("Save", self.on_save, "primary")
@@ -183,6 +258,7 @@ class MetafileTab(QWidget):
         self.user = user  # also after an error: not again by itself
         self.found = self.win._guard(lambda: list_metafiles(session, user), "Metafiles") or MetafileList()
         files = self.found.files
+        self._lock()
         count_new(self.site, files)
         self._fill()
         for key, box in self.boxes.items():
@@ -190,29 +266,59 @@ class MetafileTab(QWidget):
         count = sum(f.state == NOT_DESCRIBED for f in files)
         if count:
             log.info("Metafiles of %s that are not described: %d", user, count)
-        first = [i for i, f in enumerate(files) if f.name == select] or [i for i, f in enumerate(files) if f.state == NOT_DESCRIBED]
+        shown = self.shown
+        first = [i for i, f in enumerate(shown) if f.name == select] or [i for i, f in enumerate(shown) if f.state == NOT_DESCRIBED]
         self.list.choose([first[0] if first else 0])
         self.on_select()
         self._look_for_new()
 
+    @property
+    def shown(self) -> list[Metafile]:
+        """The metafiles in the list: without deleted ones unless they were asked for."""
+        return [f for f in self.found.files if f.state != DELETED or self.show_deleted.isChecked()]
+
+    def on_show_deleted(self) -> None:
+        file = self.selected
+        self._fill()
+        self.list.choose([self.shown.index(file)] if file in self.shown else [])
+        self.on_select()
+
+    def _lock(self) -> None:
+        for f in self.found.files:
+            f.locked = f.name.lower() in (self._locked or ())
+
     def _fill(self) -> None:
         def state(f: Metafile) -> tuple[str, str]:
+            if f.locked and f.state == DESCRIBED and not f.new:
+                return "locked", "text_secondary"
             return (f"{f.new} new experiment{'s' * (f.new != 1)}", "text_secondary") if f.new and f.state == DESCRIBED else _STATES[f.state]
 
-        files = self.found.files
+        files = self._listed = self.shown
         self.list.fill([f.text for f in files], [state(f) for f in files])
 
     def _look_for_new(self) -> None:
-        """Read the projects that are not known yet, to say which merged datasets have new experiments with their codes."""
+        """Read which metafiles are locked, and the projects that are not known yet, to say which merged datasets have new
+        experiments with their codes."""
         found, projects = self.found, projects_to_read(self.site, self.found.files)
-        if not projects:
+        locked = self.site.save_function("locked_metafiles") if self._locked is None else None
+        if not projects and not locked:
             return
 
         def read():
-            return {p: self.site.fetch_project(p, False) for p in projects}
+            names: frozenset[str] = frozenset()
+            if locked:
+                try:
+                    names = frozenset(n.lower() for n in locked())
+                except Exception as err:  # noqa: BLE001 - only the word in the list is missing: deleting checks it again
+                    log.warning("It is not known which metafiles are locked: %s", err)
+            return names, {p: self.site.fetch_project(p, False) for p in projects}
 
-        def done(tables):
+        def done(answer):
             self.win.status.setText("")
+            names, tables = answer
+            if locked:
+                self._locked = names
+                self._lock()
             for project, table in tables.items():
                 self.site.keep_project(project, False, table)
             if self.found is found:
@@ -220,13 +326,14 @@ class MetafileTab(QWidget):
                 chosen = self.list.chosen()
                 self._fill()
                 self.list.choose(chosen)
+                self._say_history()
 
         self.win.run_job("Look for new experiments", read, done, note=False)
 
     @property
     def selected(self) -> Metafile | None:
         chosen = self.list.chosen()
-        return self.found.files[chosen[0]] if chosen else None
+        return self._listed[chosen[0]] if chosen else None
 
     def on_select(self) -> None:
         """MATLAB ``MetafilesListBoxValueChanged``; for a new entry also ``MetaDocButtonPushed``."""
@@ -234,9 +341,15 @@ class MetafileTab(QWidget):
         for key, box in self.boxes.items():
             box.set_text(file.values[key] if file else "")
         new = file is not None and file.state == NOT_DESCRIBED
+        self._say_history()
         self._begun = first_description(self.site, file.name) if new else ""
         self._write(self._begun if new else file.values["description"] if file else "")
         self.update_state()
+
+    def _say_history(self) -> None:
+        text = self.selected.history if self.selected else ""
+        self.history.setText(text)
+        self.history.setVisible(bool(text))
 
     def _write(self, text: str) -> None:
         self.description.setPlainText(text.replace("\r\n", "\n"))
@@ -249,11 +362,14 @@ class MetafileTab(QWidget):
         """Enable what can be used now."""
         win, file = self.win, self.selected
         usable = not win.busy and not win.explog_problem and win.session.user != SELECT_USER
-        ok = usable and file is not None and bool(self.site.save_function("describe_metafile"))
+        gone = file is not None and file.state in (DELETED, DELETED_BUT_THERE)
+        ok = usable and file is not None and not gone and bool(self.site.save_function("describe_metafile"))
         for widget in (*self.boxes.values(), self.description, self.save_button):
             widget.setEnabled(ok)
         for button in (self.load_button, self.browse_button):
-            button.setEnabled(usable and file is not None and file.state != NO_FILE)
+            button.setEnabled(usable and file is not None and not gone and file.state != NO_FILE)
+        self.delete_button.setEnabled(usable and file is not None and file.state in (DESCRIBED, DELETED_BUT_THERE) and not file.locked
+                                      and bool(self.site.save_function("delete_metafile")))
         project = win.session.project
         has_project = bool(project) and project != "none"
         self.new_button.setEnabled(usable and has_project)
@@ -271,6 +387,49 @@ class MetafileTab(QWidget):
         form = {"metadataname": file.name, "description": text, **{k: box.text().strip() for k, box in self.boxes.items()}}
         # after an error the form keeps what was typed
         self.win.check_and_save(title, "describe_metafile", form, lambda: self.reload(file.name), self.update_state)
+
+    # ------------------------------------------------------------------ delete
+    def on_delete(self) -> None:
+        """Check whether the metafile may be deleted, ask why, mark it in the ExpLog, and delete the file."""
+        file, title = self.selected, "Delete merged dataset"
+        if file is None:
+            return
+
+        def refused(report):
+            self.win._error(title, RuntimeError("; ".join(report.errors) or "No reason was given."))
+
+        def checked(answer):
+            self.win.status.setText("")
+            now, report = answer
+            if report.errors:
+                refused(report)
+                return
+            why: dict[str, str] | None = {}
+            if file.state == DESCRIBED:
+                others = [f.name for f in self.found.files if f.state == DESCRIBED and f is not file
+                          and f.values["projectid"] == file.values["projectid"]]
+                why = self.ask_reason(self.win, file, others)
+                if not why:
+                    return
+            if self.loaded and self.loaded[0] == file.name:
+                self.loaded = None
+            details = [why["reason"]] if why else []
+            self.win.run_job(f"Delete {file.name}", lambda: delete_metafile(self.site, file, now, why), deleted, lost, details=details)
+
+        def deleted(report):
+            self.win.status.setText("")
+            self.reload(file.name)
+            if report.errors or not report.saved:
+                refused(report)
+            else:
+                log.info("Deleted merged dataset: %s", file.name)
+
+        def lost(err):  # it may be marked already: show what is there now
+            self.win.status.setText("")
+            self.reload(file.name)
+            self.win._error(title, err)
+
+        self.win.run_job(f"{title}: check", lambda: check_deletion(self.site, file), checked, note=False)
 
     # ------------------------------------------------------------------ load
     def on_load(self) -> None:
@@ -356,6 +515,9 @@ class MetafileTab(QWidget):
             text = "What should be in the merged dataset? The images themselves (.bin, .wid) are usually left out."
             if new.not_read:
                 text += f"\n\nLeft out, because nothing from them goes into a merged dataset yet: {', '.join(new.not_read)}"
+            if empty := new.not_filled_in():
+                text += "\n\nThese fields are not filled in for all experiments and stay empty there. The Project tab has them:\n"
+                text += "\n".join(empty)
             lists = [Choice("Types of files", new.file_types, files)]
             if new.channels:
                 lists.append(Choice("Aux channels", new.channels, channels, needed=False))
@@ -389,6 +551,9 @@ class MetafileTab(QWidget):
                 self.loaded = new.name, proj_meta
                 log.info("Saved merged dataset: %s", new.name)
                 self.reload(new.name)
+                if new.no_notes:
+                    text = f"{new.name} has no lab notes, because they could not be read: {new.no_notes}"
+                    self.win.dialogs.msgbox(title, text, "warn")
                 missing = without_video(proj_meta)
                 if missing:
                     text = f"{new.name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
