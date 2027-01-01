@@ -202,6 +202,7 @@ def load_exp(
       samples, which is right only at 1000 Hz (bug, corrected).
     - With ``mean_data`` in the adata file no camera file is read; MATLAB still tries '.eyeR' and
       '.ton' and fails, because it has no aux data then.
+    - The '.ini' and '.wii' files of every ``main_channel`` give the frame times (MATLAB: only of 525 and 610).
     - Requesting '.ini' also loads the aux data, which its frame-time step needs (MATLAB
       crashes when '.ini' is requested alone).
     - ``ach.auxrec.channel<k>`` is the label of the channel, as in MATLAB. What the file says about the
@@ -222,11 +223,11 @@ def load_exp(
 
     load_2p = ".bin" in ft or f"{main_channel[2:]}.bin" in ft
     load_2p_sec = bool(sec) and f"{sec[0][2:]}.bin" in ft
-    load_ini = any(f in ft for f in (".ini", "525.ini", "610.ini"))
+    load_ini = any(f in ft for f in (".ini", "525.ini", "610.ini", f"{main_channel[2:]}.ini"))
     load_aux = ".lvd" in ft
     load_ach = ".ach" in ft
     load_wid = ".wid" in ft
-    load_wii = any(f in ft for f in (".wii", "525.wii", "610.wii"))
+    load_wii = any(f in ft for f in (".wii", "525.wii", "610.wii", f"{main_channel[2:]}.wii"))
     want_wcp = ".wcp" in ft
     load_tif = any(".tif" in f for f in ft)
     load_owl = any("owl.avi" in f for f in ft)
