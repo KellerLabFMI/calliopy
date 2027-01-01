@@ -291,6 +291,13 @@ def test_pm_info():
     assert lines[-2] == "u"
 
 
+def test_pm_info_of_two_channels():
+    pm = make_proj_meta()
+    for r in pm[0, 0].rd.ravel():
+        r["act_ch525"] = r["act_ch610"] = r.pop("act")
+    np.testing.assert_array_equal(pm_info(pm).cells_per_animal, [5, 0])
+
+
 def test_act2mat_and_trig2snps():
     pm = make_proj_meta()
     res = act2mat(pm, 0, 0)
