@@ -785,6 +785,8 @@ class WidefieldPage(QWidget):
         self.points: list[list[tuple[float, float] | None]] = []  # pairs (fixed, moving), 1-based x, y
         self.targets: list[pyqtgraph.TargetItem] = []
         self._phase = False
+        self._images: dict[Any, tuple[np.ndarray, np.ndarray]] = {}  # of the shown pair, calculated in a thread
+        self._fit_images = False  # when they are there
 
         self.show_box = qt.Choice((OVERLAY, "Blink", SIDE))
         self.show_box.picked.connect(lambda _: self.draw())
@@ -875,6 +877,8 @@ class WidefieldPage(QWidget):
 
     def clear(self) -> None:
         self._blink.stop()
+        self.window_.drop("align")
+        self._images = {}
         self.check = None
 
     def show_check(self, check: rc.WidefieldCheck) -> None:
@@ -890,12 +894,38 @@ class WidefieldPage(QWidget):
 
     def show_pair(self) -> None:
         self.points = []
+        self.window_.drop("align")
+        self._images = {}
         for p in (self.left, self.right):
             p.new_data()
+            p.image.clear()  # not the images of another experiment until these are there
+            p.set_title("")
+        self._fit_images = True
         self.which.set_text("New" if self.new is not None else "Saved")
         self.draw()
-        for p in (self.left, self.right):
-            p.fit(always=True)
+
+    def _aligned(self, tform: np.ndarray | None) -> tuple[np.ndarray, np.ndarray] | None:
+        """The two images after ``tform``; None if they are not there yet: then a thread calculates them, and they are drawn after that."""
+        pair, vessels = self.pair, self.vessels.isChecked()
+        key = vessels, None if tform is None else tform.tobytes()
+        if key in self._images:
+            return self._images[key]
+
+        def done(images):
+            while len(self._images) >= 6:  # each place marked by hand gives another one
+                del self._images[next(iter(self._images))]
+            self._images[key] = images
+            self.draw()
+
+        self.window_.work("align", lambda: rc.aligned(pair, tform, vessels=vessels), done,
+                          lambda err: self.window_.problem("Images", err), pool="look")
+        return None
+
+    def _fit_once(self) -> None:
+        if self._fit_images:
+            self._fit_images = False
+            for p in (self.left, self.right):
+                p.fit(always=True)
 
     def _set_by_hand(self, on: bool) -> None:
         self.settings.setCurrentIndex(int(on))
@@ -922,13 +952,18 @@ class WidefieldPage(QWidget):
             self.match_text.setText("")
             self.result_text.setText("There is nothing to register here.")
             self._draw_points()
+            self._fit_once()
             return
         marking = self.by_hand.isChecked() and mode == SIDE
         which = "Not registered" if marking else self.which.text()
         if which == "New" and self.new is None:
             which = "Saved"
         tform = {"New": self.new.tform if self.new else None, "Saved": pair.tform, "Not registered": None}[which]
-        fixed, moving = rc.aligned(pair, tform, vessels=self.vessels.isChecked())
+        self._state()
+        images = self._aligned(tform)
+        if images is None:  # they are drawn when they are there
+            return
+        fixed, moving = images
         name = f"Exp {check.exp_id}" + (f", {pair.name}" if pair.suffix else "")
         kind = self.vessels.isChecked()
         self._blink.stop() if mode != "Blink" else self._blink.start() if not self._blink.isActive() else None
@@ -949,7 +984,7 @@ class WidefieldPage(QWidget):
         value = {"New": self.new.similarity if self.new else np.nan, "Saved": pair.similarity}.get(which, np.nan)
         self.match_text.setText("" if np.isnan(value) else f"Match {value:.2f}")
         self._draw_points()
-        self._state()
+        self._fit_once()
 
     def _state(self) -> None:
         pair, new, why = self.pair, self.new, self.window_.why_not(self.check.exp_id)
@@ -962,6 +997,7 @@ class WidefieldPage(QWidget):
         self.save_button.setEnabled(new is not None and not why)
         self.discard_button.setEnabled(new is not None)
         ids = self.window_.chosen()
+        self.try_button.setEnabled(not self.window_.waits("try"))
         self.try_button.setText(f"Calculate for {len(ids)} experiments" if len(ids) > 1 else "Calculate the new registration")
         done = sum(None not in p for p in self.points)
         self.points_text.setText(f"{done} place{'' if done == 1 else 's'} in both images")
@@ -1036,13 +1072,18 @@ class WidefieldPage(QWidget):
         """Register the chosen experiments again, without saving."""
         site, ids = self.window_.site, self.window_.chosen()
 
+        def stop():
+            return not self.window_._open
+
         def work():
             found, errors = {}, []
             for e in ids:
                 try:
                     check = rc.load_check(site, e)
                     for pair in getattr(check, "pairs", []):
-                        found[e, pair.suffix] = rc.register_again(pair)
+                        found[e, pair.suffix] = rc.register_again(pair, stop=stop)
+                except Stopped:
+                    break
                 except Exception as err:  # noqa: BLE001 - the others can still be registered
                     errors.append((e, err))
             return found, errors
@@ -1060,7 +1101,8 @@ class WidefieldPage(QWidget):
             self.window_.show_words()
 
         self.window_.set_state("active", "Registering")
-        self.window_.work("try", work, done, lambda err: self.window_.problem("Try", err))
+        self.window_.work("try", work, done, lambda err: self.window_.problem("Try", err), pool="look")
+        self.draw()
 
     def discard(self) -> None:
         self.window_.candidates.pop((self.check.exp_id, self.pair.suffix), None)
@@ -1174,6 +1216,10 @@ class RegistrationWindow(qt.Window):
             return
         self._waiting[key] = self._pools[pool].submit(fn), done, failed
 
+    def waits(self, key: Any) -> bool:
+        """This work has not finished."""
+        return key in self._waiting
+
     def drop(self, key: Any) -> None:
         """The result of this work is not wanted any more."""
         old = self._waiting.pop(key, None)
@@ -1196,7 +1242,7 @@ class RegistrationWindow(qt.Window):
         look = self.two_photon.look
         if look is not None and ("match", id(look)) in self._waiting:
             self.two_photon.draw_match()
-        reading = any(key in self._waiting for key in ("open", "show", "images", "save"))
+        reading = any(key in self._waiting for key in ("open", "show", "images", "save", "align", "try"))
         self._busy_since = (self._busy_since or time.monotonic()) if reading else None
         self.busy.setVisible(reading and time.monotonic() - self._busy_since > BUSY_AFTER)
         progress = {e: round(f, 2) for e, f in self.progress.items()}, {e: round(x.progress, 2) for e, x in self.looks.items() if x.progress is not None}
@@ -1336,7 +1382,7 @@ class RegistrationWindow(qt.Window):
             check = found if look is None else look.check
             if look is not None:
                 self.looks[exp_id] = look
-            self.set_state("ok", "Ready")
+            self.set_state(*(("active", "Registering") if self.waits("try") else ("ok", "Ready")))
             self.words[exp_id] = rc.summary(check)
             page = {rc.TwoPhotonCheck: self.two_photon, rc.WidefieldCheck: self.widefield}.get(type(check))
             for other in (self.two_photon, self.widefield):
