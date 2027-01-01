@@ -11,6 +11,7 @@ structs); ``rd`` of a site is the ``(nLayers, nTimepoints)`` struct array.
 from __future__ import annotations
 
 import logging
+import re
 import uuid as _uuid
 from typing import NamedTuple
 
@@ -141,6 +142,8 @@ def pm_info(proj_meta, run_threshold: float | None = None) -> PmInfoResult:
 
     Differences from MATLAB
     -----------------------
+    In widefield files with two channels (``act_ch525``, ``act_ch610``) the ROIs are counted. MATLAB looks only for
+    ``act`` and says 0 cells (an error, corrected).
     The text is returned and logged; writing it to ``_metaData/pm_info/<fname>.txt`` is
     left to the caller. Without an ``Acode`` field the first line is written once (MATLAB
     reuses the format for its surplus argument and prints a second, garbled line).
@@ -156,7 +159,8 @@ def pm_info(proj_meta, run_threshold: float | None = None) -> PmInfoResult:
         rd = _rd(site)
         try:
             for j in range(rd.shape[0]):
-                a = np.asarray(_get(rd[j, 0], "act"))
+                r = rd[j, 0]
+                a = np.asarray(_get(r, next((k for k in r if re.fullmatch(r"act(_(ch\d+|min))?", k)), "act")))
                 tmp += a.shape[0] if a.ndim else 0
         except (IndexError, TypeError, KeyError):
             pass
