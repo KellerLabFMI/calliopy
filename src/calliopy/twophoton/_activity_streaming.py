@@ -26,10 +26,11 @@ import numpy as np
 import scipy.sparse
 
 from .._matlab import matlab_cast, mround
+from .._progress import part as part_of_all
+from .._progress import report
 from ..data import estimate_line_shift
 from ..io import MatStruct
-from ..widefield._frames import _pad_value, n_threads
-from ._streaming import _ahead
+from ..widefield._frames import _ahead, _pad_value, n_threads
 
 _BLOCK = 25  # frames per layer read at once
 _SAMPLE = 200  # frames per layer for the estimates
@@ -358,13 +359,15 @@ def stream_activity(source: Any, tasks: Sequence[LayerTask | None], *, traces: b
         def go_through(add: Callable, which: Sequence[int]) -> None:
             stream = _ahead(source.parts(edges), reader)
             try:
-                for (a, _), part in zip(pairwise(edges), stream, strict=True):
-                    list(pool.map(lambda k: add(layers[k], a, part[k].transpose(2, 0, 1)), which))  # noqa: B023
+                for (a, b), frames in zip(pairwise(edges), stream, strict=True):
+                    list(pool.map(lambda k: add(layers[k], a, frames[k].transpose(2, 0, 1)), which))  # noqa: B023
+                    report(b / n)
             finally:
                 stream.close()
 
         go_through(_Layer.add, wanted)
         again = [k for k, more in zip(wanted, pool.map(lambda k: layers[k].end_first_pass(), wanted), strict=True) if more]
         if again:
-            go_through(_Layer.add_again, again)
+            with part_of_all(0.5, 1):  # twice as much to do as it seemed
+                go_through(_Layer.add_again, again)
         return [layers[k].finish(traces) if k in layers else None for k in range(len(tasks))]

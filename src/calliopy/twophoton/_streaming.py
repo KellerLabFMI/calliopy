@@ -19,9 +19,10 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._progress import report
 from ..data import estimate_line_shift
 from ..io import load_bin
-from ..widefield._frames import FrameRegistration, _pad_value, n_threads
+from ..widefield._frames import FrameRegistration, _ahead, _pad_value, n_threads
 
 _STEP = 10  # frames per block of calc_act_map
 _BLOCK = 50  # frames per layer read at once: the template of the registration is renewed as often
@@ -129,20 +130,6 @@ def open_bin_frames(paths: Any, n_layers: int, *, max_frames: int | None = None,
     if len(shapes) != 1:
         raise ValueError(f"frame size changes between files: {sorted(shapes)}")
     return BinFrames(paths, shapes.pop(), counts, n_layers, order)
-
-
-def _ahead(parts: Iterator, pool: ThreadPoolExecutor) -> Iterator:
-    """The same parts, the next one read while the present one is worked on."""
-    end = object()
-    waiting = pool.submit(next, parts, end)
-    try:
-        while (part := waiting.result()) is not end:
-            waiting = pool.submit(next, parts, end)
-            yield part
-            del part
-    finally:
-        waiting.exception()  # let a read that has begun finish before the files are closed
-        parts.close()
 
 
 class LayerImages(NamedTuple):
@@ -289,6 +276,7 @@ def register_layers(source: Any, *, sec: Any = None, reg_on_ch: int = 1, templat
                 jobs += [(sec_sums[k], parts[1][k], now[k]) for k in range(len(sec_sums))]
                 list(pool.map(lambda job: job[0].add(job[1], job[2]), jobs))
                 del parts, on, jobs
+                report(b / n)
         finally:
             for s in streams:
                 s.close()

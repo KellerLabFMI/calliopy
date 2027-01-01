@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -17,7 +18,9 @@ import numpy as np
 import scipy.sparse
 
 from .._matlab import mround
+from .._progress import part, report
 from ..io import MatStruct, load_roi_data, load_wid_data
+from ._frames import _ahead
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,8 @@ CORNER_ROI_NAMES = ("upper left corner", "upper right corner", "bottom left corn
 
 # Memory budget (bytes) of one chunk of frames in the ROI averaging.
 _CHUNK_BYTES = 256 * 2**20
+# Bytes of a .wid file read at once.
+_READ_BYTES = 32 * 2**20
 
 
 def _empty() -> np.ndarray:
@@ -79,44 +84,100 @@ def _as_stack(data: Any) -> Any:
     return data
 
 
+class _RoiMeans:
+    """Mean over the pixels of every ROI, for a few frames at a time.
+
+    Empty ROIs give NaN (MATLAB ``mean`` of an empty selection). ``indices`` are 1-based
+    column-major linear indices. Sums are exact (float64); the mean is rounded once to float32.
+    """
+
+    def __init__(self, indices: Sequence[Any], n_pixels: int):
+        idx = [_as_index_vector(ix, n_pixels) for ix in indices]
+        self.counts = np.array([len(i) for i in idx], dtype=np.int64)
+        self.nonempty = self.counts > 0
+        every = np.concatenate(idx) if idx else np.zeros(0, np.int64)
+        self.pixels, at = np.unique(every, return_inverse=True)
+        # summing matrix: duplicated indices within one ROI count twice, as in MATLAB
+        self.matrix = scipy.sparse.csr_array(
+            (np.ones(every.size), (np.repeat(np.arange(len(idx)), self.counts), at.ravel())),
+            shape=(len(idx), self.pixels.size))
+
+    def __call__(self, frames: np.ndarray) -> np.ndarray:
+        """float32 ``[nROIs x k]`` of ``frames`` ``[nPixels x k]``."""
+        out = np.full((len(self.counts), frames.shape[1]), np.nan, dtype=np.float32)
+        if self.pixels.size:
+            sums = self.matrix @ frames[self.pixels].astype(np.float64)
+            out[self.nonempty] = (sums[self.nonempty] / self.counts[self.nonempty, None]).astype(np.float32)
+        return out
+
+
 def _roi_means(data: Any, indices: Sequence[Any], *,
                chunk_frames: int | None = None) -> np.ndarray:
     """Mean over the pixels of every ROI for every frame; float32 ``[nROIs x nFrames]``.
 
-    Empty ROIs give NaN (MATLAB ``mean`` of an empty selection). ``indices`` are 1-based
-    column-major linear indices. ``data`` is read in chunks of frames, so a memory map is
-    never loaded whole. Sums are exact (float64); the mean is rounded once to float32.
+    ``data`` is read in chunks of frames, so a memory map is never loaded whole; see :class:`_RoiMeans`.
     """
     data = _as_stack(data)
     h, w, n_frames = data.shape
-    n_pix = h * w
-    idx = [_as_index_vector(ix, n_pix) for ix in indices]
-    n_rois = len(idx)
-    out = np.full((n_rois, n_frames), np.nan, dtype=np.float32)
-    counts = np.array([len(i) for i in idx], dtype=np.int64)
-    if n_rois == 0 or n_frames == 0 or counts.sum() == 0:
-        return out
-    all_idx = np.concatenate(idx)
-    uniq, inv = np.unique(all_idx, return_inverse=True)
-    rows = np.repeat(np.arange(n_rois), counts)
-    # summing matrix: duplicated indices within one ROI count twice, as in MATLAB
-    summer = scipy.sparse.csr_array(
-        (np.ones(all_idx.size), (rows, inv.ravel())), shape=(n_rois, uniq.size))
+    means = _RoiMeans(indices, h * w)
     if chunk_frames is None:
-        per_frame = max(8 * uniq.size, data.dtype.itemsize * n_pix)
-        chunk_frames = max(1, _CHUNK_BYTES // per_frame)
+        per_frame = max(8 * means.pixels.size, data.dtype.itemsize * h * w)
+        chunk_frames = max(1, _CHUNK_BYTES // per_frame) if per_frame else 1
     chunk_frames = int(chunk_frames)
     if chunk_frames < 1:
         raise ValueError("chunk_frames must be >= 1")
-    nonempty = counts > 0
-    for t0 in range(0, n_frames, chunk_frames):
+    out = np.full((len(means.counts), n_frames), np.nan, dtype=np.float32)
+    for t0 in range(0, n_frames if means.pixels.size else 0, chunk_frames):
         t1 = min(n_frames, t0 + chunk_frames)
         # one sequential read of the chunk: indexing a memory map pixel by pixel is far slower
         block = np.array(data[:, :, t0:t1])
-        flat = block.reshape(n_pix, t1 - t0, order="F")
-        sums = summer @ flat[uniq].astype(np.float64)
-        out[nonempty, t0:t1] = (sums[nonempty] / counts[nonempty, None]).astype(np.float32)
+        out[:, t0:t1] = means(block.reshape(h * w, t1 - t0, order="F"))
     return out
+
+
+def _wid_blocks(path: Any, frame_pixels: int, n_frames: int, k: int) -> Iterator[np.ndarray]:
+    """The frames of a ``.wid`` file, ``k`` at a time, ``uint16 [nPixels x k]``.
+
+    The file is read, not mapped: the system keeps the parts of a mapped file that were used in memory, so a
+    recording would fill it, and reads a mapped file on a server in small pieces.
+    """
+    with open(path, "rb", buffering=0) as fh:
+        for t0 in range(0, n_frames, k):
+            block = np.empty((min(k, n_frames - t0), frame_pixels + 2), dtype="<u2")  # each frame begins with its size
+            view = memoryview(block).cast("B")
+            while len(view):
+                got = fh.readinto(view)
+                if not got:
+                    raise EOFError(f"{os.path.basename(path)} ends before its last frame")
+                view = view[got:]
+            yield block[:, 2:].T
+
+
+def _wid_roi_means(wid_fnames: Sequence[Any], indices: Sequence[Any], *,
+                   chunk_frames: int | None = None) -> Iterator[np.ndarray]:
+    """:func:`_roi_means` of each ``.wid`` file, a few frames in memory at a time."""
+    if chunk_frames is not None and int(chunk_frames) < 1:
+        raise ValueError("chunk_frames must be >= 1")
+    bytes_of = [os.path.getsize(p) for p in wid_fnames]
+    total, before = max(1, sum(bytes_of)), 0
+    for path, size in zip(wid_fnames, bytes_of, strict=True):
+        h, w, n = load_wid_data(path).wid_data.shape  # checks the file; no frame is read
+        means = _RoiMeans(indices, h * w)
+        out = np.full((len(means.counts), n), np.nan, dtype=np.float32)
+        k = int(chunk_frames) if chunk_frames is not None else max(1, _READ_BYTES // (2 * h * w))
+        if means.pixels.size:
+            with ThreadPoolExecutor(1) as reader, part(before / total, (before + size) / total):
+                blocks = _ahead(_wid_blocks(path, h * w, n, k), reader)
+                try:
+                    t = 0
+                    for block in blocks:
+                        out[:, t : t + block.shape[1]] = means(block)
+                        t += block.shape[1]
+                        report(t / n)
+                finally:
+                    blocks.close()
+        before += size
+        yield out
 
 
 def roi_activity(data: Any, indices: Sequence[Any], *,
@@ -320,16 +381,13 @@ def _wid_activity(items: list, wid_fnames: list, index_field: str, act_field: st
     indices = [s.get(index_field, _empty()) for s in items]
     marked = [_is_marked(ix) for ix in indices]
     parts: list = [[] for _ in items]
-    for path in wid_fnames:
-        data = load_wid_data(path).wid_data
-        act = _roi_means(data, indices, chunk_frames=chunk_frames)
+    for path, act in zip(wid_fnames, _wid_roi_means(wid_fnames, indices, chunk_frames=chunk_frames), strict=True):
         for i in range(len(items)):
             if marked[i]:  # MATLAB: NaN(size(data, 3), 1), class double
-                parts[i].append(np.full((data.shape[2], 1), np.nan))
+                parts[i].append(np.full((act.shape[1], 1), np.nan))
             else:
                 parts[i].append(act[i].reshape(-1, 1))
         logger.info("Calculated activity for the stack %s", path)
-        del data
     for s, p in zip(items, parts):
         s[act_field] = np.concatenate(p, axis=0) if p else _empty()
 
@@ -412,7 +470,7 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         ``.wii`` files for the ``.roi`` files (default: same name, see
         :func:`calliopy.io.load_roi_data`).
     chunk_frames
-        Frames read at a time from a ``.wid`` file (default: about 256 MB).
+        Frames read at a time from a ``.wid`` file (default: about 32 MB).
 
     Returns
     -------
@@ -487,10 +545,10 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         else:
             if wid_fnames_ch525 is None or wid_fnames_ch610 is None:
                 raise ValueError("wid_fnames_ch525 and wid_fnames_ch610 are required")
-            _wid_activity(items, _paths(wid_fnames_ch525), "indices_ch525", "activity_ch525",
-                          chunk_frames)
-            _wid_activity(items, _paths(wid_fnames_ch610), "indices_ch610", "activity_ch610",
-                          chunk_frames)
+            with part(0, 0.5):
+                _wid_activity(items, _paths(wid_fnames_ch525), "indices_ch525", "activity_ch525", chunk_frames)
+            with part(0.5, 1):
+                _wid_activity(items, _paths(wid_fnames_ch610), "indices_ch610", "activity_ch610", chunk_frames)
         result["ROIs"] = _as_cell(_finalize_structs(items))
         result.update(regp)
         return result

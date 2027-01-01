@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._progress import part
 from .._rates import adata_rates
 from ..data import correct_line_shift
 from ..explog import exp_log_rows
@@ -773,10 +774,14 @@ def calc_act_exp(site: Site, exp_id: int, *, calc_on_ch: int = 1, missing: str =
     # stored projections are kept (add_variable), so they are not calculated in vain
     new_projections = "projections" not in names
     read = (aux_files, adata, n_layers, missing, max_frames, indices)
-    main = _stream_registered(fnames, *read, traces=calc_on_ch == 1 and not skip_act_calc, neuropil=True,
-                              projections=new_projections)
-    act = main if calc_on_ch == 1 or skip_act_calc else _stream_registered(
-        sec_fnames, *read, traces=True, neuropil=False, projections=False)
+    both = calc_on_ch == 2 and not skip_act_calc
+    with part(0, 0.5 if both else 1):
+        main = _stream_registered(fnames, *read, traces=calc_on_ch == 1 and not skip_act_calc, neuropil=True,
+                                  projections=new_projections)
+    act = main
+    if both:
+        with part(0.5, 1):
+            act = _stream_registered(sec_fnames, *read, traces=True, neuropil=False, projections=False)
     n_pixels = np.asarray(_cells(adata["template"])[0]).size
     out_np: list = []
     for q, layer in enumerate(items):
