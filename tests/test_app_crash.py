@@ -88,7 +88,7 @@ def test_closing_a_window_that_stands_still_keeps_what_is_known(tmp_path):
 
 def test_a_restart_of_the_computer_is_no_error_of_calliopy(tmp_path, monkeypatch):
     other(tmp_path, "stands_still()", kill_after=0)
-    monkeypatch.setattr(_crash, "_started", time.time)
+    monkeypatch.setattr(_crash, "_started", lambda: time.time() + 120)  # also if this computer was started a moment ago
     assert [c.what for c in left_over(tmp_path)] == [RESTARTED]
 
 
