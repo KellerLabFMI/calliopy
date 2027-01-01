@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -36,7 +39,8 @@ def open_site(folder):
     def fn(**kwargs):
         dialogs = kwargs.pop("dialogs", None) or FakeDialogs()
         dialogs.askopenfilename = lambda *a, **k: str(folder / "grid.mat")
-        windows.append(WidefieldWindow(lambda: WidefieldSite(adata_path(folder, 5), log, folder, read_adata_tform), dialogs=dialogs, **kwargs))
+        windows.append(WidefieldWindow(lambda: WidefieldSite(adata_path(folder, 5), log, folder, read_adata_tform), dialogs=dialogs,
+                                       **{"threaded": False, **kwargs}))
         return windows[-1]
 
     yield fn
@@ -131,5 +135,55 @@ def test_the_eeg_template_is_left_to_roiquest(open_site, folder):
 def test_an_error_stays_on_the_window(open_site, folder):
     adata_path(folder, 5).unlink()
     win = open_site()
-    assert "cannot be opened" in win.problems.findChild(QLabel).text()
+    assert "Opening the site" in win.problems.findChild(QLabel).text()
     win.save()
+
+
+def _wait(win, until) -> None:
+    end = time.monotonic() + 20
+    while not until():
+        assert time.monotonic() < end
+        qt.application().processEvents()
+
+
+def test_reading_placing_and_saving_do_not_hold_the_window(folder):
+    qt.settings("roiquest").clear()
+    go = threading.Event()
+    log = explog([(5, 5), (6, 5)])
+    win = WidefieldWindow(lambda: go.wait(20) and WidefieldSite(adata_path(folder, 5), log, folder, read_adata_tform), dialogs=FakeDialogs())
+    assert win.site is None and "being read" in win.prompt.text() and word(win) == "Opening the site"  # it is there before the site is read
+    win.choose_template()
+    win.click(1, 1)
+    win.save()
+    go.set()
+    _wait(win, lambda: win.site is not None)
+    site = win.site
+    place, held = site.calculate, threading.Event()
+    site.calculate = lambda *a: held.wait(20) and place(*a)
+    win.use_template(folder / "grid.mat")
+    _wait(win, lambda: not win._waiting)
+    for p in WF_REF:
+        win.click(*p)
+    assert word(win) == "Placing the ROIs" and not win.save_button.isEnabled() and len(site.points) == 2
+    win.click(WF_REF[1][0] + 4, WF_REF[1][1])  # while the first place is calculated: the last click counts
+    held.set()
+    _wait(win, lambda: not win._waiting)
+    assert site.to_save() == [5, 6] and word(win) == "Not saved"
+    row = WF_REF[1][0] + 4
+    assert float(np.ravel(site.rois(5)[1]["indices"])[0]) == row + 1 + WF_REF[1][1] * site.images[5].shape[0]
+    win.save()
+    assert not win.isEnabled() and not win.close()
+    _wait(win, lambda: not win.exists())
+    assert len(stored(folder, 5)) == len(stored(folder, 6)) == 3
+
+
+def test_a_point_that_leaves_the_image_of_a_day_gives_no_rois(open_site, folder):
+    win = open_site()
+    win.choose_template()
+    win.click(1, 1)
+    win.click(30, 30)
+    assert "out of the border" in win.problems.findChild(QLabel).text() and win.site.to_save() == []
+    win.again()
+    for p in WF_REF:
+        win.click(*p)
+    assert win.site.to_save() == [5, 6]

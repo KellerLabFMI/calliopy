@@ -1578,7 +1578,7 @@ class CalliopyWindow(qt.Window):
 
             site = self.session.site
             self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform),
-                                        eeg=self.open_roiquest, **common)
+                                        eeg=self.open_roiquest, threaded=self.threaded, **common)
         self._rois_of = ids
 
     def _rois_saved(self, text: str) -> None:
