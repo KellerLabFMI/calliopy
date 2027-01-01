@@ -325,7 +325,7 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
                     site_first_frame: Any = None, is_site: bool = False,
                     img_similarity: float | None = None,
                     rng: np.random.Generator | None = None,
-                    chunk_frames: int | None = None) -> MatStruct:
+                    chunk_frames: int | None = None, act_similarity: float | None = None) -> MatStruct:
     """Check stored ROI activity and registration of a widefield adata file.
 
     Port of the computation in ``wid_adata_check.m`` (calliope ``12_Widefield``) for one
@@ -362,6 +362,8 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
         For the random snippets of :func:`image_similarity_snippets`.
     chunk_frames
         Frames read at a time from a ``.wid`` file.
+    act_similarity
+        The activity similarity, if it is known already; the ``.wid`` files are not read then.
 
     Returns
     -------
@@ -385,7 +387,9 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
     """
     items = _struct_list(rois)
     two_ch = isinstance(wid_fnames, dict)
-    if two_ch:
+    if act_similarity is not None:
+        act = act_similarity
+    elif two_ch:
         per_channel = []
         for k, ch in enumerate(("ch525", "ch610")):
             with part(k / 2, (k + 1) / 2):

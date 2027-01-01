@@ -208,7 +208,7 @@ def calls(monkeypatch, site):
         fake = types.ModuleType(f"calliopy.app.{module}")
         for n in names:
             setattr(fake, f"{n}_exp", recorder(n))
-        fake._tpi_check = fake._wid_check = lambda s, exp_id: (s.adata_path(exp_id), exp_id == 10)
+        fake._tpi_check = fake._wid_check = lambda s, exp_id, **_: (s.adata_path(exp_id), exp_id == 10)
         monkeypatch.setitem(sys.modules, f"calliopy.app.{module}", fake)
     return seen
 

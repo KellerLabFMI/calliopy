@@ -49,6 +49,8 @@ from ..widefield import (
     save_wid_adata_check_results,
     wid_adata_check,
 )
+from ..widefield._activity import _struct_list
+from . import _second_look
 from ._site import Site, check_unchanged, file_state
 
 __all__ = [
@@ -846,12 +848,28 @@ def wid_adata_check_exp(
     (as many as the present leading stacks have) with the recomputed traces; the saved
     ``check_raw`` then describes those frames only.
 
-    Differences from MATLAB: no ExpLog update and no ExpLog-based skip (see above); the
+    Differences from MATLAB: besides the mean over the ROIs (``act_similarity``), each ROI is compared
+    in random frames, with code that *Calculate activity* does not use (``app/_second_look.py``);
+    ``rois_wrong`` and ``frames_wrong`` say how many differ; no ExpLog update and no ExpLog-based skip (see above); the
     skips raise; MATLAB transform objects are read with :func:`read_adata_tform`; the
     differences of :func:`calliopy.widefield.wid_adata_check` apply (in particular its image
     similarity is not MATLAB's: identical frames give 1, MATLAB 0.9859).
     """
     return _wid_check(site, exp_id, missing, site_adata_dir, img_similarity, rng, chunk_frames)[0]
+
+
+def _to_compare(items: list, wid: Any) -> list[tuple]:
+    """Per channel the ``.wid`` files, and the pixels and the stored activity of the ROIs."""
+    channels = [(f"_{c[-5:]}", files) for c, files in wid.items()] if isinstance(wid, Mapping) else [("", wid)]
+    out = []
+    for c, files in channels:
+        if not all("activity" + c in s for s in items):
+            raise ValueError(f"Activity not calculated yet (no ROIs field {'activity' + c!r})")
+        _, indices, stored = _second_look.rois_to_compare(items, "indices" + c, "activity" + c)
+        if not indices:
+            raise ValueError("no ROI activity")
+        out.append((files, indices, stored))
+    return out
 
 
 def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=None, img_similarity: float | None = None,
@@ -919,9 +937,15 @@ def _wid_check(site: Site, exp_id: int, missing: str = "error", site_adata_dir=N
         wid = {c: [lists[c][i] for i in kept] for c in lists}
     else:
         wid = [lists[""][i] for i in kept]
+    items = _struct_list(rois)
+    found = [_second_look.compare_widefield([_second_look.widefield_file(f) for f in files], indices, stored)
+             for files, indices, stored in _to_compare(items, wid)]
     result = wid_adata_check(rois, wid, first_frame=first_frame, tform=tform, site_first_frame=site_first,
-                  is_site=is_site, img_similarity=img_similarity, rng=rng,
-                  chunk_frames=chunk_frames)
+                             is_site=is_site, img_similarity=img_similarity, rng=rng, chunk_frames=chunk_frames,
+                             act_similarity=min(f.similarity for f in found))
+    result["passed"] = np.float64(bool(result["passed"]) and all(f.good for f in found))
+    result["rois_wrong"] = np.float64(max(len(f.wrong_rois) for f in found))
+    result["frames_wrong"] = np.float64(max(f.wrong_frames for f in found))
     check_unchanged(path, before)
     save_wid_adata_check_results(path, result)
     log.info("ExpID %d: check_raw saved (%s)", exp_id, path.name)

@@ -4,6 +4,7 @@ import itertools
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,18 +27,22 @@ from calliopy.twophoton import Averaging
 def registered(site):  # noqa: F811
     """ExpID 10, two layers in two files, registered, with ROIs and their activity; layer 2 jumps in frames 51 and 52."""
     data, _ = recording(2)
-    frames = np.stack(data, axis=3).transpose(2, 3, 0, 1).reshape(2 * N, *data[0].shape[:2])
-    with raw_data_open():
-        for name, part in zip(_raw(site, 10, 11), np.split(frames, 2), strict=True):
-            _write_bin(Path(name), part)
-            _write_lvd(Path(name.replace("_ch525.bin", ".lvd")), N)
-    register_exp(site, 10)
+    record(site, data)
     path = site.adata_path(10)
     dx = [np.array(v) for v in _cells(load_mat(path)["dx"])]
     dx[1][50:52] = 30
     update_mat(path, {"dx": _cell(dx), "ROIs": _rois()})
     calc_act(site, 10)
     return site
+
+
+def record(site, data):  # noqa: F811
+    frames = np.stack(data, axis=3).transpose(2, 3, 0, 1).reshape(2 * N, *data[0].shape[:2])
+    with raw_data_open():
+        for name, part in zip(_raw(site, 10, 11), np.split(frames, 2), strict=True):
+            _write_bin(Path(name), part)
+            _write_lvd(Path(name.replace("_ch525.bin", ".lvd")), N)
+    register_exp(site, 10)
 
 
 @pytest.fixture
@@ -89,6 +94,60 @@ def test_suggestion_and_new_registration(registered):
     np.testing.assert_array_equal(shifts(registered)[1], new.dx[1])
     assert "Fix registration, smooth path (all_layers_together: " in log_of(registered.adata_path(10))[-1]
     assert rc.suggest(registered, rc.load_check(registered, 10)).kind == "good"
+
+
+def test_a_real_movement_is_not_a_jump(site):  # noqa: F811
+    record(site, recording(20, jolt=(15, 25, 25, 24, 15))[0])
+    check = rc.load_check(site, 10)
+    marks = rc.find_jumps(check.dx, check.dy, rc.jump_limit(check.dx, check.dy))
+    assert marks[:, 121:124].all()
+    assert rc.suggest(site, check).kind == "good"
+    check.dx[1][122] -= 8  # of the same movement, one frame in one layer is wrong
+    assert rc.suggest(site, check).text.startswith("Layer 2: 1 frame jumps\nSuggested")
+
+
+def test_doubts_about_a_new_registration():
+    rng, plan = np.random.default_rng(1), SimpleNamespace(reliable=True, averaging=0, agreement=[0.7])
+    together = np.cumsum(rng.integers(-1, 2, (1000, 1)), axis=0).astype(float)
+
+    def doubts(dx, *, layers=False, match=((0.5, 0.6), (0.5, 0.6))):
+        new = rc.NewRegistration(dx, [0 * v for v in dx], {}, rc.Averaging(layers, 1), np.array(match), ({}, {}))
+        return rc.doubts(new, plan)
+
+    dx = [together + 4, together + rng.integers(-1, 2, (1000, 1))]  # a layer may lie elsewhere
+    assert doubts(dx) == ""
+    assert "layer 2 fit worse" in doubts(dx, match=((0.5, 0.6), (0.5, 0.5)))
+    dx[1][300:400] += 45
+    assert "10% of the frames" in doubts(dx)
+    assert doubts([together], match=((0.5,), (0.5,))) == ""
+    lost = together.copy()
+    lost[300:400] += 45
+    assert doubts([lost, lost], layers=True) == "100 frames jump"
+    plan.reliable = False
+    assert "70%" in doubts([together])
+
+
+def test_many_real_movements(site, monkeypatch):  # noqa: F811
+    """More places with jumps than are looked at: the others are judged by those."""
+    jolt = np.zeros(100, dtype=int)
+    jolt[[0, 1, 2, 30, 31, 32, 60, 61, 62, 90, 91, 92]] = 25
+    record(site, recording(20, jolt=tuple(jolt))[0])
+    monkeypatch.setattr(rc, "MOST_PLACES", 2)
+    check = rc.load_check(site, 10)
+    assert rc.find_jumps(check.dx, check.dy, rc.jump_limit(check.dx, check.dy)).any(axis=0).sum() >= 12
+    assert rc.suggest(site, check).kind == "good"
+    for first in (120, 150, 180, 210):
+        check.dx[1][first : first + 3] -= 50
+    assert "Layer 2: 12 frames jump" in rc.suggest(site, check).text
+
+
+def test_a_few_frames_that_are_off_are_no_reason_for_a_fix(site):  # noqa: F811
+    record(site, recording(20)[0])
+    check = rc.load_check(site, 10)
+    check.dx[1][::3] += 4
+    assert rc.suggest(site, check).kind == "good"
+    check.dx[1][::3] += 4
+    assert "Layer 2: about" in rc.suggest(site, check).text
 
 
 def test_experiments_without_a_registration(registered):

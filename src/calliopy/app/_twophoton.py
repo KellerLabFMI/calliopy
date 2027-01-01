@@ -35,9 +35,10 @@ from .._progress import part
 from .._rates import adata_rates
 from ..data import correct_line_shift
 from ..explog import exp_log_rows
-from ..io import Adata, MatStruct, load_bin, load_lvd
+from ..io import Adata, MatStruct, load_bin, load_lvd, read_history, write_adata
 from ..preprocessing import get_frame_times
 from ..twophoton import (
+    TPI_ROI_THRESHOLD,
     CalcActResult,
     fix_shift_outliers,
     neuropil_indices,
@@ -46,6 +47,7 @@ from ..twophoton import (
     register_exp_avgplanes,
     register_exp_downsample,
     register_exp_fixoutliers,
+    roi_similarity,
     save_calc_act_results,
     save_check_registration_figure,
     save_correct_dxdy_results,
@@ -53,8 +55,6 @@ from ..twophoton import (
     save_register_exp_avgplanes_results,
     save_register_exp_downsample_results,
     save_register_exp_fixoutliers_results,
-    save_tpi_adata_check_results,
-    tpi_adata_check,
     tpi_adata_incomplete,
 )
 from ..twophoton._activity import _as_items, _indices, activity_or_nan
@@ -62,6 +62,7 @@ from ..twophoton._activity_streaming import LayerTask, stream_activity
 from ..twophoton._registration import _file_frames, _ini_layer_settings, register_bin_frames
 from ..twophoton._streaming import BinFrames, open_bin_frames, register_layers
 from ..widefield._frames import shift_data
+from . import _second_look
 from ._site import Site, check_unchanged, file_state
 
 __all__ = [
@@ -822,8 +823,7 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     Port of the ExpID shell of calliope ``11_TwoPhoton/tpi_adata_check.m`` for one ExpID:
     the skips (already checked in the ExpLog, no adata file, incomplete adata:
     :func:`calliopy.twophoton.tpi_adata_incomplete`), the site's ROIs for the alignment
-    check, ``load_exp(ExpID, {'525.bin'})``, :func:`calliopy.twophoton.tpi_adata_check`
-    and :func:`calliopy.twophoton.save_tpi_adata_check_results`.
+    check, and the activity of the ROIs calculated again from the raw data, a few frames at a time.
 
     The ExpLog raw-data status is **not** updated (MATLAB ``update_raw_data_status``):
     the database is read-only here. The result is only written into the adata file as
@@ -854,6 +854,12 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     -----------------------
     - No ExpLog update (see above); ``recheck``, ``missing`` and ``max_frames`` are
       additions.
+    - Besides the mean over the ROIs of a layer (``act_similarity``), each ROI is compared in random frames, with
+      code that *Calculate activity* does not use (``app/_second_look.py``). ``rois_wrong`` and ``frames_wrong`` say
+      how many differ, ``worst_roi`` which ROI (1-based) differs most.
+    - Activity of the second channel is compared with the second channel (as the history of the adata file says);
+      MATLAB always takes ``'525.bin'``.
+    - The result of a new check replaces an older one; MATLAB keeps the first one in the adata file.
     - The images of the primary channel are read. MATLAB requests ``'525.bin'`` and fails when
       that is not the main channel.
     """
@@ -909,19 +915,71 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
         site_shapes = [np.shape(t) for t in _cells(sa["template"])]
     if missing == "error":
         site.check_raw_files(exp_id)
-    fnames = _paths(info, "fnames")
-    if not fnames:
-        raise FileNotFoundError(f"experiment {exp_id}: the first stack has no .bin file")
-    present = [i for i, f in enumerate(fnames) if Path(f).is_file()] or [0]
-    n_layers = _ini_layer_settings(fnames[present[0]][:-3] + "ini")[0]
-    reg = _load_registered(fnames, _paths(info, "aux_files"), adata, n_layers, missing, max_frames)
-    n_full = int(np.sum(np.asarray(adata["nbr_frames"], dtype=np.float64))) // n_layers
-    rois_cut = _stored_rows(rois, reg.rows, n_full)
-    chk = tpi_adata_check(rois_cut, reg.data, template_shapes=shapes, site_rois=site_rois,
-                          site_template_shapes=site_shapes, is_site=exp_id == site_id)
-    log.info("ExpID %d %s quality control (activity similarity %s, image similarity %s)", exp_id,
-             "passed" if chk["passed"] else "failed", np.ravel(chk["act_similarity"]),
-             chk["roi_similarity"])
+    channel = _activity_channel(path)
+    found, rois_cut = _compare(info, adata, rois, channel, missing, max_frames)
+    act = np.array([[f.similarity for f in found]])
+    n_wrong = np.array([[float(len(f.wrong_rois)) for f in found]])
+    roi_sim = 1.0 if exp_id == site_id else roi_similarity(site_rois, site_shapes, rois_cut, shapes)
+    passed = bool(all(f.good for f in found) and roi_sim > TPI_ROI_THRESHOLD)
+    log.info("ExpID %d %s quality control (activity similarity %s, %d ROIs differ, image similarity %s)", exp_id,
+             "passed" if passed else "failed", np.ravel(act), int(n_wrong.sum()), roi_sim)
     check_unchanged(path, before)
-    save_tpi_adata_check_results(path, MatStruct(check_raw=chk))
-    return path, bool(chk["passed"])
+    write_adata(path, {"check_raw": MatStruct(passed=np.float64(passed), roi_similarity=np.float64(roi_sim), act_similarity=act,
+                                              rois_wrong=n_wrong, frames_wrong=np.array([[float(f.wrong_frames) for f in found]]),
+                                              worst_roi=np.array([[float(f.worst + 1) for f in found]]))},
+                "Check adata", settings={"passed": passed, "channel": channel})
+    return path, passed
+
+
+def _compare(info: Any, adata: Adata, rois: list, channel: int, missing: str = "error", max_frames: int | None = None,
+             only: Sequence[int] | None = None) -> tuple[list[_second_look.Compared], list]:
+    """The stored activity of each layer against the raw files, and the ROIs with their activity in the frames that were compared.
+
+    ``only``: one ROI of each layer (0-based, -1: none), in every frame.
+    """
+    fnames = _paths(info, "sec_fnames" if channel == 2 else "fnames")
+    if not fnames:
+        raise ValueError(f"the experiment has no two-photon files of channel {channel}")
+    _present(fnames, missing)
+    shifts = [np.column_stack([np.ravel(np.asarray(v, dtype=np.float64)) for v in xy])
+              for xy in zip(_cells(adata["dx"]), _cells(adata["dy"]), strict=True)]
+    n_layers = len(shifts)
+    counts = (np.ravel(np.asarray(adata["nbr_frames"], dtype=np.float64)).astype(np.int64) // n_layers).tolist()
+    n = {np.size(s["activity"]) for layer in rois for s in _as_items(layer)}
+    if len(counts) == len(fnames) and n <= {sum(counts)} and max_frames is None and all(Path(f).is_file() for f in fnames):
+        names, rois = fnames, [list(_as_items(layer)) for layer in rois]
+    else:  # stacks are missing, or were cut off: which frames there are is worked out as for Calculate activity
+        files = _registered_files(fnames, _paths(info, "aux_files"), adata, n_layers, missing, max_frames)
+        names, counts, shifts = [fnames[i] for i in files.present], [c // n_layers for c in files.counts], files.shifts
+        rois = _stored_rows(rois, files.rows, sum(np.ravel(np.asarray(adata["nbr_frames"], dtype=np.float64)).astype(np.int64)) // n_layers)
+    keep = [(f, c) for f, c in zip(names, counts, strict=True) if c]
+    parts = [_second_look.rois_to_compare(layer) for layer in rois]
+    if only is not None:
+        parts = [([k], [ix[nr.index(k)]], act[:, [nr.index(k)]]) if k in nr else ([], [], act[:, :0])
+                 for k, (nr, ix, act) in zip(only, parts, strict=True)]
+    found = _second_look.compare_two_photon(
+        [_second_look.two_photon_file(f) for f, _ in keep], [c for _, c in keep], shifts, [p[1] for p in parts], [p[2] for p in parts],
+        order=_rotate_layers(list(range(n_layers)), fnames), sample=None if only is not None else _second_look.SAMPLE)
+    return [f._replace(wrong_rois=tuple(p[0][k] for k in f.wrong_rois), worst=p[0][f.worst] if f.worst >= 0 else -1)
+            for f, p in zip(found, parts, strict=True)], rois
+
+
+def worst_activity(site: Site, exp_id: int) -> tuple[list, list[np.ndarray]]:
+    """Per layer the ROI whose stored activity differs most from the raw data, and its trace calculated again."""
+    path = site.adata_path(exp_id)
+    adata = Adata(path)
+    info, rois, channel = site.exp_info(exp_id), _cells(adata["ROIs"]), _activity_channel(path)
+    worst = [int(k) - 1 for k in np.ravel(adata["check_raw"].get("worst_roi", ()))]
+    if len(worst) != len(rois):  # an older check
+        worst = [f.worst for f in _compare(info, adata, rois, channel)[0]]
+    found, rois = _compare(info, adata, rois, channel, only=worst)
+    shown = [(layer, k, f.again) for layer, k, f in zip(rois, worst, found, strict=True) if k >= 0]
+    return [[layer[k]] for layer, k, _ in shown], [again for _, _, again in shown]
+
+
+def _activity_channel(path: Path) -> int:
+    """The channel the stored activity was calculated on, from the history of the adata file; 1 if it does not say."""
+    for entry in reversed(read_history(path)):
+        if entry["step"] == "Calculate activity" and "ROIs" in entry["variables"]:
+            return int(entry["settings"].get("channel", 1))
+    return 1

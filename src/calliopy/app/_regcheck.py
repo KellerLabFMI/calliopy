@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
-from scipy.ndimage import uniform_filter
+from scipy.ndimage import binary_dilation, uniform_filter
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
@@ -50,6 +50,7 @@ __all__ = [
     "WidefieldCheck",
     "aligned",
     "averaging_text",
+    "doubts",
     "false_color",
     "find_jumps",
     "from_points",
@@ -69,11 +70,17 @@ __all__ = [
 LEAST_LIMIT, LARGEST_LIMIT = 10.0, 20.0
 """Smallest and largest limit for a jump that :func:`jump_limit` proposes, in pixels."""
 _SDS = 6.0
-OFF = 3
-"""Pixels by which a saved shift may differ from the new one before it counts as wrong."""
+OFF = 5
+"""Pixels by which a saved shift may differ from the new one before it counts as wrong. Single images are not placed more exactly:
+in recordings with a good registration about 1 to 4 % of the frames differ by more than 3 pixels, hardly any by more than 5."""
+MANY_OFF, MANY_JUMPS = 0.01, 0.001
+"""Parts of the frames of a layer that may be wrong, or jump, in a good registration."""
 TOO_DIM = 0.5
 """No fix is suggested if the halves of fewer images agree."""
 STRETCH = 50
+AROUND, MOST_PLACES = 10, 200
+"""Frames before and after a jump, and places with jumps, that are compared with the new shifts. If there are more places, these are
+spread over all of them, and the other jumps count as wrong if most of those in a layer were."""
 
 
 # ---------------------------------------------------------------------------------- experiments
@@ -305,22 +312,37 @@ def suggest(site: Site, check: TwoPhotonCheck, *, source: BinFrames | None = Non
         return Suggestion("dim", "The images are too dim to register: the two halves of an image do not agree on where it belongs, "
                                  "also if all layers and many frames are averaged. Use only what you can see in the images.", plan)
     length = min(STRETCH, source.n_frames)
-    new, old = [], []
+
+    def difference(a: int, b: int) -> np.ndarray:  # [layers x frames x 2]
+        part = robust_shifts(source, plan, frames=(a, b), stop=stop)
+        return np.stack([np.hstack([x[a:b] - u, y[a:b] - v]) for x, y, u, v in zip(check.dx, check.dy, part.dx, part.dy, strict=True)])
+
+    marks = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy))
+    near = binary_dilation(marks.any(axis=0), iterations=AROUND) if marks.any() else marks[0]
+    at_jumps = [(a, min(a + STRETCH, int(end))) for first, end in runs(near) for a in range(int(first), int(end), STRETCH)]
+    if len(at_jumps) > MOST_PLACES:
+        at_jumps = [at_jumps[i] for i in np.linspace(0, len(at_jumps) - 1, MOST_PLACES).astype(int)]
+    steps, apart = len(plan.places) + len(at_jumps), []
     for i, a in enumerate(plan.places):
-        progress(0.7 + 0.3 * i / len(plan.places))
-        part = robust_shifts(source, plan, frames=(int(a), int(a) + length), stop=stop)
-        new.append(np.stack([np.hstack([x, y]) for x, y in zip(part.dx, part.dy, strict=True)]))
-        old.append(np.stack([np.hstack([x[a : a + length], y[a : a + length]]) for x, y in zip(check.dx, check.dy, strict=True)]))
-    apart = np.concatenate(old, axis=1) - np.concatenate(new, axis=1)  # [layers x frames x 2]
-    apart = np.abs(apart - np.median(apart, axis=1, keepdims=True)).max(axis=2)
+        progress(0.7 + 0.3 * i / steps)
+        apart.append(difference(int(a), int(a) + length))
+    apart = np.concatenate(apart, axis=1)
+    place = np.median(apart, axis=1, keepdims=True)
+    apart = np.abs(apart - place).max(axis=2)
     off = (apart > OFF).mean(axis=1)
-    jumps = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy)).sum(axis=1)
-    bad = [k for k in range(check.n_layers) if off[k] > 0.01 or jumps[k]]
+    found, seen = marks.copy(), np.zeros(marks.shape[1], dtype=bool)
+    for i, (a, b) in enumerate(at_jumps, len(plan.places)):  # the brain can really move that far: then the new shifts jump too
+        progress(0.7 + 0.3 * i / steps)
+        marks[:, a:b] &= np.abs(difference(a, b) - place).max(axis=2) > OFF
+        seen[a:b] = True
+    marks[:, ~seen] &= (marks[:, seen].sum(axis=1) > found[:, seen].sum(axis=1) / 2)[:, None]
+    jumps = marks.sum(axis=1)
+    bad = [k for k in range(check.n_layers) if off[k] > MANY_OFF or jumps[k] > MANY_JUMPS * marks.shape[1]]
     if not bad:
         return Suggestion("good", f"The saved registration is good: in {apart[0].size} frames from the whole recording, a second, "
                                   "independent one finds the same shifts.", plan)
     why = [f"Layer {k + 1}: " + ", ".join([*(["1 frame jumps" if jumps[k] == 1 else f"{jumps[k]} frames jump"] if jumps[k] else []),
-                                          *([f"about {max(off[k], 0.01):.0%} of the frames are off by more than {OFF} px"] if off[k] > 0.01 else [])])
+                                          *([f"about {off[k]:.0%} of the frames are off by more than {OFF} px"] if off[k] > MANY_OFF else [])])
            for k in bad]
     how = "Suggested: register again with a template from the whole recording and without jumps."
     a, price = plan.averaging, []
@@ -357,6 +379,27 @@ def save_registration(path: Path, new: NewRegistration) -> None:
     a = new.averaging
     save_correct_dxdy_results(path, new.images, step="Fix registration, smooth path",
                               settings={"all_layers_together": bool(a.layers), "frames_averaged": a.frames})
+
+
+def doubts(new: NewRegistration, plan: RobustPlan) -> str:
+    """Why a new two-photon registration should not be taken before a person has looked at it; empty if it holds up.
+
+    Nothing here compares it with the old one only: the halves of the images have to agree, the layers, each registered by itself,
+    have to move together, and the images must not fit the template worse than before.
+    """
+    if not plan.reliable:
+        return f"only {plan.agreement[plan.averaging]:.0%} of the test images give a clear answer"
+    worse = [k + 1 for k, (old, now) in enumerate(zip(*new.match, strict=True)) if not now >= old - 0.01]
+    if worse:
+        return f"the images of layer {', '.join(map(str, worse))} fit worse than before"
+    if len(new.dx) == 1 or new.averaging.layers:  # no layers to compare
+        jumps = find_jumps(new.dx, new.dy, jump_limit(new.dx, new.dy)).any(axis=0)
+        return f"{jumps.sum()} frames jump" if jumps.mean() > MANY_JUMPS else ""
+    moves = np.stack([np.hstack([x, y]) for x, y in zip(new.dx, new.dy, strict=True)])  # [layers x frames x 2]
+    moves = moves - np.median(moves, axis=1, keepdims=True)
+    apart = np.stack([np.abs(m - np.median(np.delete(moves, k, axis=0), axis=0)).max(axis=1) for k, m in enumerate(moves)])
+    part = (apart > OFF).mean(axis=1).max()
+    return f"the layers do not move together in {part:.0%} of the frames" if part > MANY_OFF else ""
 
 
 # ---------------------------------------------------------------------------------- images of the recording

@@ -60,9 +60,10 @@ from ..io import set_person
 from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
+from . import _chain, _stage
 from . import _report as report
-from . import _stage
 from ._channels import says
+from ._check_tab import CheckTab
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._crash import FROZE, RESTARTED, Crash, Watch, left_over, on_console_closed
 from ._dispatch import ExpResult, inspect_adata
@@ -94,7 +95,8 @@ __all__ = ["CalliopyWindow", "run"]
 log = logging.getLogger("calliopy.app")
 
 TITLE = "calliopy"
-TAB_ICONS = {"Data": "stack", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table", "Images": "microscope"}
+TAB_ICONS = {"Data": "stack", "To check": "list-checks", "Mice": "mouse-animal", "Project": "folders", "Metafile": "table",
+             "Images": "microscope"}
 TAB_NAMES = {"Metafile": "Merged datasets", "Images": "Import images"}
 """What the bar calls a page of ``TAB_FUNCTIONS``, where that is not its key."""
 STATES = {"red": (_stage.FAILED, "error"), "magenta": (_stage.CHECKED, "ok"), "green": ("to be deleted", "idle"),
@@ -185,6 +187,7 @@ class CalliopyWindow(qt.Window):
         self._notices: dict[str, QFrame] = {}
         self.last_problem: report.Problem | Crash | None = None
         self.steps: deque[str] = deque(maxlen=15)
+        self._go_to: tuple[int, Callable[[], None] | None] | None = None
         self.report_window: ReportWindow | None = None
         self.figures: list = []
         self.registration = None  # the window of Check registration
@@ -275,6 +278,10 @@ class CalliopyWindow(qt.Window):
             self.tab_frames[name] = {"Mice": self.mice_tab, "Project": self.project_tab, "Metafile": self.metafile_tab,
                                      "Images": self.images_tab}[name]
             self.tabs.add(self.tab_frames[name], TAB_NAMES.get(name, name), TAB_ICONS[name])
+        self.check_tab = None  # there is one where steps start by themselves
+        if _chain.is_used(session.site):
+            self.check_tab = CheckTab(self)
+            self.tabs.add(self.check_tab, "To check", TAB_ICONS["To check"])
         self.tabs.currentChanged.connect(lambda _: self._show_tabs())
         self.tabs.names_changed.connect(lambda shown: self._remember(page_names=shown))
 
@@ -445,6 +452,11 @@ class CalliopyWindow(qt.Window):
     def refresh(self) -> None:
         """Copy the session's lists into the widgets."""
         s = self.session
+        if self._go_to is not None and self._go_to[0] in s.exp_ids:
+            (exp_id, then), self._go_to = self._go_to, None
+            self._guard(lambda: s.exp_ids_changed([s.exp_ids.tolist().index(exp_id)]), "ExpIDs")
+            if then is not None:
+                QTimer.singleShot(0, then)
         self.user_box.set_items(s.users)
         self.user_box.set_text(s.user)
         self.project_box.set_items(s.projects)
@@ -501,8 +513,9 @@ class CalliopyWindow(qt.Window):
             work()
 
     def _show_tabs(self) -> None:
-        for tab in (self.mice_tab, self.project_tab, self.metafile_tab, self.images_tab):
-            tab.show_user()
+        for tab in (self.mice_tab, self.project_tab, self.metafile_tab, self.images_tab, self.check_tab):
+            if tab is not None:
+                tab.show_user()
 
     def _show_info(self) -> None:
         earlier = [*([""] if self.session.info_lines else []), "Earlier:", *self.history] if self.history else []
@@ -1185,6 +1198,16 @@ class CalliopyWindow(qt.Window):
         self.user_box.set_items(self.session.users)
         self.user_box.set_text(self.session.user)
 
+    def go_to(self, user: str, project: str, mouse: str, exp_id: int, then: Callable[[], None] | None = None) -> None:
+        """Select an experiment in the Data tab, whatever is selected there now, and call ``then`` when it is shown."""
+        self._go_to = (exp_id, then)
+        self.tabs.setCurrentIndex(0)
+        if (self.session.user, self.session.project, self.session.mouse) == (user, project, mouse):
+            self.refresh()
+        else:
+            self.user_box.set_text(user)
+            self.on_user(project, mouse)
+
     def on_project(self) -> None:
         """MATLAB ``DataProjectDropDownValueChanged``.
 
@@ -1518,6 +1541,11 @@ class CalliopyWindow(qt.Window):
         if ids is not None and not self.in_jobs(title, ids):
             self._inspect(ids)
 
+    def inspect(self, exp_id: int) -> None:
+        """Show the figures of one failed check and ask, as "Inspect failed"."""
+        if not self.busy and not self.in_jobs("Inspect failed", [exp_id]):
+            self._inspect([exp_id])
+
     def _inspect(self, exp_ids: list[int]) -> None:
         """Ask about the first of ``exp_ids``, save "passed" on yes, and go on with the others."""
         if not exp_ids:
@@ -1575,9 +1603,12 @@ class CalliopyWindow(qt.Window):
 
     def on_check_reg(self) -> None:
         """MATLAB ``CheckregButtonPushed`` and ``FixregButtonPushed``: the window where a registration is checked and fixed."""
+        self.open_registration([int(e) for e in self.session.selected_exp_ids])
+
+    def open_registration(self, ids: list[int]) -> None:
+        """Show the registration of these experiments."""
         from ._registration_window import RegistrationWindow
 
-        ids = [int(e) for e in self.session.selected_exp_ids]
         self.note_action("Check registration", ids, state="opened")
         if self.registration is None or not self.registration.exists():
             self.registration = RegistrationWindow(self, ids)

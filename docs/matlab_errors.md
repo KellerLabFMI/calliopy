@@ -23,6 +23,8 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `04_Calliope/updateScoreSheet.m` | **Late observation warning:** the warning looks at the last two scores and the still empty new column instead of the last three observations, so weekly checks can be allowed after two scores of 0, or never. | 2026-12-30 |
 | `04_Calliope/checkScoreSheetMouse.m` | **Weekly score checks:** days without an observation count as days with a score of 0, so a mouse can be on weekly checks although its last scores were not three times 0. | 2026-12-30 |
 | `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, ROI similarity:** with several layers the ROI positions of each layer overwrite those of the layer before, so mostly the last layer is checked and a shift in the others is not found. | 2026-12-30 |
+| `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, second channel:** activity that was calculated on the second channel is compared with the images of the first, so the check of a good experiment fails. | 2026-12-31 |
+| `11_TwoPhoton/tpi_adata_check.m` | **Two-photon check, checking again:** a second check changes the status in ExpLog, but the adata file keeps the result of the first one, so the two can disagree. | 2026-12-31 |
 | `11_TwoPhoton/tpi_alignment_visualize.m` | **Two-photon check, figures:** the two figures are swapped: low ROI similarity shows the activity, low activity similarity shows the ROIs. | 2026-12-30 |
 | `11_TwoPhoton/online_response.m` | **Online response:** always calculates with four layers, so for any other number of layers the images and times are mixed. | 2026-12-30 |
 | `08_RoiQuest/+utils/Roi_wf.m` | **Widefield ROIs from red to green:** ROIs of more than one pixel are moved in the wrong direction between the two channels. | 2026-12-30 |
@@ -84,6 +86,13 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `24_ProjMeta/generate_proj_meta.m` | **Short pulses in metafiles:** each trace keeps only its value at the time of each frame, so a pulse of a reward, light, or trigger that lies between two frames is lost. How many are lost depends on the frame rate per layer: of pulses of 10 ms, about 85 % at 15 frames/s. In calliopy every pulse covers at least one sample, so it does not make the lengthened traces (`_extended`, `_cont`, envelope of `StimulationPower`). | 2026-12-31 |
 | `24_ProjMeta/pm_info.m` | **Number of ROIs in the summary of a metafile:** widefield files with two channels (`act_ch525`, `act_ch610`) are listed with 0 cells, because only `act` is counted. | 2027-01-01 |
 | `05_LoadData/readini.m`, `05_LoadData/parse_ach.m` | **Details in `.ach` and `.ini` files:** a line below a tag that has a value itself is lost without a message (`auxrec.channel0.description` below `auxrec.channel0`, `pmt.1.hv.set` below `pmt.1.hv`), and so are names with brackets (`VR_controller.PSduration[s]`). It concerns descriptions and settings; channel names, traces, sampling rates, and the number of layers are read correctly. calliopy keeps these lines in `details`. | 2027-01-01 |
+
+## Different on purpose, not an error
+
+- `11_TwoPhoton/tpi_adata_check.m`, `12_Widefield/wid_adata_check.m`: the adata check compares the mean over all ROIs (of a layer) with
+  the raw data, as a second approximation with other code than that which calculated the activity. calliopy does the same with code of
+  its own (`app/_second_look.py`), and also compares each ROI in 1000 random frames, because one wrong ROI hardly changes the mean.
+  So an experiment that passed in MATLAB can fail here (2026-12-31).
 
 ## Open: error or intended?
 

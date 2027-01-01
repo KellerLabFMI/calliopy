@@ -7,6 +7,17 @@ calliopy's data buttons do. :class:`CalliopySession` is the state behind the Dat
 calliopy window; :func:`list_mice` and :func:`record_observations` are behind its Mice tab, :func:`run` opens the window (also ``python -m calliopy``).
 """
 
+from ._chain import (
+    Next,
+    ToCheck,
+    confirm_registration,
+    last_rounds,
+    next_step,
+    note_copied,
+    raw_problem,
+    run_chain,
+    to_check,
+)
 from ._dispatch import (
     ExpResult,
     adata_check,
@@ -45,20 +56,29 @@ __all__ = [
     "CalliopyWindow",
     "ExpResult",
     "Mouse",
+    "Next",
     "RecordResult",
     "SaveReport",
     "Site",
+    "ToCheck",
     "WidCheckFrames",
     "adata_check",
     "calc_act",
     "code_name",
+    "confirm_registration",
     "fix_registration",
     "inspect_adata",
+    "last_rounds",
     "list_mice",
+    "next_step",
+    "note_copied",
+    "raw_problem",
     "record_observations",
     "register_exp",
     "run",
+    "run_chain",
     "suggest_mouse_name",
+    "to_check",
 ]
 
 

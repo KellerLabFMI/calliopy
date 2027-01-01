@@ -41,6 +41,7 @@ from ..protect import check_write
 from ..twophoton import Averaging, read_registration, restore_registration
 from ..twophoton._robust import Stopped
 from . import _regcheck as rc
+from ._chain import suggested
 from ._dispatch import ExpResult
 from ._session import CANCEL
 
@@ -100,6 +101,8 @@ class Look:
     images: tuple[tuple[int, int], list[np.ndarray]] | None = None
     """The last ones that were read, with the frame and the number of frames averaged."""
     stopped: bool = False
+    calculated: rc.NewRegistration | None = None
+    """A better registration that was calculated without the window (:func:`calliopy.app.run_chain`)."""
 
 
 class Tiles(QWidget):
@@ -1131,6 +1134,7 @@ class RegistrationWindow(qt.Window):
         self.words: dict[int, tuple[str, str]] = {}
         self.suggestions: dict[int, rc.Suggestion] = {}
         self.new: dict[int, rc.NewRegistration] = {}
+        self.kept: dict[int, rc.NewRegistration] = {}  # of these, those that are in a file and are not lost with the window
         self.progress: dict[int, float] = {}  # calculations in the list of jobs
         self.before: dict[int, dict] = {}
         self.candidates: dict[tuple[int, str], rc.Candidate] = {}
@@ -1315,7 +1319,7 @@ class RegistrationWindow(qt.Window):
         if known is not None and stamp == known.stamp:
             return known
         check = rc.load_check(self.site, exp_id)
-        return Look(stamp, check) if isinstance(check, rc.TwoPhotonCheck) else check
+        return Look(stamp, check, calculated=suggested(self.site, exp_id)) if isinstance(check, rc.TwoPhotonCheck) else check
 
     def show_words(self) -> None:
         """The list, with the state of each experiment."""
@@ -1382,6 +1386,9 @@ class RegistrationWindow(qt.Window):
             check = found if look is None else look.check
             if look is not None:
                 self.looks[exp_id] = look
+                if look.calculated is not None:
+                    self.new.setdefault(exp_id, look.calculated)
+                    self.kept[exp_id], look.calculated = self.new[exp_id], None
             self.set_state(*(("active", "Registering") if self.waits("try") else ("ok", "Ready")))
             self.words[exp_id] = rc.summary(check)
             page = {rc.TwoPhotonCheck: self.two_photon, rc.WidefieldCheck: self.widefield}.get(type(check))
@@ -1617,7 +1624,7 @@ class RegistrationWindow(qt.Window):
 
     # ------------------------------------------------------------------ end
     def closeEvent(self, event) -> None:
-        unsaved = sorted(set(self.new) | {e for e, _ in self.candidates})
+        unsaved = sorted({e for e, new in self.new.items() if new is not self.kept.get(e)} | {e for e, _ in self.candidates})
         if unsaved and self._open and self.ask_first and self.dialogs.questdlg(
                 "Check registration", f"The new registration of exp {', '.join(map(str, unsaved))} is not saved. Close the window without "
                                       "saving it?", ["Close without saving", CANCEL], CANCEL) != "Close without saving":
