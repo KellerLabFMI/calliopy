@@ -10,6 +10,7 @@ import scipy.ndimage as ndi
 
 from calliopy.io import load_mat, save_h5, save_mat
 from calliopy.roiquest._site import SiteProblem, read_site, select_automatically
+from calliopy.rois import _cells
 from calliopy.rois._cells import find_cells, outline_at, pixel_shape
 from calliopy.rois._days import DayMap
 
@@ -137,6 +138,11 @@ def test_cells_are_found_at_another_magnification_and_size_of_the_image():
     likely = np.array([p.mean(0) for p, v in zip(found.pixels, found.likely) if v > 0.4])
     there = np.delete(centers(), NEW_FROM, 0) * 0.8
     assert np.mean([np.hypot(*((likely - c) * (1, PIXEL)).T).min() < 0.5 * RADIUS for c in there]) > 0.9
+
+
+def test_the_wide_filter_is_the_one_of_scipy():
+    im = np.random.default_rng(0).normal(100, 10, (61, 90))
+    assert np.allclose(_cells._smooth(im, np.array([17.0, 30.0])), ndi.gaussian_filter(im, (17.0, 30.0)), atol=1e-9)
 
 
 def test_an_image_without_anything_or_with_nan():
