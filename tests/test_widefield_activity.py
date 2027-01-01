@@ -17,9 +17,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from calliopy._progress import following
 from calliopy.io import MatStruct
+from calliopy.widefield import _activity as activity
 from calliopy.widefield._activity import (
     CORNER_ROI_NAMES,
+    _roi_means,
+    _wid_roi_means,
     calc_widefield_act,
     corner_rois,
     frame_times_widefield,
@@ -282,6 +286,25 @@ def test_calc_widefield_act_one_channel(tmp_path):
     assert res2.ROIs[0, 0][0, 2].activity.shape == (6, 1)
     del res, res2
     release()
+
+
+def test_wid_files_are_read_and_not_mapped(tmp_path, monkeypatch):
+    h, w = 12, 10
+    stacks = [RNG.integers(0, 60000, size=(h, w, n), dtype=np.uint16) for n in (7, 1, 12)]
+    paths = [tmp_path / f"s{k}.wid" for k in range(3)]
+    for p, s in zip(paths, stacks):
+        write_wid(p, s)
+    indices = [np.array([5.0, 5.0, 17.0]), np.empty((0, 0)), np.arange(1.0, h * w + 1)]
+    want = [_roi_means(s, indices) for s in stacks]
+    shares = []
+    with monkeypatch.context() as m, following(shares.append):
+        m.setattr(activity, "_READ_BYTES", 5 * 2 * h * w)  # 5 frames at a time
+        for got, expected in zip(_wid_roi_means(paths, indices), want, strict=True):
+            np.testing.assert_array_equal(got, expected)
+    np.testing.assert_allclose(shares, np.array([5, 7, 8, 13, 18, 20]) / 20)
+    assert [m.shape for m in _wid_roi_means(paths, [np.empty(0)])] == [(1, 7), (1, 1), (1, 12)]
+    with pytest.raises(EOFError, match="s0.wid ends before"):
+        list(activity._wid_blocks(paths[0], h * w, 8, 5))
 
 
 def test_calc_widefield_act_two_channels(tmp_path):

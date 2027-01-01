@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -201,6 +202,20 @@ def _clip_and_filter(template):
             idx[axis] = slice(lo, hi)
             f[tuple(idx)] = 0
     return template, f
+
+
+def _ahead(parts: Iterator, pool: ThreadPoolExecutor) -> Iterator:
+    """The same parts, the next one read while the present one is worked on."""
+    end = object()
+    waiting = pool.submit(next, parts, end)
+    try:
+        while (part := waiting.result()) is not end:
+            waiting = pool.submit(next, parts, end)
+            yield part
+            del part
+    finally:
+        waiting.exception()  # let a read that has begun finish before the files are closed
+        parts.close()
 
 
 def n_threads() -> int:
