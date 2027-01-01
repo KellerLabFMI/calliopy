@@ -1,8 +1,7 @@
 """Where an installation keeps its data: the stand-in for calliope's site configuration.
 
-MATLAB finds the raw data, the adata folder, the ExpLog database and the project defaults
-through functions that are configured per machine (``set_lab_paths``, ``get_data_path``,
-``connectToExpLog``, ``getProjDef``). In calliopy these are the fields of one :class:`Site`
+MATLAB finds the raw data, the adata folder and the ExpLog database through functions that
+are configured per machine (``set_lab_paths``, ``get_data_path``, ``connectToExpLog``). In calliopy these are the fields of one :class:`Site`
 object that the caller builds, or that :meth:`Site.from_env` builds from environment
 variables. No location is stored in the package.
 """
@@ -31,10 +30,12 @@ from ..explog import (
     read_info_from_exp_log,
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
-from ..io import MatStruct, adata_file_path
+from ..io import Adata, MatStruct, adata_file_path
+from ..projmeta._struct import as_cell_list
 from ..protect import lock_files, protect_existing, protect_raw_data
+from ._channels import ACTIVITY, DEFAULT, Channel, channels_of_row, recorded, says
 
-__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "ProjectDefaults", "SaveReport", "Site"]
+__all__ = ["ENV_ADATA_DIR", "ENV_EXPLOG", "ENV_RAW_DATA_DIR", "Account", "SaveReport", "Site"]
 
 ENV_RAW_DATA_DIR = "CALLIOPY_RAW_DATA_DIR"
 """Environment variable naming the raw data root (``<root>/<user>/<animal>/S1-T<stack>...``)."""
@@ -42,24 +43,6 @@ ENV_ADATA_DIR = "CALLIOPY_ADATA_DIR"
 """Environment variable naming the adata root (``<root>/<user>/<animal>/Adata-S1-T<exp>.h5``)."""
 ENV_EXPLOG = "CALLIOPY_EXPLOG"
 """Environment variable naming the ExpLog source: a SQLite file or an ExpLog MAT-file."""
-
-
-@dataclass(frozen=True)
-class ProjectDefaults:
-    """The project settings the processing functions read (MATLAB ``getProjDef``).
-
-    ``main_channel`` and ``secondary_channels`` name the imaging channels (file name parts
-    such as ``'ch525'``); ``wid_name_shutter`` and ``wid_name_trig`` name the aux channels
-    of the widefield shutter and camera exposure. ``automatic_channel`` (1 or 2) is the channel of
-    two-photon data with two channels that :func:`calliopy.app.run_chain` registers on and calculates
-    the activity of; without it these experiments wait for a person.
-    """
-
-    main_channel: str = "ch525"
-    secondary_channels: tuple[str, ...] = ()
-    wid_name_shutter: str = "Shutter"
-    wid_name_trig: str = "CamExp"
-    automatic_channel: int | None = None
 
 
 @dataclass(frozen=True)
@@ -165,9 +148,6 @@ class Site:
     connection : DB-API 2.0 connection or ExpLogClient, optional
         Open connection to the ExpLog database, or a client object that fetches the rows
         (:class:`calliopy.explog.ExpLogClient`), used instead of ``explog``.
-    project_defaults : mapping, optional
-        ``{project: ProjectDefaults}`` (or a mapping with those field names) for projects
-        that differ from the defaults.
     account : Account, optional
         Sign-in of the ExpLog. The calliopy window then opens first, signs in and reads the
         ExpLog afterwards, and stays usable for a new attempt when that fails.
@@ -211,7 +191,6 @@ class Site:
     adata_dir: Path
     explog: Path | None = None
     connection: Any = None
-    project_defaults: Mapping[str, Any] = field(default_factory=dict)
     account: Account | None = None
     saves: Any = None
     menus: Mapping[str, Sequence[str]] = field(default_factory=dict)
@@ -222,6 +201,7 @@ class Site:
     lab_notes: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
+    _codes: dict[str, dict[str, tuple[Channel, ...]] | None] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.raw_data_dir = Path(self.raw_data_dir)
@@ -315,7 +295,7 @@ class Site:
     def forget(self) -> None:
         """Forget what was read from the ExpLog: the next use reads it again, after something was saved."""
         self._exp_log = None
-        self._parts = {}  # a job may be looking through the old one
+        self._parts, self._codes = {}, {}  # a job may be looking through the old ones
 
     def exp_log_of(self, exp_id: int) -> MatStruct:
         """An ExpLog table that holds at least every row of the experiment's site.
@@ -378,38 +358,107 @@ class Site:
         """Project of an experiment."""
         return str(np.asarray(self.exp_log_of(exp_id)["project"])[self._rows(exp_id)][0])
 
-    def defaults(self, project: str) -> ProjectDefaults:
-        """Settings of a project (MATLAB ``getProjDef``): the given ones, else the defaults."""
-        given = self.project_defaults.get(project)
-        if given is None:
-            return ProjectDefaults()
-        if isinstance(given, ProjectDefaults):
-            return given
-        values = dict(given)
-        if "secondary_channels" in values:
-            values["secondary_channels"] = tuple(values["secondary_channels"])
-        return ProjectDefaults(**values)
+    def code_of(self, exp_id: int) -> str:
+        """The exp group code of an experiment as the ExpLog has it, empty without one."""
+        code = np.asarray(self.exp_log_of(exp_id)["expgroupcode"], dtype=object)[self._rows(exp_id)][0]
+        code = np.ravel(code)[0] if np.size(code) else ""
+        return "" if code is None or isinstance(code, float) and np.isnan(code) else f"{code:g}" if isinstance(code, float) else str(code).strip()
+
+    def code_channels(self, project: str) -> dict[str, tuple[Channel, ...]] | None:
+        """What the exp group codes of a project say about the channels, by code; None if the ExpLog does not keep that. Read once."""
+        kept = self._codes
+        if project not in kept:
+            read = getattr(self.connection, "exp_group_codes", None)
+            self.keep_codes(project, None if read is None else list(read(project)), kept)
+        return kept[project]
+
+    def keep_codes(self, project: str, rows: Sequence[Mapping[str, Any]] | None, kept: dict | None = None) -> None:
+        """Use the exp group codes of a project as they were just read from the ExpLogClient."""
+        said = None if rows is None else {str(r["code"]): channels_of_row(r) for r in rows}
+        (self._codes if kept is None else kept)[project] = None if said and None in said.values() else said
+
+    def forget_codes(self) -> None:
+        """The next use of :meth:`code_channels` reads the ExpLog again."""
+        self._codes = {}  # a job may be looking through the old ones
+
+    def recorded_channels(self, exp_id: int, listed: dict | None = None) -> list[str]:
+        """The imaging channels that were recorded, from the names of the raw files: ``ch525`` first, then by number.
+
+        Empty without images, and for images without a channel in their name. ``listed``: an empty dict at the start, for many
+        experiments, so that each folder is listed once.
+        """
+        return recorded(set().union(*self._raw_ends(exp_id, listed).values()))
+
+    def _channels(self, exp_id: int, names: Sequence[str]) -> tuple[Channel, ...]:
+        project = self.project(exp_id)
+        # one channel needs no code: nothing is read for it, but what is known is used
+        codes = self.code_channels(project) if len(names) > 1 else self._codes.get(project)
+        said = (codes or {}).get(self.code_of(exp_id), ())
+        if not says(said, names):
+            return tuple(Channel(n, ACTIVITY if len(names) == 1 else "") for n in names)
+        return tuple(c for c in said if c.name in names)
+
+    def channels(self, exp_id: int, listed: dict | None = None) -> tuple[Channel, ...]:
+        """The recorded channels of an experiment, the primary one first, with what each shows.
+
+        With more than one channel both come from the exp group code. As long as it does not say it, the order is that of
+        :meth:`recorded_channels`, and the types are empty. One channel shows activity.
+        """
+        return self._channels(exp_id, self.recorded_channels(exp_id, listed))
+
+    def unknown_channels(self, exp_id: int, listed: dict | None = None) -> list[str]:
+        """The channels of an experiment with more than one if its exp group code has to say first what they are, else nothing.
+
+        Nothing either if the ExpLog of the installation does not keep that. ``listed`` as for :meth:`recorded_channels`.
+        """
+        names = self.recorded_channels(exp_id, listed)
+        if len(names) < 2 or self._channels(exp_id, names)[0].type:
+            return []
+        return [] if self.code_channels(self.project(exp_id)) is None else names
+
+    def check_channels(self, exp_id: int) -> None:
+        """Refuse to work on an experiment with several channels before it is known which one is the primary one.
+
+        Raises
+        ------
+        LookupError
+            :meth:`unknown_channels` finds any.
+        ValueError
+            The images were registered with another primary channel than the exp group code has now.
+        """
+        if names := self.unknown_channels(exp_id):
+            raise LookupError(f"{' and '.join(names)} were recorded in exp {int(exp_id)}: it needs an exp group code that says which is the "
+                              "primary channel, and which one shows activity")
+        channels, path = self.channels(exp_id), self.adata_path(exp_id)
+        if len(channels) < 2 or not path.is_file():
+            return
+        adata = Adata(path)
+        names = as_cell_list(adata["fnames"]) if "fnames" in adata.variables else []
+        used = re.search(r"_(ch\d+|min)\.\w+$", str(names[0])) if names else None
+        if used and used[1] != channels[0].name:
+            raise ValueError(f"exp {int(exp_id)} was registered with {used[1]} as the primary channel, but its exp group code says "
+                             f"{channels[0].name}. Change the code, or delete the adata file and register it again")
 
     def exp_info(self, exp_id: int, *, suppress_warning: bool = True, just_behavior: bool = False) -> MatStruct:
         """Project, user, mouse, site and raw file names of an experiment.
 
         :func:`calliopy.explog.read_info_from_exp_log` with this site's ExpLog, raw data
-        root and project channels.
+        root and the channels that were recorded (:meth:`channels`), the primary one as the main channel.
 
         Raises
         ------
         LookupError
             The experiment is not in the ExpLog.
         """
-        pdef = self.defaults(self.project(exp_id))
+        main, *others = [c.name for c in self.channels(exp_id)] or [DEFAULT]
         return read_info_from_exp_log(
             exp_id,
             suppress_warning,
             self.exp_log_of(exp_id),
             just_behavior,
             data_dir=self.raw_data_dir,
-            main_channel=pdef.main_channel,
-            secondary_channels=pdef.secondary_channels,
+            main_channel=main,
+            secondary_channels=others,
         ).exp_id_info
 
     def raw_data_folder(self, exp_id: int) -> Path:
@@ -423,14 +472,16 @@ class Site:
         self._rows(exp_id)
         return list_file_types(exp_id, self.raw_data_dir, self.exp_log_of(exp_id))
 
-    def _raw_ends(self, exp_id: int) -> dict[int, set[str]]:
+    def _raw_ends(self, exp_id: int, listed: dict | None = None) -> dict[int, set[str]]:
         """What follows ``S1-T<stack>`` in the names of the raw files, for every stack that the ExpLog has for an experiment."""
-        ends: dict[int, set[str]] = {s: set() for s in self.stack_ids(exp_id).tolist()}
-        with contextlib.suppress(FileNotFoundError):
-            for name in os.listdir(self.raw_data_folder(exp_id)):
-                if (m := re.match(r"S1-T(\d+)(.*)$", name)) and int(m[1]) in ends:
-                    ends[int(m[1])].add(m[2])
-        return ends
+        folder, listed = self.raw_data_folder(exp_id), {} if listed is None else listed
+        if folder not in listed:
+            ends = listed[folder] = {}
+            with contextlib.suppress(FileNotFoundError):
+                for name in os.listdir(folder):
+                    if m := re.match(r"S1-T(\d+)(.*)$", name):
+                        ends.setdefault(int(m[1]), set()).add(m[2])
+        return {s: listed[folder].get(s, set()) for s in self.stack_ids(exp_id).tolist()}
 
     def has_widefield(self, exp_id: int) -> bool:
         """Whether some stack of an experiment has a ``.wid`` or ``.roi`` file."""
@@ -439,17 +490,17 @@ class Site:
     def missing_files(self, exp_id: int) -> list[str]:
         """Names of the raw files that are missing for some stacks of an experiment.
 
-        The ExpLog says which stacks belong to the experiment. Each needs the images (``.bin`` in the channels of
-        the project, ``.wid``, or ``.roi`` if there is no ``.wid``) and the ``.lvd`` file that any other stack of the
+        The ExpLog says which stacks belong to the experiment. Each needs the images (``.bin`` in every
+        channel, ``.wid``, or ``.roi`` if there is no ``.wid``) and the ``.lvd`` file that any other stack of the
         experiment has. A kind of file that no stack has is not known to be missing.
         """
         ends = self._raw_ends(exp_id)
         found = set().union(*ends.values())
         if not found:
             return [f"S1-T{s} (all files)" for s in ends]
-        project = self.defaults(self.project(exp_id))
-        planes = {f"_{c}.bin" for c in (project.main_channel, *project.secondary_channels[:1])}
-        wide = {".wid", f"_{project.main_channel}.wid", "_ch525.wid", "_ch610.wid"} & found or {".roi"}
+        images = recorded(found)
+        planes = {f"_{c}.bin" for c in images}
+        wide = {".wid", *(f"_{c}.wid" for c in images)} & found or {".roi"}
         needed = sorted((planes | wide | {".lvd"}) & found)
         return [f"S1-T{s}{e}" for s, have in ends.items() for e in needed if e not in have]
 

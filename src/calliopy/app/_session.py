@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..explog import exp_log_rows
+from ._channels import DEFAULT, Channel, channels_of_row
 from ._site import Site
 
 __all__ = [
@@ -93,7 +94,8 @@ DATA_FUNCTIONS = {
 
 ``set_exp_group_code``: form ``projectid``, ``exp_ids`` and ``code`` (text, empty for none). A code has to be defined
 first, with ``define_exp_group_code``: form ``projectid``, ``code`` and ``description``; ``reword_exp_group_code`` changes
-the description of a defined one, with the same form. ``set_raw_data_status``: form
+the description of a defined one, with the same form. For experiments with more than one imaging channel both forms also have
+``channels``, a list of ``{"channel": "ch525", "type": "activity" | "structural"}``, the primary one first. ``set_raw_data_status``: form
 ``status``, ``{exp_id: 0 | 1 | None}`` (not passed, passed, not checked). ``mark_for_deletion``: form
 ``exp_ids``; it adds ``-DELETE`` to the names of the raw files (:func:`calliopy.protect.mark_for_deletion`)
 of experiments with status 1 and sets status 2 where every file has it. "Check adata" saves its result with
@@ -116,12 +118,15 @@ class Fetched(NamedTuple):
 
 class ExpGroupCode(NamedTuple):
     """An exp group code of a project (MATLAB: analysis code). Experiments with the same code are analyzed together,
-    including their controls. ``defined``: somebody has said what it stands for, so that it can be given to experiments."""
+    including their controls. ``defined``: somebody has said what it stands for, so that it can be given to experiments.
+    ``channels``: what its imaging channels are, the primary one first; empty if nobody has said it, None if the ExpLog does not
+    keep it."""
 
     code: str
     description: str
     defined: bool
     experiments: int
+    channels: tuple[Channel, ...] | None = None
 
 
 def code_name(project: str, code: str) -> str:
@@ -145,8 +150,10 @@ def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
     """
     read = getattr(site.connection, "exp_group_codes", None)
     if read is not None:
-        codes = [ExpGroupCode(str(r["code"]), str(r["description"]) if r["defined"] else "", bool(r["defined"]), int(r["experiments"]))
-                 for r in read(project)]
+        rows = list(read(project))
+        site.keep_codes(project, rows)
+        codes = [ExpGroupCode(str(r["code"]), str(r["description"]) if r["defined"] else "", bool(r["defined"]), int(r["experiments"]),
+                              channels_of_row(r)) for r in rows]
     else:
         table = site.exp_log_of_project(project)
         used: dict[str, set[int]] = {}
@@ -615,7 +622,7 @@ class CalliopySession:
         ``'<stackid> - <comment>'``. ``site_id`` is its site and ``exp_group`` the ExpIDs of
         the mouse at that site. The Files list is :meth:`Site.file_types` or
         ``{'no data'}``; the selected file types are kept when present. If no images are among them any more, or
-        nothing was selected before, the images of the project's main channel are selected, with the aux file.
+        nothing was selected before, the images of the primary channel are selected, with the aux file.
 
         Differences from MATLAB
         -----------------------
@@ -640,7 +647,7 @@ class CalliopySession:
         keep = [i for i, t in enumerate(self.file_types) if t in old]
         images = (".bin", ".wid")
         if not keep or (any(t.endswith(images) for t in old) and not any(self.file_types[i].endswith(images) for i in keep)):
-            main = self.site.defaults(self.site.project(exp_id)).main_channel.removeprefix("ch")
+            main = next((c.name.removeprefix("ch") for c in self.site.channels(exp_id)), "")
             shown = [t for t in self.file_types if t in (f"{main}.bin", f"{main}.wid")]
             shown = shown or [t for t in self.file_types if t.endswith(images)]
             keep = [i for i, t in enumerate(self.file_types) if i in keep or t in shown or (not keep and t == ".lvd")]
@@ -688,24 +695,24 @@ class CalliopySession:
             rows = rows & self._sel("animalid", self.mouse)
         return np.unique(self._col("expid")[rows]).astype(np.int64)
 
-    def needs_channel_choice(self, exp_ids: Sequence[int]) -> bool:
-        """True when an experiment of the batch has a secondary channel (``sec_fnames``).
+    def without_channels(self, exp_ids: Sequence[int], *, new: bool = False) -> dict[tuple[str, str], list[int]]:
+        """The experiments that need an exp group code first that says what their channels are (:meth:`Site.unknown_channels`).
 
-        MATLAB then asks "This project contains 2 channels - which one do you want to
-        register on? [1/2]".
+        By project and the code that they have now (empty for none). ``new``: without those that have an adata file, which are
+        not registered again. What the codes say is read from the ExpLog again if any experiment has more than one channel.
         """
-        for e in exp_ids:
-            info = self.site.exp_info(int(e))
-            sec = info.get("sec_fnames") if hasattr(info, "get") else None
-            if sec is not None and np.size(sec) > 0:
-                return True
-        return False
+        site, out, listed = self.site, {}, {}
+        site.forget_codes()
+        for e in map(int, exp_ids):
+            if not (new and site.adata_path(e).is_file()) and site.unknown_channels(e, listed):
+                out.setdefault((site.project(e), site.code_of(e)), []).append(e)
+        return out
 
     # ------------------------------------------------------------------ buttons
     def data_load(self) -> Any:
         """MATLAB ``DataLoadButtonPushed``: load the selected file types of the first ExpID.
 
-        :func:`calliopy.data.load_exp` with the site's locations and project channels; the
+        :func:`calliopy.data.load_exp` with the site's locations and the recorded channels; the
         result is kept in :attr:`loaded` (MATLAB assigns the variables and ``loaded_exp``
         into the base workspace).
 
@@ -722,12 +729,11 @@ class CalliopySession:
             raise ValueError("select the file types to load")
         self.update_info(f"Loaded experiment {exp_id}")
         log.info("Loading Exp --- %d --- %s", exp_id, self.clock().strftime("%d-%b-%Y %H:%M:%S"))
-        pdef = self.site.defaults(self.site.project(exp_id))
+        main, *others = [c.name for c in self.site.channels(exp_id)] or [DEFAULT]
         self.loaded = _data.load_exp(
             exp_id, ftypes, self.site.exp_log_of(exp_id),
             raw_data_dir=self.site.raw_data_dir, adata_dir=self.site.adata_dir,
-            main_channel=pdef.main_channel, secondary_channels=pdef.secondary_channels,
-            wid_name_shutter=pdef.wid_name_shutter, wid_name_trig=pdef.wid_name_trig)
+            main_channel=main, secondary_channels=others)
         self.loaded_exp_id = exp_id
         return self.loaded
 

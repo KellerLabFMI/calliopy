@@ -6,6 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ from test_app_twophoton import _raw, _rois, site  # noqa: F401 - site is a fixtu
 from test_app_widefield import wsite  # noqa: F401 - a fixture
 from unprotected import raw_data_open
 
-from calliopy.app import ProjectDefaults, _chain, _regcheck, adata_check, calc_act, register_exp
+from calliopy.app import _chain, _regcheck, adata_check, calc_act, register_exp
 from calliopy.app._twophoton import register_bin_exp
 from calliopy.io import Adata, MatStruct, load_mat, read_history, write_adata
 from calliopy.io._update import delete_mat_variables
@@ -177,16 +178,27 @@ def test_an_added_stack_is_reported(site, good):  # noqa: F811
     assert _chain.next_step(site, 10).step == "problem"
 
 
-def test_two_channels_need_a_setting(site):  # noqa: F811
+def test_two_channels_need_a_code_that_says_what_they_are(site, good):  # noqa: F811
     folder = site.raw_data_folder(10)
     with raw_data_open():
         for f in list(folder.glob("*ch525*")):
             (folder / f.name.replace("ch525", "ch610")).write_bytes(f.read_bytes())
     site.exp_log()["rawdatastatus"][:] = np.nan
-    site.project_defaults = {"PRA": ProjectDefaults(secondary_channels=("ch610",))}
-    assert _chain.next_step(site, 10).step == "problem"
-    site.project_defaults = {"PRA": ProjectDefaults(secondary_channels=("ch610",), automatic_channel=2)}
-    assert _chain.next_step(site, 10).step == "register"
+    site.exp_log()["expgroupcode"] = np.full(len(site.exp_log()["expid"]), "1", dtype=object)
+    said = {"code": "1", "channels": []}
+    site.connection = SimpleNamespace(exp_group_codes=lambda project: [said])
+    found = _chain.run_chain(site, [10], quiet=0)[10]
+    assert found.step == "problem" and "ch525 and ch610" in found.text and not site.adata_path(10).exists()
+    assert [(t.exp_id, t.step) for t in _chain.to_check(site)] == [(10, "problem")]
+    said["channels"] = [{"channel": "ch610", "type": "activity"}, {"channel": "ch525", "type": "structural"}]
+    site.forget_codes()
+    assert _chain.run_chain(site, [10], quiet=0)[10].step == "cells"  # it goes on by itself
+    assert str(np.ravel(load_mat(site.adata_path(10))["fnames"])[0]).endswith("ch610.bin")
+    write_adata(site.adata_path(10), {"ROIs": _rois()}, "Save ROIs")
+    said["channels"].reverse()
+    site.forget_codes()
+    found = _chain.next_step(site, 10)
+    assert found.step == "problem" and "registered with ch610" in found.text
 
 
 def test_two_computers(site, good):  # noqa: F811
@@ -233,7 +245,6 @@ def test_the_check_takes_the_channel_of_the_activity(site):  # noqa: F811
                 frames = np.frombuffer(data, "<i2", offset=4)
                 data = data[:4] + np.random.default_rng(3).permutation(frames).astype("<i2").tobytes()
             (folder / f.name.replace("ch525", "ch610")).write_bytes(data)
-    site.project_defaults = {"PRA": ProjectDefaults(secondary_channels=("ch610",))}
     path = register_bin_exp(site, 10)
     write_adata(path, {"ROIs": _rois()}, "Save ROIs")
     calc_act(site, 10, calc_on_ch=2)

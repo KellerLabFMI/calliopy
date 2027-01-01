@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .. import _qt as qt
 from ..labstyle import COLOR, SIZE
+from ._channels import channel_choices, channels_text
 from ._session import code_name, code_number
 
 if TYPE_CHECKING:
@@ -34,6 +35,7 @@ TBD = "TBD"
 TBD_TIP = "In use, but nobody has said yet what it stands for"
 DEFINE, REWORD = "Define", "Change description"
 EVERY_MOUSE = "All mice"
+CHOOSE = "Choose what they show"
 
 
 def _dialog(parent: QWidget, title: str, text: str) -> tuple[QDialog, QVBoxLayout]:
@@ -73,8 +75,9 @@ class CodeTable(QTreeWidget):
         self.codes = list(codes)
         for c in codes:
             words = " ".join(c.description.split())
+            channels = channels_text(c.channels or ())
             item = QTreeWidgetItem([code_name(project, c.code), words if c.defined else TBD, str(c.experiments)])
-            item.setToolTip(1, c.description if c.defined else TBD_TIP)
+            item.setToolTip(1, "\n\n".join(filter(None, [c.description if c.defined else TBD_TIP, channels])))
             item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if not c.defined:
                 item.setForeground(1, QColor(COLOR["warning"]))
@@ -137,8 +140,13 @@ def edit_text(code: ExpGroupCode | None) -> str:
     return DEFINE if code is not None and not code.defined else REWORD
 
 
-def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode], code: str = "") -> dict[str, str] | None:
-    """The form ``projectid``, ``code``, ``description`` of a new code, or of ``code``: what it stands for, or a better description."""
+def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode], code: str = "",
+                   recorded: Sequence[str] = ()) -> dict[str, Any] | None:
+    """The form ``projectid``, ``code``, ``description`` of a new code, or of ``code``: what it stands for, or a better description.
+
+    ``recorded``: the channels of its experiments if there is more than one. The form then has ``channels`` too, as also for a code
+    that already has several. Otherwise nothing is asked about them.
+    """
     old = next((c for c in codes if c.code == code), None) if code else None
     known = old is not None and old.defined
     name = code_name(project, code)
@@ -153,9 +161,23 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
     words.setPlaceholderText("In your own words: which experiments belong together here?")
     layout.addLayout(qt.field("Code", number))
     layout.addLayout(qt.field("Description", words))
+    said = old.channels or () if old else ()
+    names_of = list(recorded) or ([c.name for c in said] if len(said) > 1 else [])
+    offered = {channels_text(c): c for c in channel_choices(sorted(names_of))}
+    if said:
+        offered.setdefault(channels_text(said), said)
+    picked = qt.Choice([*([] if said else [CHOOSE]), *offered])
+    if said:
+        picked.set_text(channels_text(said))
+    if names_of:
+        layout.addLayout(qt.field("Imaging channels", picked))
     layout.addWidget(problem)
     ok = qt.button("Continue", top.accept, "primary")
     _buttons(layout, qt.button("Cancel", top.reject, "quiet"), ok)
+
+    def channels() -> tuple:
+        """What was chosen, if it is asked for."""
+        return offered.get(picked.text(), ()) if names_of else ()
 
     def typed() -> str:
         text = number.text().strip().removeprefix(f"{project}-")
@@ -169,15 +191,21 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
             why = f"{code_name(project, n)} exists already."
         problem.setText(why)
         new = words.toPlainText().strip()
-        ok.setEnabled(not why and bool(new) and not (known and new == old.description.strip()))
+        chosen = channels()
+        complete = bool(new) and {c.name for c in chosen}.issuperset(recorded)
+        ok.setEnabled(not why and complete and not (known and new == old.description.strip() and chosen in ((), tuple(said))))
 
     number.textChanged.connect(update)
     words.textChanged.connect(update)
+    picked.currentTextChanged.connect(lambda _: update())
     update()
-    top.resize(520, 320)
+    top.resize(520, 380 if names_of else 320)
     if top.exec() != QDialog.DialogCode.Accepted:
         return None
-    return {"projectid": project, "code": typed(), "description": words.toPlainText().strip()}
+    form = {"projectid": project, "code": typed(), "description": words.toPlainText().strip()}
+    if channels():
+        form["channels"] = [{"channel": c.name, "type": c.type} for c in channels()]
+    return form
 
 
 class _Item(QTreeWidgetItem):

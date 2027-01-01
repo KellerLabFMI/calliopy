@@ -9,6 +9,7 @@ ExpID-level function of that kind of data.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -67,6 +68,11 @@ def _is_widefield(site: Site, exp_id: int) -> bool:
     return site.has_widefield(exp_id) or path.is_file() and any(n.startswith("first_frame") for n in Adata(path).variables)
 
 
+def two_photon(file_types) -> bool:
+    """Whether there are images of a two-photon microscope among :meth:`Site.file_types`."""
+    return any(re.fullmatch(r"\d+\.bin", t) for t in file_types)
+
+
 def register_exp(
     site: Site, exp_ids, *, reg_on_ch: int = 1, missing: str = "error", stop_on_error: bool = True
 ) -> list[ExpResult]:
@@ -110,9 +116,11 @@ def register_exp(
         error = None
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
+            if not site.adata_path(exp_id).is_file():
+                site.check_channels(exp_id)
             ftypes = site.file_types(exp_id)
             with Usage() as used, recording(channel=reg_on_ch, **_stacks(missing)):
-                if "525.bin" in ftypes or "610.bin" in ftypes:
+                if two_photon(ftypes):
                     path = register_bin_exp(site, exp_id, reg_on_ch=reg_on_ch, missing=missing)
                     steps.append("register_bin")
                 if any(".wid" in f for f in ftypes):
@@ -177,6 +185,7 @@ def fix_registration(site: Site, exp_ids, method: str, *, stop_on_error: bool = 
         try:
             before = _changed_at(site.adata_path(exp_id))
             check_write(site.adata_path(exp_id))  # before the long calculation
+            site.check_channels(exp_id)
             with recording(method=method):
                 path = todo[method](exp_id)
             changed = _changed_at(path) != before
@@ -229,6 +238,7 @@ def calc_act(
         error = None
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
+            site.check_channels(exp_id)
             info = site.exp_info(exp_id)
             # the ExpID info lists the files only if the first stack has them
             if any(k in info for k in _WID_FIELDS) or "fnames" not in info and _is_widefield(site, exp_id):
@@ -254,7 +264,7 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True, recheck: boo
 
     Port of calliope ``04_Calliope/kalliope_callback_adata_check.m``:
     :func:`wid_adata_check_exp` for experiments with ``.wid`` files and
-    :func:`tpi_adata_check_exp` for experiments with ``525.bin`` files.
+    :func:`tpi_adata_check_exp` for experiments with ``.bin`` images.
 
     ``recheck``: check two-photon experiments also if the ExpLog has a raw-data status.
 
@@ -279,12 +289,13 @@ def adata_check(site: Site, exp_ids, *, stop_on_error: bool = True, recheck: boo
         error = None
         try:
             check_write(site.adata_path(exp_id))  # before the long calculation
+            site.check_channels(exp_id)
             ftypes = site.file_types(exp_id)
             if any(".wid" in f for f in ftypes):
                 path, ok = _wid_check(site, exp_id)
                 checks.append(ok)
                 steps.append("wid_adata_check")
-            if any("525.bin" in f for f in ftypes):
+            if two_photon(ftypes):
                 path, ok = _tpi_check(site, exp_id, recheck=recheck)
                 checks.append(ok)
                 steps.append("tpi_adata_check")
@@ -306,7 +317,7 @@ def inspect_adata(site: Site, exp_id: int):
 
     Port of calliope ``04_Calliope/kalliope_callback_adata_inspect.m``:
     :func:`calliopy.viewers.wid_alignment_figures` for experiments with ``.wid`` files,
-    :func:`calliopy.viewers.tpi_alignment_figures` for experiments with ``525.bin`` files.
+    :func:`calliopy.viewers.tpi_alignment_figures` for experiments with ``.bin`` images.
 
     Returns
     -------
@@ -333,7 +344,7 @@ def inspect_adata(site: Site, exp_id: int):
 
     exp_id = int(exp_id)
     ftypes, path = site.file_types(exp_id), site.adata_path(exp_id)
-    if any("525.bin" in f for f in ftypes):
+    if two_photon(ftypes):
         decision = tpi_alignment_figures(path, site_figures=_site_roi_figures(site, exp_id))
         figure = _worst_activity_figure(site, exp_id)
         if figure is not None:

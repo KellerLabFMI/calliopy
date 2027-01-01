@@ -134,11 +134,16 @@ def _status(site: Site, exp_id: int) -> float:
     return _number(np.asarray(table["rawdatastatus"], dtype=object)[rows[0]])
 
 
-def _channel(site: Site, exp_id: int) -> int | None:
-    """Channel to register on and to calculate the activity of; None if a person has to say it."""
-    if not site.exp_info(exp_id).get("sec_fnames"):
-        return 1
-    return site.defaults(site.project(exp_id)).automatic_channel
+def _channels_problem(site: Site, exp_id: int) -> str:
+    """Why an experiment with two channels has to wait for a person; empty if it is known which one is the primary one."""
+    if names := site.unknown_channels(exp_id):
+        return (f"{' and '.join(names)} were recorded, and its exp group code does not say which is the primary channel. Register data asks "
+                "for it.")
+    try:
+        site.check_channels(exp_id)
+    except ValueError as err:
+        return f"{err}."
+    return ""
 
 
 def next_step(site: Site, exp_id: int) -> Next:
@@ -152,9 +157,8 @@ def next_step(site: Site, exp_id: int) -> Next:
     if not path.is_file():
         if first is not None and not first.is_file() and any(".wid" in f or ".roi" in f for f in site.file_types(exp_id)):
             return Next("wait", f"The first experiment of the site, {origin}, is not registered yet.")
-        if _channel(site, exp_id) is None:
-            return Next("problem", "It has two channels, and the settings of the project do not say which one to register. Use Register data.")
-        return Next("register")
+        problem = _channels_problem(site, exp_id)
+        return Next("problem", problem) if problem else Next("register")
 
     adata = Adata(path)
     names = set(adata.variables)
@@ -188,14 +192,14 @@ def next_step(site: Site, exp_id: int) -> Next:
     cells = _last(history, _changes_cells)
     calculated = _last(history, _calculates_activity)
     if calculated < max(cells, registered):
-        if _channel(site, exp_id) is None:
-            return Next("problem", "It has two channels, and the settings of the project do not say which one to use. Use Calculate activity.")
-        return Next("activity")
+        problem = _channels_problem(site, exp_id)
+        return Next("problem", problem) if problem else Next("activity")
     checked = _last(history, lambda e: e["step"] in (CHECK, PASSED))
     if checked < max(calculated, cells, registered):
         if first is not None and (not first.is_file() or not _rois(Adata(first))):
             return Next("wait", f"The first experiment of the site, {origin}, has no ROIs to compare with yet.")
-        return Next("check")
+        problem = _channels_problem(site, exp_id)
+        return Next("problem", problem) if problem else Next("check")
     if history[checked]["step"] == CHECK and not history[checked]["settings"].get("passed"):
         return Next("result", _text_of_check(adata))
     return Next("done", _PASSED)
@@ -286,7 +290,7 @@ def _copied(site: Site, exp_id: int, files: Mapping[str, int]) -> bool:
 
 # ---------------------------------------------------------------------------------- the steps
 def _register(site: Site, exp_id: int) -> None:
-    _dispatch.register_exp(site, exp_id, reg_on_ch=_channel(site, exp_id) or 1)
+    _dispatch.register_exp(site, exp_id)
 
 
 def _judge(site: Site, exp_id: int) -> None:
@@ -320,7 +324,7 @@ def _activity(site: Site, exp_id: int) -> None:
     if any(k in site.exp_info(exp_id) for k in _dispatch._WID_FIELDS):
         calc_widefield_act_exp(site, exp_id, overwrite=True)
     else:
-        _dispatch.calc_act(site, exp_id, calc_on_ch=_channel(site, exp_id) or 1, override=has_roi_activity(site.adata_path(exp_id)))
+        _dispatch.calc_act(site, exp_id, override=has_roi_activity(site.adata_path(exp_id)))
 
 
 def _check(site: Site, exp_id: int) -> None:

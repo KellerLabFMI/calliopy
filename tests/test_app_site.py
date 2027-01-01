@@ -5,7 +5,7 @@ import pytest
 from unprotected import raw_data_open
 
 import calliopy.app._dispatch as dispatch
-from calliopy.app import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, ProjectDefaults, Site
+from calliopy.app import ENV_ADATA_DIR, ENV_EXPLOG, ENV_RAW_DATA_DIR, Site
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import save_mat
 
@@ -86,14 +86,66 @@ def test_site_adata_exp_ids(site):
     assert site.adata_exp_ids([here, ("nobody", "nothing")]).tolist() == [20] and site.adata_exp_ids([]).size == 0
 
 
-def test_site_project_defaults(site):
-    assert site.defaults("PRA") == ProjectDefaults()
-    site.project_defaults = {"PRA": {"main_channel": "ch610", "secondary_channels": ["ch525"]},
-                             "PRB": ProjectDefaults(wid_name_trig="Trig")}
-    assert site.defaults("PRA").main_channel == "ch610" and site.defaults("PRA").secondary_channels == ("ch525",)
-    assert site.defaults("PRB").wid_name_trig == "Trig"
-    info = site.exp_info(40)  # project PRA: main channel ch610
-    assert info.fnames[0].endswith("S1-T40_ch610.bin")
+class Codes:
+    """An ExpLogClient that also has the exp group codes. ``said``: their channels; None: it does not keep channels."""
+
+    def __init__(self, said):
+        self.said, self.reads = said, 0
+
+    def exp_group_codes(self, project):
+        self.reads += 1
+        keep = {} if self.said is None else {"channels": self.said}
+        return [{"code": "1", "description": "x", "defined": 1, "experiments": 1, **keep}]
+
+
+BOTH = [{"channel": "ch610", "type": "activity"}, {"channel": "ch525", "type": "structural"}]
+
+
+def test_channels_come_from_the_file_names(site):
+    assert site.recorded_channels(10) == ["ch525"] and site.recorded_channels(20) == site.recorded_channels(30) == []
+    assert site.channels(40) == (("ch610", "activity"),) and site.channels(20) == ()
+    assert site.exp_info(40).fnames[0].endswith("S1-T40_ch610.bin")
+    site.connection = Codes(BOTH)
+    assert not site.unknown_channels(10) and site.connection.reads == 0  # one channel: nothing to ask, nothing to read
+
+
+def test_recorded_channels():
+    from calliopy.app._channels import recorded
+
+    assert recorded(["_ch610.bin", "_ch525.bin", "_ch405.wid", ".lvd", "_ch700-aligned.bin", "_ch800.bin-DELETE"]) == ["ch525", "ch405", "ch610"]
+    assert recorded(["_ch525.ini", "_ch610.ini", "_ch610.bin"]) == ["ch610"]
+    assert recorded(["_ch525.ini", "_ch610.ini", ".wii"]) == ["ch525", "ch610"]  # the images are deleted
+    assert recorded(["_min.avi"]) == ["min"] and recorded([".wid", "_owl.avi"]) == []
+
+
+def test_two_channels_need_a_code_that_says_what_they_are(site):
+    with raw_data_open():
+        for stack in (10, 11):
+            (site.raw_data_folder(10) / f"S1-T{stack}_ch610.bin").write_bytes(b"")
+    plain = [("ch525", ""), ("ch610", "")]
+    assert list(site.channels(10)) == plain and not site.unknown_channels(10)  # an ExpLog without codes cannot say it
+    site.exp_log()
+    site.connection = Codes(None)
+    site.forget_codes()
+    assert list(site.channels(10)) == plain and not site.unknown_channels(10)
+    for said in ([], None, BOTH[:1]):
+        site.connection.said = said or []
+        site.forget_codes()
+        assert site.unknown_channels(10) == ["ch525", "ch610"]
+        with pytest.raises(LookupError, match="ch525 and ch610 were recorded in exp 10"):
+            dispatch.register_exp(site, 10)
+    site.connection.said = BOTH
+    site.forget_codes()
+    assert site.channels(10) == (("ch610", "activity"), ("ch525", "structural")) and not site.unknown_channels(10)
+    info = site.exp_info(10)
+    assert info.fnames[0].endswith("S1-T10_ch610.bin") and info.sec_fnames[1].endswith("S1-T11_ch525.bin")
+    assert site.connection.reads == 5
+    site.check_channels(10)
+    path = site.adata_path(10)
+    path.parent.mkdir(parents=True)
+    save_mat(path, {"fnames": _obj(["data\\S1-T10_ch525.bin", "data\\S1-T11_ch525.bin"]).reshape(1, -1)})
+    with pytest.raises(ValueError, match="registered with ch525 as the primary channel, but its exp group code says ch610"):
+        dispatch.calc_act(site, 10)
 
 
 def test_site_mat_explog_and_connection(tmp_path, site):
@@ -191,9 +243,7 @@ def raw_folder(site):
 def test_missing_raw_files_are_named(site, raw_folder):
     folder = raw_folder
     assert site.missing_files(10) == site.missing_files(20) == site.missing_files(30) == site.missing_files(40) == []
-    (folder / "S1-T10_ch610.bin").write_bytes(b"")  # not a channel of the project
-    assert site.missing_files(10) == []
-    site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
+    (folder / "S1-T10_ch610.bin").write_bytes(b"")
     assert site.missing_files(10) == ["S1-T11_ch610.bin"]
     (folder / "S1-T10_ch525.bin").unlink()  # of the first stack
     (folder / "S1-T11.lvd").rename(folder / "S1-T11.lvd-DELETE")

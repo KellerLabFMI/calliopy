@@ -857,8 +857,8 @@ def tpi_adata_check_exp(site: Site, exp_id: int, *, missing: str = "error", rech
     - Activity of the second channel is compared with the second channel (as the history of the adata file says);
       MATLAB always takes ``'525.bin'``.
     - The result of a new check replaces an older one; MATLAB keeps the first one in the adata file.
-    - A project whose main channel is not ``ch525`` raises ``ValueError``: MATLAB
-      requests ``'525.bin'`` and fails when that is not the main channel.
+    - The images of the primary channel are read. MATLAB requests ``'525.bin'`` and fails when
+      that is not the main channel.
     """
     return _tpi_check(site, exp_id, missing, recheck, max_frames)[0]
 
@@ -902,9 +902,6 @@ def _tpi_check(site: Site, exp_id: int, missing: str = "error", recheck: bool = 
         log.info("%s - skipping", reason)
         return path, None
     info = site.exp_info(exp_id)
-    pdef = site.defaults(site.project(exp_id))
-    if pdef.main_channel != "ch525":
-        raise ValueError("tpi_adata_check loads '525.bin', which is not the main channel of this project")
     rois = values["ROIs"]
     shapes = [np.shape(t) for t in values["template"]]
     site_id = int(info["site_id"])

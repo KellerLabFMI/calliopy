@@ -40,7 +40,6 @@ from ._site import (
     ENV_EXPLOG,
     ENV_RAW_DATA_DIR,
     Account,
-    ProjectDefaults,
     SaveReport,
     Site,
 )
@@ -58,7 +57,6 @@ __all__ = [
     "ExpResult",
     "Mouse",
     "Next",
-    "ProjectDefaults",
     "RecordResult",
     "SaveReport",
     "Site",
