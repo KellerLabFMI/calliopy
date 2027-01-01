@@ -37,6 +37,7 @@ where = ["src"]
 "calliopy" = ["wings.ico"]
 "calliopy.app" = ["icons/*"]
 "calliopy.rois" = ["cell_net.npz"]
+"calliopy.roiquest" = ["templates/*.mat"]
 "calliopy.labstyle" = ["style.qss", "fonts/*", "icons/*"]
 
 [tool.setuptools_scm]

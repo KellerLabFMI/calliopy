@@ -15,7 +15,9 @@ from test_roiquest_data import WF_REF, adata_path, explog, make_roi_template, ma
 from calliopy.app._widefield import read_adata_tform
 from calliopy.io import MatStruct, load_mat, update_mat
 from calliopy.roiquest._session import EEG_RING_TEMPLATE_FILE
+from calliopy.roiquest._templates_window import TITLES, read_template, templates, templates_dir
 from calliopy.roiquest._wf_window import WidefieldSite, WidefieldWindow
+from calliopy.widefield import load_roi_template
 
 SHIFT = np.array([[1.0, 0.0, 4.0], [0.0, 1.0, 3.0], [0.0, 0.0, 1.0]])  # 4 columns, 3 rows
 OK, FAILED = (MatStruct(status=s, activity_calculated=np.float64(1)) for s in ("OK", "FAILED"))
@@ -50,6 +52,11 @@ def open_site(folder):
             w.close()
 
 
+def own_template(win) -> None:
+    win.choose_template()
+    win.chooser.other_button.click()
+
+
 def word(win) -> str:
     return win.state.findChild(QLabel).text()
 
@@ -62,7 +69,7 @@ def stored(folder, e):
 def test_two_clicks_place_the_rois_on_all_days(open_site, folder):
     win = open_site()
     assert win.site.exp_ids == [5, 6, 7] and "first point" in win.prompt.text() and not win.save_button.isEnabled()
-    win.choose_template()
+    own_template(win)
     assert "bregma" in win.prompt.text()
     win.click(*WF_REF[0])
     assert "lambda" in win.prompt.text()
@@ -88,7 +95,7 @@ def test_two_clicks_place_the_rois_on_all_days(open_site, folder):
 
 def test_a_new_day_gets_the_rois_and_the_others_stay(open_site, folder):
     win = open_site()
-    win.choose_template()
+    own_template(win)
     for p in WF_REF:
         win.click(*p)
     win.save()
@@ -101,7 +108,7 @@ def test_a_new_day_gets_the_rois_and_the_others_stay(open_site, folder):
 
 def test_lost_activity_is_asked_about(open_site, folder):
     win = open_site()
-    win.choose_template()
+    own_template(win)
     for p in WF_REF:
         win.click(*p)
     win.save()
@@ -110,7 +117,7 @@ def test_lost_activity_is_asked_about(open_site, folder):
         r["activity"] = np.ones((4, 1))
     update_mat(adata_path(folder, 6), {"ROIs": rois})
     win = open_site(dialogs=FakeDialogs(q={"Save ROIs": "Cancel", "RoiQuest": "Cancel"}))
-    win.choose_template()
+    own_template(win)
     assert win.site.to_save() == []  # the same place
     win.again()
     for p in WF_REF:
@@ -128,7 +135,7 @@ def test_the_eeg_template_is_left_to_roiquest(open_site, folder):
     make_roi_template(folder / EEG_RING_TEMPLATE_FILE)
     win = open_site()
     win.dialogs.askopenfilename = lambda *a, **k: str(folder / EEG_RING_TEMPLATE_FILE)
-    win.choose_template()
+    own_template(win)
     assert win.site.template is None and "cannot be used here" in win.problems.findChild(QLabel).text()
 
 
@@ -179,7 +186,7 @@ def test_reading_placing_and_saving_do_not_hold_the_window(folder):
 
 def test_a_point_that_leaves_the_image_of_a_day_gives_no_rois(open_site, folder):
     win = open_site()
-    win.choose_template()
+    own_template(win)
     win.click(1, 1)
     win.click(30, 30)
     assert "out of the border" in win.problems.findChild(QLabel).text() and win.site.to_save() == []
@@ -187,3 +194,29 @@ def test_a_point_that_leaves_the_image_of_a_day_gives_no_rois(open_site, folder)
     for p in WF_REF:
         win.click(*p)
     assert win.site.to_save() == [5, 6]
+
+
+@pytest.mark.filterwarnings("ignore:ROI ")
+def test_the_templates_of_calliopy_are_shown(open_site, folder):
+    shown = [read_template(p) for p in templates()]
+    assert len(shown) == 8 and {t.path.stem for t in shown} == set(TITLES)
+    for t in shown:
+        struct = load_roi_template(t.path)
+        assert t.picture.any() and t.n_rois > 10 and not struct["dir_ROItemplate"] and len(t.names) == 2
+        assert ((t.points > 0) & (t.points < 1)).all()
+    win = open_site()
+    win.choose_template()
+    grid = templates_dir() / "Grid_whole_cortex_based_on_lambda-bregma.mat"
+    win.chooser.grab()
+    win.chooser.buttons[grid].click()
+    assert not win.chooser.exists() and win.site.template == grid and "Lambda" in win.prompt.text()
+    for p in WF_REF:
+        win.click(*p)
+    assert win.site.to_save() == [5, 6]
+    win.save()
+    assert len(stored(folder, 5)) == 820
+    assert str(load_mat(adata_path(folder, 5))["ROItemplate_parameters"]["name"]) == "Grid whole cortex based on lambda-bregma"
+    # a file of this name from elsewhere is the one of calliopy
+    qt.settings("roiquest").setValue("template", str(folder / "elsewhere" / grid.name))
+    make_wf1(adata_path(folder, 5), rois=False)
+    assert open_site().site.template == grid
