@@ -5,6 +5,7 @@ selection chain on the recorded test site runs through the ``pipeline`` fixture.
 """
 
 import datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -329,12 +330,17 @@ def test_adata_file_is_seen_after_an_error(session, monkeypatch, site):
     session.after_batch()
 
 
-def test_needs_channel_choice(session, site):
-    assert not session.needs_channel_choice([30])
-    site.project_defaults = {"PRA": {"secondary_channels": ["ch610"]}}
+def test_experiments_without_channels(session, site):
+    assert session.without_channels([30]) == {}
     with raw_data_open():
         (site.raw_data_dir / "usera" / "AA_1" / "S1-T30_ch610.bin").write_bytes(b"")
-    assert session.needs_channel_choice([30])
+        (site.raw_data_dir / "usera" / "AA_10" / "S1-T40_ch610.bin").write_bytes(b"")
+    if site.connection is None:
+        site.exp_log()
+        site.connection = SimpleNamespace()
+    site.connection.exp_group_codes = lambda project: []
+    assert session.without_channels([20, 30, 40]) == {("PRA", "1"): [30], ("PRA", ""): [40]}
+    assert session.without_channels([20, 30, 40], new=True) == {("PRA", ""): [40]}  # exp 30 is registered already
 
 
 def test_files_to_view(session, site):

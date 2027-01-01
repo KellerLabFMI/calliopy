@@ -209,11 +209,12 @@ def test_more_jobs_while_one_runs(open_window, steps):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [20])
+    wait_for(lambda: win.drain() or steps.started == [20])
     win.on_calc_act()  # the selected one
-    win.drain()
+    wait_for(lambda: win.drain() or not win.busy)
     assert win.job_list.texts() == ["Register data: 1 of 5, AA_1", "Calculate activity: 30"]
     win.on_register()
+    wait_for(lambda: win.drain() or not win.busy)
     assert "in the list of jobs already" in win.dialogs.kinds("msgbox")[-1][2] and len(win.jobs.jobs) == 2
     win.on_roi_data()  # its adata is about to change
     assert win.dialogs.kinds("msgbox")[-1][1] == "ROI data"
@@ -241,7 +242,7 @@ def test_closing_waits_for_the_jobs(open_window, steps, answer):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [20])
+    wait_for(lambda: win.drain() or steps.started == [20])
     assert not win.close() and not win.closing  # Cancel
     win.dialogs.q["calliopy"] = answer
     assert not win.close() and win.closing
@@ -327,7 +328,7 @@ def test_jobs_are_stopped_at_once(open_window, steps):  # noqa: F811
     win = open_window(q={"Register data": "Only this animal (6)", "calliopy": "Stop jobs and close now"}, threaded=True)
     choose(win, exp=30)
     win.on_register()
-    wait_for(lambda: steps.started == [20])
+    wait_for(lambda: win.drain() or steps.started == [20])
     win.close()
     wait_for(lambda: win.drain() or not win.exists())
     steps.go.release(6)

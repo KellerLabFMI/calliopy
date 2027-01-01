@@ -526,7 +526,7 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
 
 
 DATASET_FIELDS = frozenset((
-    "act", "act_fissa", "act_map", "act_raw", "aux_rate_hz", "blink", "blinkR", "comments", "dendrite", "dendrite_length", "dx", "dy",
+    "act", "act_fissa", "act_map", "act_raw", "aux_rate_hz", "blink", "blinkR", "channel_types", "channels", "comments", "dendrite", "dendrite_length", "dx", "dy",
     "facial_mov", "facial_movR", "fnames", "frame_rate_hz", "frame_times", "lick", "lickTimes", "nbr_frames", "owl", "piezo_layer",
     "pupil_diam", "pupil_diamR", "pupil_pos", "pupil_posR", "rTMS_stim", "ROIinfo", "session", "spine_tracking", "spines",
     "spiny_region", "spks", "template", "template_sec", "trace_rate_hz", "velM", "velM_smoothed", "vrd", "VRypos",
@@ -535,9 +535,9 @@ DATASET_FIELDS = frozenset((
 
 
 class _ExpFields:
-    """``exp_fields`` of :func:`generate_proj_meta` for the ``rd`` entries."""
+    """``exp_fields`` and ``channels`` of :func:`generate_proj_meta` for the ``rd`` entries."""
 
-    def __init__(self, given, exp_ids):
+    def __init__(self, given, exp_ids, channels=None):
         rows = {int(e): (given or {}).get(int(e), {}) for e in exp_ids}
         names = list(dict.fromkeys(name for row in rows.values() for name in row))
         if clash := sorted(DATASET_FIELDS.intersection(names)):
@@ -547,6 +547,9 @@ class _ExpFields:
         if all(isinstance(v := row.get("timepoint", np.nan), float) and np.isnan(v) for row in self.rows.values()):
             for row in self.rows.values():  # nobody filled it in: the count stays
                 row.pop("timepoint", None)
+        for e, row in self.rows.items() if channels is not None else ():
+            for key, texts in zip(("channels", "channel_types"), zip(*channels[e]) if channels[e] else ((), ())):
+                row[key] = np.array(texts, dtype=object).reshape(1, -1)
 
     def __getitem__(self, exp_id) -> dict:
         return self.rows[int(exp_id)]
@@ -555,7 +558,7 @@ class _ExpFields:
         """An aux channel must not replace a field without a word."""
         for name, value in self[exp_id].items():
             if r[name] is not value:
-                raise ValueError(f"ExpID {int(exp_id)}: there is an aux channel and a field of the experiments that are both called {name}")
+                raise ValueError(f"ExpID {int(exp_id)}: there is an aux channel and another field that are both called {name}")
 
 
 def _meta_info_values(meta_info, columns, exp_id) -> dict:
@@ -789,6 +792,7 @@ def generate_proj_meta(
     uuid: str | None = None,
     main_channel: str = "ch525",
     secondary_channels=(),
+    channels: Mapping[int, Sequence[tuple[str, str]]] | None = None,
     lab_books_dir: str | os.PathLike | None = None,
     lab_notes: Mapping[str, Sequence[str]] | None = None,
     exp_fields: Mapping[int, Mapping[str, float | str]] | None = None,
@@ -843,7 +847,12 @@ def generate_proj_meta(
     uuid : str, optional
         Default: a new random UUID.
     main_channel, secondary_channels
-        Channels of the project (MATLAB ``ProjectDefaults_<proj>``).
+        Imaging channels of all experiments (MATLAB ``ProjectDefaults_<proj>``), without ``channels``.
+    channels : mapping, optional
+        ``{ExpID: [(channel, type), ...]}`` for every experiment, the primary channel first, such as
+        ``[('ch525', 'activity'), ('ch610', 'structural')]``; no channels for an experiment without images. Used in place of
+        ``main_channel`` and ``secondary_channels``, and stored in ``rd`` as ``channels`` and ``channel_types``. Not in the
+        human EEG variant.
     lab_books_dir : path, optional
         Lab books root for ``lab_notes`` (:func:`lab_note_page_get`); without it
         ``lab_notes`` is ``['No lab notes found']``.
@@ -895,6 +904,8 @@ def generate_proj_meta(
       that (``_extended``, ``_cont``, the envelope of ``StimulationPower``) are plain traces here (``Reward``, ``Stim``).
     - Every question is an argument; nothing is saved and ``pm_info`` is not run (call
       :func:`proj_meta_filename`, :func:`pm_info` and a writer yourself).
+    - ``channels`` is new; MATLAB stores no imaging channels. The ``.ini`` file of the primary channel is read (MATLAB: always
+      ``_ch525.ini``).
     - ``exp_fields`` can take the place of the MetaInfo sheet. MATLAB writes an empty matrix where a value is missing, which
       is skipped when the values of all experiments are put side by side; here it is NaN or an empty text.
     - The MetaInfo sheet and the project defaults are arguments (MATLAB reads
@@ -937,7 +948,10 @@ def generate_proj_meta(
         i = int(np.flatnonzero(expid_col == e)[0])
         return Path(raw_data_dir) / str(pi_col[i]) / str(animal_col[i])
 
-    fields = _ExpFields(exp_fields, sel.exp_ids[:, 1])
+    fields = _ExpFields(exp_fields, sel.exp_ids[:, 1], channels)
+
+    def channels_of(e) -> list[str]:
+        return [main_channel, *secondary_channels] if channels is None else [name for name, _ in channels[e]] or [main_channel]
 
     if heeg:
         if raw_data_dir is None:
@@ -1000,8 +1014,9 @@ def generate_proj_meta(
             stack_sel = sel.stack_ids[:, 1] == e
             folder = folder_of(e)
             vrd = parse_vrd(folder / f"S1-T{e}.vrd")[0] if lft.vrd else None
+            main, *others = channels_of(e)
             ws = load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
-                          main_channel=main_channel, secondary_channels=secondary_channels)
+                          main_channel=main, secondary_channels=others)
             orig: dict = {}
             no_rois: list[int] = []
             if has_image_data:
@@ -1011,9 +1026,13 @@ def generate_proj_meta(
                     if k in ad.variables:
                         orig[k] = ad[k]
                 sec_template = ad["template_sec"] if (has_secondary_2p and "template_sec" in ad.variables) else None
+                if channels is not None and exp_type == 0 and len(orig.get("fnames", [])):
+                    name = _basename(as_cell_list(orig["fnames"])[0])
+                    if (used := re.search(r"_(ch\d+|min)\.\w+$", name)) and used[1] != main:
+                        raise ValueError(f"ExpID {e} was registered with {used[1]} as the primary channel, which is {main} now")
                 if exp_type == 0:
                     if tp == 0:
-                        ini = read_ini(folder / f"S1-T{e}_ch525.ini")
+                        ini = read_ini(folder / f"S1-T{e}_{main}.ini")
                         try:
                             nbr_piezo_layers = int(np.ravel(ini["piezo"]["nbrlayers"])[0])
                         except (KeyError, IndexError, TypeError):
@@ -1131,7 +1150,7 @@ def generate_proj_meta(
                         r.update(widefield_rois_for_proj_meta(layer, frs, raw_act=raw_act, exp_id=e))
                     r["frame_times"] = ft_index.reshape(1, -1)
                     if aux_rate is not None:
-                        stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_ch525.ini")
+                        stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_{main}.ini")
                         r["frame_rate_hz"] = r["trace_rate_hz"] = _frame_rate(ft_index, r.get("nbr_frames", 0), aux_rate, stated, f"ExpID {e}")
                     if sec_template is not None and not is_empty(sec_template):
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template

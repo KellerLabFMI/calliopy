@@ -58,6 +58,7 @@ from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
 from . import _report as report
 from . import _stage
+from ._channels import says
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._dispatch import ExpResult, inspect_adata
 from ._images_tab import ImagesTab
@@ -101,7 +102,6 @@ _MSG_REGISTER = "Which experiments do you want to register? How long it takes is
 _MSG_CALC = "For which experiments do you want to calculate activity?"
 _MSG_CHECK = "For which experiments do you want to check the adata?"
 _MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
-_MSG_CHANNEL = "This project contains 2 channels - which one do you want to register on? [1/2]"
 
 class _QueueHandler(logging.Handler):
     """Puts formatted log records into a queue (any thread); the window shows them."""
@@ -1190,14 +1190,38 @@ class CalliopyWindow(qt.Window):
         text = f"{message}\n\nAnimal: {s.mouse}\nProject: {s.project}\nIn brackets: number of experiments"
         return buttons.get(self.dialogs.questdlg(title, text, [*buttons, CANCEL], next(iter(buttons))))
 
-    def _ask_channel(self, ids) -> int | None:
-        needs = self._guard(lambda: self.session.needs_channel_choice(ids[:1]), "Channel")
-        if needs is None:
-            return None
-        if not needs:
-            return 1
-        answer = self.dialogs.questdlg("Channel", _MSG_CHANNEL, ["1", "2"], "1")
-        return None if answer is None else int(answer)
+    def with_channels(self, title: str, exp_ids: Sequence[int], go: Callable[[], None], *, new: bool = False) -> None:
+        """Run ``go()`` once it is known for all these experiments which of their channels is the primary one.
+
+        With one channel that is always known. With more, their exp group code says it, so that it is asked for here, before
+        anything is calculated. ``new``: only for the experiments without an adata file.
+        """
+        ids = [int(e) for e in exp_ids]
+
+        def checked(missing: dict[tuple[str, str], list[int]]):
+            self.status.setText("")
+            if not missing:
+                go()
+                return
+            again = lambda: self.with_channels(title, ids, go, new=new)
+            (project, code), found = next(iter(missing.items()))
+            many = f"{len(found)} experiments" if len(found) > 1 else f"exp {found[0]}"
+            if code:
+                text, yes = (f"More than one channel was recorded in {many} with the exp group code {code_name(project, code)}. The code "
+                             "has to say first which channel is the primary one, and whether each shows activity or structure."), "Say it now"
+            else:
+                shown = ", ".join(map(str, found[:20])) + (" ..." if len(found) > 20 else "")
+                text = (f"More than one channel was recorded in {many} of {project} without an exp group code"
+                        f"{f': {shown}' if len(found) > 1 else ''}. The code says which channel is the primary one, so it has to be set "
+                        "first.")
+                if len(found) > 1:
+                    text += ("\n\nIf they do not all get the same code, press Cancel, select those that belong together and press "
+                             f"{CODE_TITLE}.")
+                yes = CODE_TITLE
+            if self.dialogs.questdlg(title, text, [yes, CANCEL], yes) == yes:
+                self.set_code(found, again, code)
+
+        self.run_job("Look at the channels", lambda: self.session.without_channels(ids, new=new), checked, note=False)
 
     def _batch_done(self, results) -> None:
         self.session.after_batch()
@@ -1233,27 +1257,24 @@ class CalliopyWindow(qt.Window):
         ids = self._ask_batch("Register data", _MSG_REGISTER)
         if ids is None:
             return
-        ch = self._ask_channel(ids)
-        if ch is None:
-            return
-        self.add_job("Register data", "register", ids, lambda e: self.session.register_data([e], reg_on_ch=ch, missing="error"))
+        self.with_channels("Register data", ids, lambda: self.add_job(
+            "Register data", "register", ids, lambda e: self.session.register_data([e], missing="error")), new=True)
 
     def on_calc_act(self) -> None:
         """MATLAB ``CalcactButtonPushed``."""
         ids = self._ask_batch("Calculate activity", _MSG_CALC)
         if ids is None:
             return
-        ch = self._ask_channel(ids)
-        if ch is None:
-            return
-        self.add_job("Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], calc_on_ch=ch, missing="error"))
+        self.with_channels("Calculate activity", ids, lambda: self.add_job(
+            "Calculate activity", "activity", ids, lambda e: self.session.calc_act([e], missing="error")))
 
     def on_check_adata(self) -> None:
         """MATLAB ``checkadataButtonPushed``."""
         ids = self._ask_batch("Check adata", _MSG_CHECK)
         if ids is None:
             return
-        self.add_job("Check adata", "check", ids, lambda e: self.session.check_adata([e], forget=False), self._checked)
+        self.with_channels("Check adata", ids, lambda: self.add_job(
+            "Check adata", "check", ids, lambda e: self.session.check_adata([e], forget=False), self._checked))
 
     def _checked(self, results) -> None:
         """Show the saved status: read the ExpLog again, beside the window if that takes long."""
@@ -1330,45 +1351,74 @@ class CalliopyWindow(qt.Window):
 
     def on_set_code(self) -> None:
         """MATLAB ``SetacodeButtonPushed``: choose one of the codes that are defined for the project, or define one."""
-        ids = self.session.selected_exp_ids.tolist()
-        projects = sorted({self.session.site.project(e) for e in ids})
+        self.set_code(self.session.selected_exp_ids.tolist())
+
+    def set_code(self, ids: Sequence[int], then: Callable[[], None] | None = None, code: str = "") -> None:
+        """Ask which exp group code these experiments get, and save it. ``then()`` runs after it was saved.
+
+        A code that does not say what it stands for, or what the channels of these experiments are if they have more than one, is
+        asked about first. ``code``: they have it already, and only that is missing.
+        """
+        site = self.session.site
+        projects = sorted({site.project(e) for e in ids})
         if len(projects) != 1:
             self.dialogs.msgbox(CODE_TITLE, f"The selected experiments belong to several projects: {', '.join(projects)}", "warn")
             return
         project = projects[0]
 
-        def read(chosen: str = ""):
-            self.run_job("Read the exp group codes", lambda: exp_group_codes(self.session.site, project),
-                         lambda codes: choose(codes, chosen), note=False)
+        def look(chosen: str):
+            codes, listed = exp_group_codes(site, project), {}
+            several = [names for e in ids if len(names := site.recorded_channels(e, listed)) > 1]
+            return codes, sorted(set().union(*several)) if site.code_channels(project) is not None else [], chosen
 
-        def choose(codes, chosen):
+        def read(chosen: str = ""):
+            self.run_job("Read the exp group codes", lambda: look(chosen), lambda found: choose(*found), note=False)
+
+        def complete(codes, recorded, code):
+            return (c := next(c for c in codes if c.code == code)).defined and says(c.channels, recorded)
+
+        def choose(codes, recorded, chosen):
             self.status.setText("")
+            if code and any(c.code == code for c in codes):
+                if not complete(codes, recorded, code):
+                    self.define_code(project, codes, code, lambda _: None, recorded, then)
+                elif then is not None:
+                    then()
+                return
             answer = self.ask_code(self, project, len(ids), codes, chosen)
             if answer is None:
                 return
-            code, change = answer
-            if change or code and not next(c for c in codes if c.code == code).defined:
-                self.define_code(project, codes, code, read)
+            new, change = answer
+            if change or new and not complete(codes, recorded, new):
+                self.define_code(project, codes, new, read, recorded)
                 return
-            form = {"projectid": project, "exp_ids": ids, "code": code}
-            self.check_and_save(CODE_TITLE, "set_exp_group_code", form, self.reload_experiments,
-                                entered=[("Exp group code", code_name(project, code) or "none")])
+
+            def saved():
+                self.reload_experiments()
+                if then is not None:
+                    then()
+
+            form = {"projectid": project, "exp_ids": list(ids), "code": new}
+            self.check_and_save(CODE_TITLE, "set_exp_group_code", form, saved, self.reload_experiments,
+                                entered=[("Exp group code", code_name(project, new) or "none")])
 
         read()
 
-    def define_code(self, project: str, codes: Sequence[ExpGroupCode], code: str, then: Callable[[str], None]) -> None:
+    def define_code(self, project: str, codes: Sequence[ExpGroupCode], code: str, then: Callable[[str], None],
+                    recorded: Sequence[str] = (), saved: Callable[[], None] | None = None) -> None:
         """Ask what a new code (``code`` empty) or one without a definition stands for, or for another description, and save it.
 
-        ``then(code)`` runs at the end, also when it was given up.
+        ``then(code)`` runs at the end, also when it was given up, and ``saved()`` in its place after it was saved. ``recorded``: the
+        channels of the experiments that get it, if there is more than one.
         """
-        form = self.ask_definition(self, project, codes, code)
+        form = self.ask_definition(self, project, codes, code, recorded)
         if form is None:
             then(code)
             return
         again = lambda: then(form["code"])
         known = any(c.code == code and c.defined for c in codes)
         title, function = ("Change exp group code", "reword_exp_group_code") if known else ("Define exp group code", "define_exp_group_code")
-        self.check_and_save(title, function, form, again, again)
+        self.check_and_save(title, function, form, saved or again, again)
 
     def _set_status(self, title: str, status: int | None) -> None:
         form = {"status": {e: status for e in self.session.selected_exp_ids.tolist()}}
@@ -1494,9 +1544,8 @@ class CalliopyWindow(qt.Window):
             self.session.update_info("ROI activity is still that of the old registration: exp " + ", ".join(map(str, old)))
             self._show_info()
             return
-        ch = self._ask_channel(old)
-        if ch is not None:
-            self.add_job("Calculate activity", "activity", old, lambda e: self.session.recalc_act([e], calc_on_ch=ch))
+        self.with_channels("Calculate activity", old, lambda: self.add_job(
+            "Calculate activity", "activity", old, lambda e: self.session.recalc_act([e])))
 
     def on_roi_data(self) -> None:
         """MATLAB ``ROIdataButtonPushed``: the ROIs of a two-photon or widefield site on all of its days; RoiQuest for other data."""

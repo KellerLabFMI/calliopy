@@ -46,6 +46,9 @@ def test_registration_writes_version_time_and_memory(tmp_path, monkeypatch, capl
         def file_types(self, exp_id):
             return ["525.bin"]
 
+        def check_channels(self, exp_id):
+            pass
+
     monkeypatch.setattr("calliopy.app._twophoton.register_bin_exp", lambda site, exp_id, **kw: site.adata_path(exp_id))
     with caplog.at_level(logging.INFO, logger="calliopy"):
         _dispatch.register_exp(Site(), 40)

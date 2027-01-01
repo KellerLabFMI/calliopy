@@ -1463,6 +1463,7 @@ class RegistrationWindow(qt.Window):
             if not isinstance(check, rc.TwoPhotonCheck):
                 log.info("exp %d: %s", e, getattr(check, "reason", "no two-photon data"))
                 return []
+            site.check_channels(e)
             try:
                 found = self.suggestions.get(e) or rc.suggest(site, check, stop=stop)
                 self.suggestions[e] = found
