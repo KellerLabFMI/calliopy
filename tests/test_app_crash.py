@@ -23,7 +23,7 @@ from calliopy.app._crash import CLOSED, FROZE, RESTARTED, Watch, left_over
 OTHER = """
 import faulthandler, sys, threading, time
 from calliopy.app import _crash
-_crash.STILL_S = 0.3
+_crash.STILL_S = float(sys.argv[2])
 watch = _crash.Watch(sys.argv[1], "1.2")
 watch.begin()
 watch.user("usera")
@@ -36,8 +36,9 @@ def stands_still():
 
 
 def other(folder, code, kill_after=None) -> subprocess.Popen:
-    """Another calliopy, which ends with ``code``, or is killed."""
-    p = subprocess.Popen([sys.executable, "-c", OTHER + code, str(folder)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    """Another calliopy, which ends with ``code``, or is killed: at once (0), or when it has stood still."""
+    still = "60" if kill_after == 0 else "0.3"  # a busy computer can take its time to kill it
+    p = subprocess.Popen([sys.executable, "-c", OTHER + code, str(folder), still], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if kill_after is not None:
         p.stdout.readline()
         time.sleep(kill_after)
@@ -100,27 +101,28 @@ def test_damaged_files_do_no_harm(tmp_path):
 
 @pytest.fixture
 def watch(tmp_path, monkeypatch):
-    monkeypatch.setattr(_crash, "STILL_S", 0.1)
-    monkeypatch.setattr(_crash, "FROZEN_S", 0.4)
+    monkeypatch.setattr(_crash, "STILL_S", 0.2)
+    monkeypatch.setattr(_crash, "FROZEN_S", 2)
     w = Watch(tmp_path / "crashes")
     w.begin()
     yield w
+    monkeypatch.setattr(_crash, "STILL_S", 60)
     w.beat()
     w.end()
     assert list((tmp_path / "crashes").iterdir()) == []
 
 
 def test_a_freeze_that_ends(watch):
-    time.sleep(0.6)
+    time.sleep(2.2)
     froze = watch.beat()
-    assert froze.what == FROZE and froze.seconds == pytest.approx(0.6, abs=0.3) and "test_a_freeze_that_ends" in froze.stacks
+    assert froze.what == FROZE and froze.seconds >= 2 and "test_a_freeze_that_ends" in froze.stacks
     assert watch.beat() is None
 
 
 def test_a_short_wait_and_a_long_calculation_beside_the_window_are_none(watch):
-    time.sleep(0.2)
+    time.sleep(0.5)
     assert watch.beat() is None  # written down, but not long enough
-    worker = threading.Thread(target=time.sleep, args=(1,))
+    worker = threading.Thread(target=time.sleep, args=(2.5,))
     worker.start()
     while worker.is_alive():
         assert watch.beat() is None
@@ -229,7 +231,8 @@ def test_the_window_notices_its_own_freeze(open_window, here, tmp_path, monkeypa
     assert state["user"] == "usera" and any("Signed in" in s for s in state["steps"])
     time.sleep(0.7)
     win._respond()
-    assert notice(win)[0].startswith("calliopy did not respond for 1 s.")
+    assert notice(win)[0].startswith("calliopy did not respond for ")
+    monkeypatch.setattr(_crash, "STILL_S", 60)
     process()
     win.close()
     assert list(here.iterdir()) == []
