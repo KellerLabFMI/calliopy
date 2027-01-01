@@ -187,11 +187,11 @@ def test_set_code(open_window, site):
         ("1", "", False), ("2", "treated and their controls", True), ("10", "dark", True)]
     form = {"projectid": "PRA", "exp_ids": [30], "code": "2"}
     assert [c[1:] for c in site.saves.calls] == [(form, True), (form, False)]
-    assert "30 - 10 - PRA-002 - c30" in win.exp_list.texts()
+    assert ("30", "10", "PRA-002", "c30") in win.exp_list.texts()
     choose(win, exp=30)
     win.ask_code = answers(("", False))  # no code any more
     win.on_set_code()
-    assert "30 - 10 - * - c30" in win.exp_list.texts()
+    assert ("30", "10", "", "c30") in win.exp_list.texts()
 
 
 @pytest.mark.parametrize("picked", [("1", False), ("", True)])
@@ -205,7 +205,7 @@ def test_a_code_is_defined_before_it_is_set(open_window, site, picked):
     assert win.ask_definition.calls[0][1] == "PRA" and win.ask_definition.calls[0][3] == picked[0]
     assert [c[0] for c in site.saves.calls] == ["define", "define", "acode", "acode"]
     assert win.ask_code.calls[1][4] == code  # it is selected when the list comes again
-    assert f"20 - 20 - PRA-{code:0>3} - c20" in win.exp_list.texts()
+    assert ("20", "20", f"PRA-{code:0>3}", "c20") in win.exp_list.texts()
 
 
 def test_the_description_of_a_code_is_changed(open_window, site):
@@ -335,7 +335,7 @@ def test_nothing_is_saved_without_a_yes(open_window, site):
     choose(win, exp=30)
     win.ask_code = answers(("2", False))
     win.on_set_code()
-    assert [c[2] for c in site.saves.calls] == [True] and "30 - 10 - PRA-001 - c30" in win.exp_list.texts()
+    assert [c[2] for c in site.saves.calls] == [True] and ("30", "10", "PRA-001", "c30") in win.exp_list.texts()
 
 
 def test_set_and_reset_status(open_window, site):
