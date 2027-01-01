@@ -380,3 +380,54 @@ def test_widefield_by_hand(wid_window):
     page.remove_button.click()
     assert page.new is None and len(page.points) == 1
     assert not errors(r)
+
+
+def test_widefield_images_are_not_calculated_in_the_gui_thread(widefield, monkeypatch):
+    import threading
+
+    here, calls, aligned, again = threading.get_ident(), [], rc.aligned, rc.register_again
+    go = threading.Event()
+
+    def note(name, fn):
+        def wrapped(*args, **kwargs):
+            calls.append((name, threading.get_ident()))
+            if name == "register":
+                assert go.wait(60)
+            return fn(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(rc, "aligned", note("align", aligned))
+    monkeypatch.setattr(rc, "register_again", note("register", again))
+    win = run(widefield, block=False, dialogs=FakeDialogs(), threaded=True)
+    try:
+        choose(win, exp=20)
+        win.on_check_reg()
+        r, page = win.registration, win.registration.widefield
+        _until(r, lambda: page.left.values is not None)
+        n = len(calls)
+        page.draw()
+        assert len(calls) == n  # what is known is not calculated again
+        page.try_button.click()
+        assert not page.try_button.isEnabled()
+        r.show_exp(10)  # another experiment can be shown while it registers
+        _until(r, lambda: page.pair is None and page.left.values is not None)
+        r.show_exp(20)
+        _until(r, lambda: page.pair is not None and page.left.values is not None)
+        assert r.waits("try")
+        go.set()
+        _until(r, lambda: not r._waiting)
+        assert page.new.similarity > 0.95 and page.try_button.isEnabled() and page.match_text.text().startswith("Match 0.9")
+        assert {name for name, _ in calls} == {"align", "register"} and here not in {ident for _, ident in calls}
+        assert not errors(r)
+    finally:
+        go.set()
+        win.dialogs.q["Check registration"] = "Close without saving"
+        win.close()
+
+
+def test_widefield_registration_stops_when_asked():
+    from calliopy.twophoton._robust import Stopped
+
+    image = blobs(96, 112, seed=3)
+    with pytest.raises(Stopped):
+        rc.register_again(rc.WidPair("", "a", "b", image, image, np.eye(3), "", np.nan), stop=lambda: True)
