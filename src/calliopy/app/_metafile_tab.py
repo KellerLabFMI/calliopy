@@ -1,16 +1,16 @@
-"""The page "Merged datasets" of the calliopy window: describe, load, browse and make metafiles.
+"""The page "Merged datasets" of the calliopy window: describe, make and delete the metafiles of a project.
 
 Port of the "Meta files" tab of calliope ``kalliope.mlapp`` (``updateMetaFilesList``, ``updateMetaFileInfo``,
-``LoadMetaButtonPushed``, ``CellBrowserMetaButtonPushed``, ``NewMetafileButtonPushed``, ``MetaDocButtonPushed``,
-``MetaSaveButtonPushed``). What saves in the ExpLog is the function ``describe_metafile`` of ``Site.saves``, with
-the form ``metadataname``, ``projectid``, ``description``, ``recordinglocation``, ``stimulationlocation``,
+``NewMetafileButtonPushed``, ``MetaDocButtonPushed``, ``MetaSaveButtonPushed``). What saves in the ExpLog is the
+function ``describe_metafile`` of ``Site.saves``, with the form ``metadataname``, ``projectid``, ``description``, ``recordinglocation``, ``stimulationlocation``,
 ``paradigm``, ``marker``. It makes a new entry or changes the one there is.
 
 Differences from MATLAB
 -----------------------
 - The text of a new entry is there as soon as the metafile is selected (MATLAB has the button "Doc." for it).
-- "Cell browser" shows the selected metafile and loads it if needed; MATLAB shows the one in the workspace.
-- A new metafile is called a merged dataset, and is made for the project of the Data tab. People choose exp group
+- The list shows the metafiles of one project, which is chosen above it; MATLAB lists those of all projects of the user.
+- Nothing is analyzed here, so the buttons "Load" and "Cell browser" are gone.
+- A new metafile is called a merged dataset, and is made for the chosen project. People choose exp group
   codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
 - Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
   function ``create_merged_dataset`` of ``Site.saves`` gives the number and saves the description.
@@ -58,7 +58,6 @@ from ._metafiles import (
     first_description,
     list_metafiles,
     projects_to_read,
-    read_metafile,
     without_video,
 )
 from ._session import SELECT_USER
@@ -189,7 +188,7 @@ def ask_reason(win: CalliopyWindow, file: Metafile, others: Sequence[str]) -> di
 
 
 class MetafileTab(QWidget):
-    """List of the metafiles of the user's projects and the form beside it, in the window ``win``."""
+    """A project of the user, the list of its metafiles and the form beside it, in the window ``win``."""
 
     def __init__(self, win: CalliopyWindow):
         super().__init__()
@@ -197,25 +196,24 @@ class MetafileTab(QWidget):
         self.found = MetafileList()
         self._listed: list[Metafile] = []  # those in the list
         self.user = ""  # user whose metafiles are in the list
-        self.loaded: tuple[str, Any] | None = None  # name and proj_meta of the last one
+        self._data_project = ""  # project of the Data tab when it was last taken over
         self._begun = ""  # description that a new entry began with
         self.ask: Callable[..., Any] = ask_choices
         self.ask_experiments: Callable[..., Any] = ask_experiments
         self.ask_reason: Callable[..., Any] = ask_reason
         self._locked: frozenset[str] | None = None  # names in lower case; None: not read yet
         gap = SIZE["gap"]
+        self.project_box = qt.Choice()
+        self.project_box.picked.connect(lambda _: self.on_project())
         left = Panel("Merged datasets and metafiles")
         self.list = qt.TextList()
         self.list.changed.connect(self.on_select)
-        self.load_button = qt.button("Load", self.on_load)
-        self.browse_button = qt.button("Cell browser", self.on_browse)
         self.new_button = qt.button("New merged dataset", self.on_new)
         self.delete_button = qt.button("Delete", self.on_delete, "danger")
         self.show_deleted = QCheckBox("Show deleted")
         self.show_deleted.toggled.connect(self.on_show_deleted)
         left.body.addWidget(self.list, 1)
         left.body.addWidget(self.show_deleted)
-        left.body.addLayout(qt.row(self.load_button, self.browse_button))
         left.body.addLayout(qt.row(self.new_button, self.delete_button))
 
         form = Panel("Description")
@@ -234,48 +232,84 @@ class MetafileTab(QWidget):
         form.body.addWidget(self.description, 1)
         self.save_button = qt.button("Save", self.on_save, "primary")
         form.body.addLayout(qt.row(self.save_button))
-        layout = QHBoxLayout(self)
+        top, below = QHBoxLayout(), QHBoxLayout()
+        top.addLayout(qt.field("Project", self.project_box), 2)
+        top.addStretch(3)
+        below.addWidget(left, 2)
+        below.addWidget(form, 3)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(gap)
-        layout.addWidget(left, 2)
-        layout.addWidget(form, 3)
+        layout.addLayout(top)
+        layout.addLayout(below, 1)
+        for part in (top, below, layout):
+            part.setSpacing(gap)
 
     # ------------------------------------------------------------------ list
     def show_user(self) -> None:
-        """Read the metafiles when the tab is in front and shows those of another user."""
+        """Read the metafiles when the tab is in front and shows those of another user, and follow the project of the Data tab."""
         s = self.win.session
         if self.win.busy or self.win.tabs.currentWidget() is not self:
             return
         if s.user not in (self.user, SELECT_USER):
             self.reload()
+        elif s.project != self._data_project and s.project in self.project_box.items():
+            self._data_project = s.project
+            if s.project != self.project:
+                self.project_box.set_text(s.project)
+                self.on_project()
         self.update_state()
 
+    @property
+    def project(self) -> str:
+        """The chosen project."""
+        return self.project_box.text()
+
+    def on_project(self) -> None:
+        """Show the metafiles of the chosen project."""
+        self._show()
+        self._look_for_new()
+
     def reload(self, select: str = "") -> None:
-        """Read the metafiles of the user again and show ``select``, or else the first that is not described."""
+        """Read the metafiles of the user again and show ``select`` and its project, or else the first that is not described.
+
+        For another user the project is the one of the Data tab.
+        """
         session, user = self.win.session, self.win.session.user
         if user == SELECT_USER:
             return
-        self.user = user  # also after an error: not again by itself
+        wanted = self.project if user == self.user else session.project
+        self.user, self._data_project = user, session.project  # also after an error: not again by itself
         self.found = self.win._guard(lambda: list_metafiles(session, user), "Metafiles") or MetafileList()
         files = self.found.files
         self._lock()
         count_new(self.site, files)
-        self._fill()
+        projects = self.found.projects
+        wanted = next((f.values["projectid"] for f in files if f.name == select), wanted)
+        self.project_box.set_items(projects)
+        if projects:
+            self.project_box.set_text(wanted if wanted in projects else projects[0])
         for key, box in self.boxes.items():
-            box.set_items(self.found.projects if key == "projectid" else self.found.menus.get(key, []))
-        count = sum(f.state == NOT_DESCRIBED for f in files)
-        if count:
-            log.info("Metafiles of %s that are not described: %d", user, count)
+            box.set_items(projects if key == "projectid" else self.found.menus.get(key, []))
+        missing = [f.values["projectid"] for f in files if f.state == NOT_DESCRIBED]
+        if missing:
+            counts = ", ".join(f"{p}: {missing.count(p)}" for p in sorted(set(missing)))
+            log.info("Metafiles of %s that are not described: %d (%s)", user, len(missing), counts)
+        self._show(select)
+        self._look_for_new()
+
+    def _show(self, select: str = "") -> None:
+        """Fill the list and choose ``select``, or else the first that is not described."""
+        self._fill()
         shown = self.shown
         first = [i for i, f in enumerate(shown) if f.name == select] or [i for i, f in enumerate(shown) if f.state == NOT_DESCRIBED]
-        self.list.choose([first[0] if first else 0])
+        self.list.choose([first[0] if first else 0] if shown else [])
         self.on_select()
-        self._look_for_new()
 
     @property
     def shown(self) -> list[Metafile]:
-        """The metafiles in the list: without deleted ones unless they were asked for."""
-        return [f for f in self.found.files if f.state != DELETED or self.show_deleted.isChecked()]
+        """The metafiles in the list: those of the project, without deleted ones unless they were asked for."""
+        return [f for f in self.found.files if f.values["projectid"] == self.project
+                and (f.state != DELETED or self.show_deleted.isChecked())]
 
     def on_show_deleted(self) -> None:
         file = self.selected
@@ -297,9 +331,9 @@ class MetafileTab(QWidget):
         self.list.fill([f.text for f in files], [state(f) for f in files])
 
     def _look_for_new(self) -> None:
-        """Read which metafiles are locked, and the projects that are not known yet, to say which merged datasets have new
+        """Read which metafiles are locked, and the project if it is not known yet, to say which merged datasets have new
         experiments with their codes."""
-        found, projects = self.found, projects_to_read(self.site, self.found.files)
+        found, projects = self.found, projects_to_read(self.site, self.shown)
         locked = self.site.save_function("locked_metafiles") if self._locked is None else None
         if not projects and not locked:
             return
@@ -366,14 +400,10 @@ class MetafileTab(QWidget):
         ok = usable and file is not None and not gone and bool(self.site.save_function("describe_metafile"))
         for widget in (*self.boxes.values(), self.description, self.save_button):
             widget.setEnabled(ok)
-        for button in (self.load_button, self.browse_button):
-            button.setEnabled(usable and file is not None and not gone and file.state != NO_FILE)
+        self.project_box.setEnabled(usable and bool(self.found.projects))
         self.delete_button.setEnabled(usable and file is not None and file.state in (DESCRIBED, DELETED_BUT_THERE) and not file.locked
                                       and bool(self.site.save_function("delete_metafile")))
-        project = win.session.project
-        has_project = bool(project) and project != "none"
-        self.new_button.setEnabled(usable and has_project)
-        self.new_button.setText(f"New merged dataset of {project}" if has_project else "New merged dataset")
+        self.new_button.setEnabled(usable and bool(self.project))
 
     def on_save(self) -> None:
         """MATLAB ``MetaSaveButtonPushed``."""
@@ -411,8 +441,6 @@ class MetafileTab(QWidget):
                 why = self.ask_reason(self.win, file, others)
                 if not why:
                     return
-            if self.loaded and self.loaded[0] == file.name:
-                self.loaded = None
             details = [why["reason"]] if why else []
             self.win.run_job(f"Delete {file.name}", lambda: delete_metafile(self.site, file, now, why), deleted, lost, details=details)
 
@@ -431,46 +459,10 @@ class MetafileTab(QWidget):
 
         self.win.run_job(f"{title}: check", lambda: check_deletion(self.site, file), checked, note=False)
 
-    # ------------------------------------------------------------------ load
-    def on_load(self) -> None:
-        """MATLAB ``LoadMetaButtonPushed``."""
-        self._load(lambda proj_meta: None)
-
-    def on_browse(self) -> None:
-        """MATLAB ``CellBrowserMetaButtonPushed``."""
-        file = self.selected
-        if file and self.loaded and self.loaded[0] == file.name:
-            self._browse(self.loaded[1])
-        else:
-            self._load(self._browse)
-
-    def _browse(self, proj_meta) -> None:
-        from ..viewers import run_cell_browser
-
-        window = run_cell_browser(proj_meta, block=False, parent=None,
-                                  dialogs=self.win.dialogs if self.win._fake_dialogs() else None)
-        self.win.figures.append(window)
-
-    def _load(self, then: Callable[[Any], None]) -> None:
-        file = self.selected
-        if file is None:
-            return
-        self.loaded = None  # two of them may not fit into the memory
-
-        def done(proj_meta):
-            self.win.status.setText("")
-            self.loaded = file.name, proj_meta
-            log.info("Loaded metafile: %s", file.name)
-            if self.selected is file and file.state == NOT_DESCRIBED and self._text() == self._begun.strip():
-                self.on_select()  # now with the summary
-            then(proj_meta)
-
-        self.win.run_job(f"Load {file.name}", lambda: read_metafile(self.site, file.name), done)
-
     # ------------------------------------------------------------------ new
     def on_new(self) -> None:
         """MATLAB ``NewMetafileButtonPushed``: its questions, then the merged dataset."""
-        project, title = self.win.session.project, "New merged dataset"
+        project, title = self.project, "New merged dataset"
 
         def ask_codes(new: NewMetafile):
             self.win.status.setText("")
@@ -533,7 +525,6 @@ class MetafileTab(QWidget):
                     raise RuntimeError("; ".join(report.errors))
                 return new.generate(files, rest[0] if rest else [], downsample)
 
-            self.loaded = None
             self.win.run_job(f"Make a merged dataset of {project}", make, lambda proj_meta: save(new, purpose, proj_meta))
 
         def save(new, purpose, proj_meta):
@@ -548,7 +539,6 @@ class MetafileTab(QWidget):
 
             def saved(_):
                 self.win.status.setText("")
-                self.loaded = new.name, proj_meta
                 log.info("Saved merged dataset: %s", new.name)
                 self.reload(new.name)
                 if new.no_notes:

@@ -24,7 +24,7 @@ import numpy as np
 
 from .. import explog as _explog
 from ..data import LOAD_EXP_DEFERRED_FTYPES, list_file_types
-from ..io import load_ach_chans, load_metafile, save_h5
+from ..io import load_ach_chans, save_h5
 from ..io._guard import changing
 from ..projmeta import (
     align_aux_channels,
@@ -44,8 +44,7 @@ if TYPE_CHECKING:
     from ._site import Site
 
 __all__ = ["DELETED", "DELETED_BUT_THERE", "DESCRIBED", "NOT_DESCRIBED", "NO_FILE", "PLACES", "FileState", "Metafile", "MetafileList",
-           "NewMetafile", "check_deletion", "contents", "count_new", "delete_metafile", "file_state", "first_description", "list_metafiles", "metafile_dir", "next_dataset_name", "projects_to_read", "read_metafile",
-           "save_summary", "without_video"]
+           "NewMetafile", "check_deletion", "contents", "count_new", "delete_metafile", "file_state", "first_description", "list_metafiles", "metafile_dir", "next_dataset_name", "projects_to_read", "save_summary", "without_video"]
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +59,7 @@ RECORD = ("madeby", "madeat", "deletedby", "deletedat", "deletereason", "deleted
 PLACES = ("recordinglocation", "stimulationlocation", "paradigm", "marker")
 """Fields that offer the values in use."""
 
-NO_SUMMARY = "Load the file first to get a summary of it here"
+NO_SUMMARY = "No summary was saved with this file"
 NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, "sec.eye", ".run", ".vid", ".vid2", ".vid3")
 """File types from which :func:`calliopy.projmeta.generate_proj_meta` takes nothing."""
 
@@ -280,13 +279,6 @@ def save_summary(site: Site, name: str, proj_meta: np.ndarray) -> bool:
         log.warning("the summary of %s was not saved: %s", name, err)
         return False
     return True
-
-
-def read_metafile(site: Site, name: str) -> np.ndarray:
-    """The ``proj_meta`` of a metafile (MATLAB ``LoadMetaButtonPushed``); its summary is logged and saved."""
-    proj_meta = load_metafile(metafile_dir(site) / name)
-    save_summary(site, name, proj_meta)
-    return proj_meta
 
 
 # ---------------------------------------------------------------------- deleting one
