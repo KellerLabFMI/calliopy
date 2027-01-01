@@ -161,5 +161,5 @@ def test_all_adata_files_are_written_with_a_history():
     writes = re.compile(r"(?<![\w.])(update_mat|delete_mat_variables|save_mat|save_h5)\(")
     found = {str(f.relative_to(root).as_posix()) for f in root.rglob("*.py")
              if f.parent != root / "io" and writes.search(re.sub(r"``.*?``|:func:`.*?`", "", f.read_text(encoding="utf-8")))}
-    assert found == {"app/_metafiles.py", "viewers/_cell_browser.py"}  # metafiles, and parameters in a file of their own
+    assert found == {"app/_metafiles.py"}  # metafiles
     assert update_mat.__module__.startswith("calliopy.io")
