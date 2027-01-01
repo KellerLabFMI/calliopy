@@ -30,6 +30,8 @@ _BASELINE = (GRID >= -1) & (GRID < 0)
 _RESPONSE = (GRID > 0) & (GRID <= 2)
 ALL, RUNNING, SITTING = "All", "While running", "While sitting"
 _P = 0.01
+_KEEP = 2e9
+"""Bytes of one layer that may stay in the memory while its cells are looked at."""
 _NOT_TRACES = {"act", "act_raw", "act_fissa", "spks", "act_map", "template", "template_sec", "ROIinfo", "dx", "dy", "corners", "reference_points", "median_act",
                "fnames", "comments", "session", "nbr_frames", "frame_times", "lickTimes", "lick", "vrd", "timepoint", "piezo_layer", "spines"}
 
@@ -220,6 +222,18 @@ class _Cutter:
         return x - x[:, :, _BASELINE].mean(axis=2, keepdims=True)
 
 
+@dataclass
+class _Open:
+    """The layer that the last cell was read from. Another cell of it needs nothing more from the file."""
+
+    which: tuple[Recording, int, str]
+    layer: _Record
+    events: Events
+    kinds: dict[str, tuple[np.ndarray, np.ndarray]]
+    act: np.ndarray | None
+    """Activity of all its cells, if the file has them in pieces that hold many cells each."""
+
+
 class Dataset:
     """A merged dataset or metafile, read from the file when needed. Nothing is ever written.
 
@@ -237,6 +251,7 @@ class Dataset:
         self.recordings = [Recording(i, day, tuple(range(s.rd_size[0])), _text(s.get("animal")))
                            for i, s in enumerate(sites) if s.rd_fields for day in range(s.rd_size[1])]
         self.n_sites = len(sites)
+        self._open: _Open | None = None
         self.days = max((r.day for r in self.recordings), default=-1) + 1
 
     # ------------------------------------------------------------------ reading
@@ -305,14 +320,18 @@ class Dataset:
 
     def read_cell(self, cell: Cell, signal: str = "act") -> CellData:
         """The whole trace of one cell with the other traces, and its response to each event."""
-        rec = cell.recording
-        r = self._read(rec, cell.layer, self._without("ROIinfo"))
-        rois = np.ravel(r["ROIinfo"]) if isinstance(r.get("ROIinfo"), np.ndarray) else [r.get("ROIinfo")]
-        layer = _Record(r, self._assumed(list(rois)))
-        activity = self._row(cell, signal).astype(np.float64)
+        which = (cell.recording, cell.layer, signal)
+        if self._open is None or self._open.which != which:
+            self._open = None  # its memory is needed for the next one
+            r = self._read(cell.recording, cell.layer, self._without("ROIinfo"))
+            rois = np.ravel(r["ROIinfo"]) if isinstance(r.get("ROIinfo"), np.ndarray) else [r.get("ROIinfo")]
+            layer = _Record(r, self._assumed(list(rois)))
+            events = find_events(layer.traces, layer.times, layer.aux_rate)
+            self._open = _Open(which, layer, events, self._kinds(layer, events), self._rows(cell, signal))
+        layer, events, act = self._open.layer, self._open.events, self._open.act
+        activity = (self._rows(cell, signal, one=True) if act is None else act[cell.row]).astype(np.float64)
         n = min(activity.size, layer.times.size)
-        events = find_events(layer.traces, layer.times, layer.aux_rate)
-        data = CellData(cell, layer.times[:n], activity[:n], {k: v[:n] for k, v in layer.traces.items()}, events, kinds=self._kinds(layer, events))
+        data = CellData(cell, layer.times[:n], activity[:n], {k: v[:n] for k, v in layer.traces.items()}, events, kinds=self._open.kinds)
         cutter = _Cutter(layer, n)
         act = cutter.reduce(activity[None, :n]) * (1 if signal == "spks" else 100)
         for event, at in events.items():
@@ -322,8 +341,11 @@ class Dataset:
             data.single[event] = single
         return data
 
-    def _row(self, cell: Cell, signal: str) -> np.ndarray:
-        """One row of ``act`` without reading the others."""
+    def _rows(self, cell: Cell, signal: str, one: bool = False) -> np.ndarray | None:
+        """``act`` of the layer of a cell, or with ``one`` only the row of the cell.
+
+        None if it is better to read each row when it is needed: the pieces of the file hold few cells, or it is too large to keep.
+        """
         rec = cell.recording
         with MatFile(self.path) as mf:
             top = mf._file["proj_meta"]
@@ -335,8 +357,15 @@ class Dataset:
                 if "MATLAB_class" not in data.attrs and h5py.check_ref_dtype(data.dtype) is not None:
                     data = mf._file[data[rec.day, cell.layer]]
             if isinstance(data, h5py.Dataset) and data.ndim == 2 and data.dtype.kind in "biuf":
-                return data[cell.row, :] if mf._h5 else data[:, cell.row]
-        return np.atleast_2d(load_metafile_records(self.path, [(rec.site, cell.layer, rec.day)], rd_fields=[signal])[0][signal])[cell.row]
+                if one:
+                    return data[cell.row, :] if mf._h5 else data[:, cell.row]
+                by_cell = 0 if mf._h5 else 1
+                if data.chunks is None or data.chunks[by_cell] < data.shape[by_cell] / 4 or data.size * 4 > _KEEP:
+                    return None
+                act = data.astype(np.float32)[...]
+                return act if mf._h5 else act.T
+        act = np.atleast_2d(load_metafile_records(self.path, [(rec.site, cell.layer, rec.day)], rd_fields=[signal])[0][signal])
+        return act[cell.row] if one else act
 
 
 def _add_up(cutter: _Cutter, act: np.ndarray, frames: np.ndarray) -> _Sum:

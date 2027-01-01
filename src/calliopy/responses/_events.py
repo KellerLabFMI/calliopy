@@ -65,16 +65,16 @@ def _bouts(speed: np.ndarray, dt: float) -> np.ndarray:
     return np.array([i for i in starts if i + n <= on.size and on[i:i + n].mean() > 0.5], dtype=np.int64)
 
 
-def _codes(trace: np.ndarray, dt: float) -> dict[int, np.ndarray]:
-    """Onsets of each number that a code trace shows; 0 is nothing."""
-    x = np.rint(np.nan_to_num(trace)).astype(np.int64)
+def _codes(trace: np.ndarray, dt: float) -> dict[float, np.ndarray]:
+    """Onsets of each number that a code trace shows; 0 is nothing. Gratings are coded in steps of half a volt."""
+    x = np.rint(2 * np.nan_to_num(np.asarray(trace, np.float64))) / 2
     nxt = np.append(x[1:], x[-1:])
     before = np.concatenate(([x[0]], x[:-1])) if x.size else x
     starts = (x != before) & (x != 0) & ((nxt == x) | ((nxt == 0) & (before == 0)))  # no value on the way to another one
     out = {}
     for value in np.unique(x[starts]):
         since = _after_quiet(x == value, round(QUIET / dt))
-        out[int(value)] = since[starts[since]]
+        out[float(value)] = since[starts[since]]
     return {k: v for k, v in out.items() if v.size}
 
 
@@ -106,7 +106,7 @@ def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: f
     -------
     dict
         Times of the onsets in s. A code (``GratingID``) has one entry for all its numbers, and, if there are several, one for each
-        (``GratingID 3``).
+        (``GratingID 2.5``).
     """
     if times.size < 3:
         return {}
@@ -115,7 +115,7 @@ def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: f
     out: Events = {}
     for name, trace in traces.items():
         base = base_name(name)
-        if base in out or base != name and base in plain or base.lower() in _NO_EVENTS or not np.any(np.isfinite(trace)):
+        if base in out or base != name and base in plain or base.lower() in _NO_EVENTS or base.lower().startswith("cam") or not np.any(np.isfinite(trace)):
             continue
         if base in SPEEDS:
             found = {base: _bouts(speed_of(trace, aux_rate, dt), dt)}
@@ -123,7 +123,7 @@ def find_events(traces: Mapping[str, np.ndarray], times: np.ndarray, aux_rate: f
             codes = _codes(trace, dt)
             found = {base: np.sort(np.concatenate(list(codes.values())))} if codes else {}
             if len(codes) > 1:
-                found |= {f"{base} {k}": v for k, v in codes.items()}
+                found |= {f"{base} {k:g}": v for k, v in codes.items()}
         else:
             found = {base: _pulses(base, trace, dt)}
         out |= {k: times[v] for k, v in found.items() if v.size}

@@ -79,6 +79,17 @@ def test_each_number_of_a_code_is_an_event():
     assert _found(GratingID=x) == {"GratingID": [100, 200, 300], "GratingID 3": [100, 300], "GratingID 5": [200]}
 
 
+def test_codes_in_steps_of_half_a_volt():
+    """Gratings at 1.5, 2, 2.5 V ...: each is one, also with noise, and none counts twice."""
+    noise = np.random.default_rng(0).normal(0, 0.03, 600)
+    x = _steps((100, 130), high=1.5) + _steps((200, 230), high=2) + _steps((300, 330), high=2.5) + noise
+    assert _found(GratingID=x) == {"GratingID": [100, 200, 300], "GratingID 1.5": [100], "GratingID 2": [200], "GratingID 2.5": [300]}
+
+
+def test_the_camera_is_no_event():
+    assert _found(CamExp=_steps((100, 200))) == {}
+
+
 def test_a_code_that_follows_another_one_directly():
     assert _found(GratingID=_steps((100, 200), high=3) + _steps((200, 300), high=4))["GratingID"] == [100, 200]
 

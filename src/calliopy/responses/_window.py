@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 _SHOWN_AT_FIRST = 6  # events
 _FEW = 5  # an event that is rarer is not shown at first
 _AXIS = 64
+_EDGE = 7  # pixels above and below a plot, so that the numbers at its ends are whole
 _TICK_MS = 50
 _AS_IN_FILE, _BY_AREA = "As in the file", "By area"
 _SIGNALS = {"act": "Activity", "act_fissa": "Activity without neuropil", "spks": "Spikes"}
@@ -76,6 +77,8 @@ class _Plot(pyqtgraph.PlotWidget):
         left = self.getAxis("left")
         left.setWidth(_AXIS if axis else 1)
         left.setStyle(showValues=axis)
+        left.enableAutoSIPrefix(False)
+        self.getPlotItem().setContentsMargins(0, _EDGE, 0, _EDGE)
         self.setMinimumWidth(90)
         if height:
             self.setFixedHeight(height)
@@ -99,11 +102,12 @@ class _Column:
     def __init__(self, event: str, first: bool, colors: pyqtgraph.ColorMap):
         self.event = event
         self.button = QPushButton()
+        self.button.setToolTip("Click to sort the cells by their response to it. The number counts the events that were recorded from 2 s before to 5 s after.")
         self.share = qt.label(" ")
         self.share.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.share.setToolTip("Cells with more (↑) and with less (↓) activity in the 2 s after the event: t-test on the single events, p < 0.01. "
                               "By chance it would be 0.5 % each.")
-        self.mean, self.heat, self.cell, self.single = _Plot(first, 80), _Plot(first), _Plot(first, 100), _Plot(first, 110)
+        self.mean, self.heat, self.cell, self.single = _Plot(first, 92), _Plot(first), _Plot(first, 112), _Plot(first, 122)
         for plot in (self.mean, self.heat, self.cell):
             plot.over_time(False)
         self.single.over_time(True)
@@ -134,6 +138,11 @@ class _Column:
             self.mean.setLabel("left", "Mean")
             self.cell.setLabel("left", "Average")
             self.single.setLabel("left", "Events")
+            self.single.getAxis("left").setTicks([[]])  # each event has its own number of them
+        self.none = pyqtgraph.TextItem("no events", color=COLOR["text_secondary"], anchor=(0.5, 0.5))
+        self.single.addItem(self.none)
+        self.none.setPos(GRID[[0, -1]].mean(), 0.5)
+        self.none.hide()
 
     def widgets(self) -> list[QWidget]:
         return [self.button, self.share, self.mean, self.heat, self.cell, self.single]
@@ -204,15 +213,16 @@ class _Place(Panel):
         value = np.where(on, np.nan_to_num(sizes)[labels], 0) / level
         rgba = self.colors.map(np.clip(value, -1, 1) / 2 + 0.5, mode="byte")
         mine = labels == chosen
-        if image is not None:  # only the outlines, so that the cells stay visible
-            on = _outline(labels)
+        opaque = np.where(on, 255, 0)
+        if image is not None:  # a cell is the more covered the more it responds, and all have an outline
+            opaque = np.where(_outline(labels), 255, np.where(on, 200 * np.clip(np.abs(value), 0, 1), 0))
             mine = _outline(np.where(mine, 1, -1), 2)
-            rgba[..., :3] = np.maximum(rgba[..., :3], 90)
+            rgba[_outline(labels), :3] = np.maximum(rgba[_outline(labels), :3], 90)
             if self._shown is not image:
                 self.image.setImage(image, levels=np.nanpercentile(image, [1, 99.7]))
         else:
             rgba[..., :3] = np.maximum(rgba[..., :3], 32)  # no response is not the same as no cortex
-        rgba[..., 3] = np.where(on, 255, 0)
+        rgba[..., 3] = opaque
         rgba[mine] = (*pyqtgraph.mkColor(COLOR["accent"]).getRgb()[:3], 255)
         self.cells.setImage(rgba, levels=(0, 255))
         if self._shown is not (labels if image is None else image):
@@ -321,7 +331,7 @@ class ResponsesWindow(qt.Window):
         line.addLayout(scale)
 
         self.problems = ProblemStrip()
-        top = Panel("Average response of every cell")
+        top = Panel("Average responses")
         self.grid = QGridLayout()
         self.grid.setSpacing(4)
         self.name = qt.label(" ", "")
@@ -336,9 +346,11 @@ class ResponsesWindow(qt.Window):
         self.raw.setMenuEnabled(False)
         self.raw.setMouseEnabled(x=True, y=False)
         self.raw.setLabel("bottom", "Time (s)")
-        self.raw.getAxis("left").setWidth(110)
+        self.raw.getAxis("left").setWidth(150)
         self.raw.setDownsampling(auto=True, mode="peak")
         self.raw.setClipToView(True)
+        self.raw_title = qt.label(" ")
+        raw.body.addWidget(self.raw_title)
         raw.body.addWidget(self.raw)
         self.place = _Place(self._colors)
         self.place.clicked.connect(self._clicked_place)
@@ -349,7 +361,7 @@ class ResponsesWindow(qt.Window):
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(top)
         split.addWidget(below)
-        split.setSizes([760, 300])
+        split.setSizes([720, 340])
         content = QVBoxLayout()
         content.setContentsMargins(gap, gap, gap, gap)
         content.setSpacing(gap)
@@ -437,6 +449,7 @@ class ResponsesWindow(qt.Window):
                 else:
                     self._draw_cell()
                     self._draw_raw()
+                    self.raw_title.setText(self._cell_name(cell))
         if self._cell_reading is None and self._cell_wanted is not None:
             cell, self._cell_wanted = self._cell_wanted, None
             self._cell_reading = cell, self.signal, self._cell_pool.submit(self.data.read_cell, cell, self.signal)
@@ -534,7 +547,7 @@ class ResponsesWindow(qt.Window):
         if self.shown and rows.size:
             sizes = np.concatenate([np.abs(r.second[rows]).ravel() for r in self.shown.values()])
             sizes = sizes[np.isfinite(sizes)]
-            self.level = max(float(np.percentile(sizes, 99)), 1e-6) if sizes.size else 1.0
+            self.level = max(float(np.percentile(sizes, 97)), 1e-6) if sizes.size else 1.0
         self._draw_overview()
         if self.cell is None and self.rows:
             s, i = self.rows[0]
@@ -658,6 +671,9 @@ class ResponsesWindow(qt.Window):
         name = self._cell_name(cell)
         self.name.setText(f"{name}: average ± SEM" + (", other time points in gray" if self.data.days > 1 else "") + ", and below it each event")
         self._draw_cell()
+        if self.one is None:
+            self.raw.clear()
+        self.raw_title.setText(f"Reading {name}" if self.one is None else name)
         self._draw_place()
 
     def _draw_cell(self) -> None:
@@ -676,6 +692,7 @@ class ResponsesWindow(qt.Window):
             days = self._other_days(column.event, choice)
             column.show_cell(mean, sem, days)
             column.show_map(1, single, level)
+            column.none.setVisible(self.one is not None and not len(single))
             curves += days + ([] if mean is None else [mean - sem, mean + sem])
         _same_range([c.cell for c in self.columns], curves)
 
@@ -698,8 +715,11 @@ class ResponsesWindow(qt.Window):
         layer = summary.recording.layers.index(self.cell.layer)
         event = self.order.text() if self.order.text() in self.shown else next(iter(self.shown), None)
         sizes = responses([summary], event, self.session.text(), self.mouse.text()).size() if event else np.zeros(len(summary.cells))
-        self.place.what.setText(f"Response to {event}" if event else " ")
-        self.place.show_place(summary.places[layer] if layer < len(summary.places) else None, sizes, self.level, at)
+        known = np.abs(sizes[np.isfinite(sizes) & summary.present])
+        level = max(float(np.percentile(known, 95)), 1e-6) if known.size else 1.0  # smaller than in the heat maps: these are means over 2 s
+        unit = "" if self.signal == "spks" else " %"
+        self.place.what.setText(f"Mean response to {event}, full color from ±{level:.2g}{unit}" if event else " ")
+        self.place.show_place(summary.places[layer] if layer < len(summary.places) else None, sizes, level, at)
 
     def _draw_raw(self) -> None:
         """The whole trace of the cell, with the other traces and the events below it."""
@@ -717,9 +737,9 @@ class ResponsesWindow(qt.Window):
         for name, at in one.events.items():
             if " " in name and name.rsplit(" ", 1)[0] in one.events or name in shown_traces(one.traces):
                 continue
-            y -= 0.42
-            plot.plot(np.repeat(at, 2), np.tile([y + 0.06, y + 0.36], at.size), connect="pairs", pen=_pen("text", 1.5))
-            ticks.append((y + 0.2, name))
+            y -= 0.65
+            plot.plot(np.repeat(at, 2), np.tile([y + 0.12, y + 0.53], at.size), connect="pairs", pen=_pen("text", 1.5))
+            ticks.append((y + 0.32, name))
         plot.getAxis("left").setTicks([ticks])
         plot.setYRange(y, 0, padding=0.02)
         if t.size:
