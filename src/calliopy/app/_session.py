@@ -68,12 +68,16 @@ TAB_FUNCTIONS = {
     "Project": ("create_project", "update_project", "define_exp_group_code", "reword_exp_group_code",
                 "create_experiment_field", "update_experiment_field", "set_experiment_values"),
     "Metafile": ("describe_metafile", "create_merged_dataset", "delete_metafile", "locked_metafiles"),
+    "Images": ("import_images",),
 }
 """Tabs beside Data, with the functions of ``Site.saves`` that they call.
 
 ``create_experiment_field``: form ``projectid``, ``name``, ``meaning``, ``type`` (``number``, ``text`` or ``list``) and
 ``choices`` (texts, for a list); ``update_experiment_field`` changes meaning and choices, with the same form.
 ``set_experiment_values``: form ``projectid`` and ``values``, ``{exp_id: {name: number, text, or None to clear it}}``.
+``import_images``: form ``user``, ``mouse``, ``project``, ``region``, ``comment`` and ``images``, a list of ``(ImageSet, time)``
+(:mod:`calliopy.microscopy`), one recording each. It copies them into the raw data and enters them in the ExpLog. It comes with
+``found_images(user)``, which saves nothing and answers with :class:`calliopy.microscopy.FoundImages`.
 ``delete_metafile`` marks a metafile as deleted and leaves the file to calliopy: form ``metadataname``, ``sha256``, ``reason`` and
 ``supersededby``; without ``reason`` it is only checked whether this person may delete this file. ``locked_metafiles()`` saves
 nothing: it returns the names of the metafiles that nobody can delete or change, because a posting or a paper uses them.
