@@ -18,7 +18,11 @@ import sys
 import traceback
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import quote
+
+if TYPE_CHECKING:
+    from ._crash import Crash
 
 ISSUES = "https://github.com/KellerLabFMI/calliopy/issues"
 ASKED = "(What did you do just before? Does it happen again?)"
@@ -26,6 +30,8 @@ WISHED = "(What should calliopy do, and what do you need it for?)"
 LONGEST = 7000
 """Characters of the link, which GitHub and its sign-in page still take."""
 FRAMES = 15
+LAB = "a part of the lab"
+"""Stands for code that is not public."""
 
 _SEP = r"(?:\\{1,2}|/)"
 _REST = r"[^\"'`<>|*?\n,;()\[\]]*"  # a folder can have spaces: rather too much is taken out than too little
@@ -39,6 +45,7 @@ _RULES = [(re.compile(rule), put) for rule, put in (
     (r"(?<![A-Za-z0-9])[A-Za-z]{1,4}_\d{6}(?:_h?\d+)?(?![0-9])", "<mouse>"),
     (r"(?<![\w.-])\d{5,}(?![\w.])", "<number>"),  # ExpIDs, StackIDs, days
 )]
+_VERSIONS = re.compile(r"(?m)(^- calliopy \S+\n- Python \S+, \w+ \S+$)")
 _ORDINARY = {"user", "admin", "root", "localhost", "none", "test", "data", "error", "file", "calliopy", "kalliope",
              "--select--", "mouse", "path", "link", "number", "address", "name"}
 _PUBLIC = ("numpy", "scipy", "matplotlib", "h5py", "tifffile", "openpyxl", "PIL")
@@ -66,7 +73,7 @@ def names_here() -> set[str]:
     return found
 
 
-def _place(filename: str) -> str:
+def place(filename: str) -> str:
     """File of calliopy or of a public package, without the folders of this computer; empty for all others."""
     path = filename.replace("\\", "/")
     if "/site-packages/" in path:
@@ -82,8 +89,8 @@ def where(err: BaseException) -> list[str]:
     """Where ``err`` happened, outermost first. What is not public is only counted as "a part of the lab"."""
     lines = []
     for frame in traceback.extract_tb(err.__traceback__):
-        place = _place(frame.filename)
-        line = f"{place}, line {frame.lineno}, in {frame.name}" if place else "a part of the lab"
+        file = place(frame.filename)
+        line = f"{file}, line {frame.lineno}, in {frame.name}" if file else LAB
         if not lines or line != lines[-1]:
             lines.append(line)
     return lines if len(lines) <= FRAMES else [*lines[:3], "...", *lines[3 - FRAMES:]]
@@ -92,7 +99,7 @@ def where(err: BaseException) -> list[str]:
 def of_the_lab(err: BaseException | None) -> bool:
     """The error came from a part of the installation that is not in calliopy."""
     places = [p for p in where(err) if not p.startswith("python/")] if err is not None else []
-    return bool(places) and places[-1] == "a part of the lab"
+    return bool(places) and places[-1] == LAB
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,14 @@ class Problem:
 
     label: str
     error: BaseException
+
+    @property
+    def places(self) -> list[str]:
+        return where(self.error)
+
+    @property
+    def of_the_lab(self) -> bool:
+        return of_the_lab(self.error)
 
     def __str__(self) -> str:
         return f"{self.label} failed: {type(self.error).__name__}: {self.error}"
@@ -118,21 +133,25 @@ def _block(text: str) -> str:
     return "```text\n" + text.replace("```", "'''") + "\n```"
 
 
-def report(problem: Problem | None, steps: Iterable[str] = (), names: Iterable[str] = ()) -> tuple[str, str]:
-    """Title and text for the last error, or for a problem without one."""
-    names = set(names)
+def report(problem: Problem | Crash | None, steps: Iterable[str] = (), names: Iterable[str] = ()) -> tuple[str, str]:
+    """Title and text for the last error, or for a problem without one. A crash has steps and versions of its own."""
+    names, version = set(names), versions()
     parts = ["**What happened**", ASKED]
     title = ""
     if problem is not None:
         title = " ".join(clean(str(problem), names).split())
         title = title if len(title) <= 100 else title[:99].rstrip() + "…"
         said = clean(str(problem), names)
+        if not isinstance(problem, Problem):
+            steps, version = problem.steps, problem.versions or version
+            if problem.doing:
+                said += "\nRunning: " + clean(", ".join(problem.doing), names)
         parts += ["**What calliopy says**", _block(said if len(said) <= 1500 else said[:1500] + "…")]
-        if places := where(problem.error):
-            parts += ["**Where**", _block("\n".join(places))]
+        if places := problem.places:
+            parts += ["**Where**", _block(clean("\n".join(places), names))]
     if steps := list(steps):
         parts += ["**The last steps**", _block(clean("\n".join(steps), names))]
-    return title, "\n\n".join([*parts, versions()])  # a version has numbers that clean() would take out
+    return title, "\n\n".join([*parts, version])  # a version has numbers that clean() would take out
 
 
 def request() -> tuple[str, str]:
@@ -141,9 +160,9 @@ def request() -> tuple[str, str]:
 
 
 def cleaned(text: str, names: Iterable[str] = ()) -> str:
-    """:func:`clean` for a whole report: the lines of :func:`versions` stay as they are."""
-    own = versions()
-    return own.join(clean(part, names) for part in text.split(own))
+    """:func:`clean` for a whole report: the lines of :func:`versions` stay as they are, also those of an earlier version."""
+    parts = _VERSIONS.split(text)  # every second one is what was found
+    return "".join(part if i % 2 else clean(part, names) for i, part in enumerate(parts))
 
 
 def link(title: str, text: str, issues: str = ISSUES) -> str:
