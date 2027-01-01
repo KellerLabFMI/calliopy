@@ -125,7 +125,7 @@ def test_user_project_mice_chain(session):
     session.project_changed("PRA")
     assert session.mice == ["AA_1", "AA_10"] and session.mouse == "AA_10"  # unique (sorted), last selected
     assert session.exp_ids.tolist() == [40, 50]
-    assert session.exp_items == ["40 - 40 - * - c40", "50 - 50 - * - c50"]
+    assert session.exp_items == [("40", "40", "", "c40"), ("50", "50", "", "c50")]
     assert session.exp_colours == ["red", "blue"]  # status 0 -> red; NaN + adata -> blue
 
 
@@ -137,8 +137,8 @@ def test_exp_ids_contains_like_matlab(session):
     # contains(): project PRA also matches PRAX (no AA_1 there), mouse AA_1 also matches AA_10
     assert session.exp_ids.tolist() == [20, 30, 32, 10, 40, 50]  # unique 'stable', ExpLog order
     assert session.site_ids_of_mouse.tolist() == [20, 10, 10, 10, 40, 50]
-    assert session.exp_items[:4] == ["20 - 20 - PRA-002 - c20", "30 - 10 - PRA-001 - c30", "32 - 10 - * - c32",
-                                     "10 - 10 - * - c10"]
+    assert session.exp_items[:4] == [("20", "20", "PRA-002", "c20"), ("30", "10", "PRA-001", "c30"), ("32", "10", "", "c32"),
+                                     ("10", "10", "", "c10")]
     assert session.exp_colours == ["magenta", "blue", "black", "green", "red", "blue"]
     assert session.info_lines == ["09:05 14.12.26 - AA_1"]
     # the selected item text ('40 - 40 - * - c40') is still in the list: kept, as a MATLAB list box
@@ -254,7 +254,7 @@ def test_mat_explog_fallback(tmp_path, site):
     s.project_changed("PRA")
     s.mice_changed("AA_1")
     assert s.exp_ids.tolist() == [30, 10, 20, 32, 40, 50]
-    assert s.exp_items[1] == "10 - 10 - * - c10"
+    assert s.exp_items[1] == ("10", "10", "", "c10")
 
 
 def test_alumni_lists_all(session):
@@ -390,7 +390,9 @@ def test_list_failed_maps_by_exp_id(session):
     failed = session.list_failed()
     assert failed == {10: False, 20: False, 30: True, 32: False, 40: False, 50: False}
     # MATLAB writes the sorted results by position: it would mark line 3 (exp 32), not exp 30
-    assert session.exp_items == ["20 - 20", "30 - 10 - FAILED", "32 - 10", "10 - 10", "40 - 40", "50 - 50"]
+    assert session.failed == {30} and session.exp_items[1] == ("30", "10", "PRA-001", "c30")
+    session.mice_changed("AA_1")
+    assert session.failed == set()
 
 
 def test_reload_adata_recolours(session, site):

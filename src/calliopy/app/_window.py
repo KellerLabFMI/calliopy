@@ -324,10 +324,9 @@ class CalliopyWindow(qt.Window):
             self.read_again_button.hide()  # the whole ExpLog was read at the start
         filters.addWidget(self.read_again_button, 0, Qt.AlignmentFlag.AlignBottom)
 
-        self.exp_list = qt.TextList(several=True)
+        self.exp_list = qt.TextList(several=True, columns=("ExpID", "SiteID", "Code", "Comment", "Stage"))
         self.exp_list.changed.connect(self.on_exp_ids)
         exp_panel = Panel("Experiments")
-        exp_panel.body.addWidget(qt.label("ExpID - SiteID - exp group code - comment"))
         exp_panel.body.addWidget(self.exp_list, 1)
         self.stack_list = qt.TextList()
         stack_panel = Panel("Stacks")
@@ -456,6 +455,9 @@ class CalliopyWindow(qt.Window):
         """Word and role of each experiment: how far it is."""
         out = []
         for exp_id, colour in zip(self.session.exp_ids.tolist(), self.session.exp_colours):
+            if exp_id in self.session.failed:
+                out.append(("registration failed", "error"))
+                continue
             stage = self.stages.get(exp_id) if colour in ("blue", "black") else None
             out.append(STATES[colour] if stage is None else (stage, STAGE_ROLES.get(stage, "text_secondary")))
         return out
@@ -589,7 +591,7 @@ class CalliopyWindow(qt.Window):
             finally:
                 error = error or next((r.error for r in results if r.error is not None), None)
                 self.note_action(title, [exp_id], state="failed" if error else "done", error=error, used=used)
-                self._queue.put(("exp done", None))
+                self._queue.put(("exp done", exp_id))
             return results
 
         job = Job(title, kind, ids, run_and_note, whose, sizes, site.adata_path, done)
@@ -930,6 +932,7 @@ class CalliopyWindow(qt.Window):
                     if self._stages_wanted:
                         self.read_stages()
                 elif kind == "exp done":
+                    self.session.failed.discard(payload)  # from before this step
                     self.read_stages()
                 elif kind == "job":
                     self._ended.append(payload)
