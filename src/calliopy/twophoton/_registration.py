@@ -489,55 +489,20 @@ def _ini_get(ini: MatStruct, section: str, key: str):
     return sec[key] if key in sec else sec[key.lower()]
 
 
-def _ini_tag_text(ini_file: Any, tag: str) -> str:
-    """Value text of ``tag`` in an ini file, read line by line as MATLAB's ``readini``.
-
-    Used when :func:`calliopy.io.read_ini` rejects the file as a whole (two tags that
-    conflict, such as ``pmt.1.hv`` and ``pmt.1.hv.set``): MATLAB's ``readini`` drops only
-    the line it cannot assign and still returns the other tags. Tags are transformed as
-    ``readini`` does (blanks to ``_``, ``.<digit>`` to ``_<digit>``, cut at ``_[``); the
-    last line with the tag wins. Raises ``KeyError`` when no line has the tag.
-    """
-    with open(ini_file, encoding="utf-8", errors="replace") as fh:
-        lines = [ln.rstrip("\r\n") for ln in fh]
-    if lines and lines[0].strip() == "[main]":
-        lines = lines[1:]
-    data_lines = [ln for ln in lines if ln.strip()]
-    delim = "\t" if data_lines and "\t" in data_lines[0] else "="
-    found = None
-    for ln in data_lines:
-        parts = ln.split(delim)
-        if len(parts) < 2:
-            continue
-        name = re.sub(r"\.(\d)", r"_\1", parts[0].strip().replace(" ", "_")).split("_[")[0]
-        if name == tag or (found is None and name.lower() == tag.lower()):
-            found = parts[1].replace('"', "").strip()
-    if found is None:
-        raise KeyError(tag)
-    return found
-
-
 def _ini_layer_settings(ini_file: Any) -> tuple[int, float, int]:
     """``piezo.nbrlayers``, ``FPGA.framesperzstep`` and ``FPGA.framesperlayer`` of an ini file.
 
     As ``register_bin.m``: 1 layer when the layer count cannot be read; when the z step
-    cannot be read, ``(0, 1)``; a z step > 0 forces one layer. A file that
-    :func:`calliopy.io.read_ini` rejects (conflicting tags) is read tag by tag with
-    :func:`_ini_tag_text`, as MATLAB's ``readini`` reads it.
+    cannot be read, ``(0, 1)``; a z step > 0 forces one layer.
     """
     try:
-        ini = read_ini(ini_file)
-
-        def get(section, key):
-            return _ini_get(ini, section, key)
-    except ValueError:
-        logger.debug("read_ini rejected %s; reading single tags", os.path.basename(str(ini_file)))
-
-        def get(section, key):
-            return float(_ini_tag_text(ini_file, f"{section}.{key}"))
+        ini = read_ini(ini_file, conflicts="details")
     except OSError:
-        def get(section, key):
-            raise KeyError(f"{section}.{key}")
+        ini = MatStruct(piezo=MatStruct(), FPGA=MatStruct(), fpga=MatStruct())
+
+    def get(section, key):
+        return _ini_get(ini, section, key)
+
     try:
         n_layers = int(get("piezo", "nbrlayers"))
     except (KeyError, TypeError, ValueError):
@@ -562,10 +527,7 @@ def register_bin_files(fnames: Any, *, ini_file: Any, sec_fnames: Any = None,
     layer count is set to 1) and ``FPGA.framesperlayer`` are read with
     :func:`calliopy.io.read_ini`, as MATLAB does.
 
-    Differences from MATLAB: none in the result. An ini file with conflicting tags (for
-    example ``pmt.1.hv`` and ``pmt.1.hv.set``), which :func:`calliopy.io.read_ini` rejects,
-    is read tag by tag as MATLAB's ``readini`` reads it (before this fix such a file gave
-    one piezo layer instead of the recorded number).
+    Differences from MATLAB: none in the result.
     """
     n_layers, zstep, flayer = _ini_layer_settings(ini_file)
     if zstep > 0:

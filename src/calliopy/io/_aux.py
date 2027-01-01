@@ -124,6 +124,52 @@ def _set_nested(root: MatStruct, parts: list[str], value: Any, *, strict: bool) 
     node[leaf] = value
 
 
+def _is_value(x: Any) -> bool:
+    return x is not None and not isinstance(x, MatStruct) and not (isinstance(x, np.ndarray) and x.size == 0)
+
+
+def _set_keeping(levels: list[MatStruct], parts: list[str], value: Any) -> None:
+    """``levels[0].a.b.c = value``. What MATLAB would lose, because a tag has a value and fields below it, goes to the next level.
+
+    The value stays in its level, whichever of the two comes first. :func:`_join_details` makes one struct of the levels.
+    """
+    def keep(parts: list[str], value: Any) -> None:
+        if len(levels) == 1:
+            levels.append(MatStruct())
+        rest = levels[1:]
+        _set_keeping(rest, parts, value)
+        levels[1:] = rest
+
+    node = levels[0]
+    for name in parts[:-1]:
+        child = node.get(name)
+        if _is_value(child):
+            keep(parts, value)
+            return
+        if not isinstance(child, MatStruct):
+            child = node[name] = MatStruct()
+        node = child
+    below = node.get(parts[-1])
+    node[parts[-1]] = value
+    if isinstance(below, MatStruct):
+        for name, v in below.items():
+            keep([*parts, name], v)
+
+
+def _join_details(levels: list[MatStruct]) -> MatStruct:
+    """The first level, with the next one in its field ``details`` (``details_`` if the file has a tag ``details``)."""
+    for upper, lower in zip(levels[-2::-1], levels[:0:-1], strict=True):
+        upper["details_" if "details" in upper else "details"] = lower
+    return levels[0]
+
+
+def _warn_unread(path: Path, unread: list[tuple[int, str]]) -> None:
+    """One line for the whole file."""
+    if unread:
+        no, line = unread[0]
+        _log.warning("%s: %d line(s) could not be read, the first is line %d: %s", path.name, len(unread), no, line.strip()[:80])
+
+
 def _str2double(text: str) -> float:
     """MATLAB ``str2double`` for plain numbers; NaN for anything else."""
     text = text.strip()
@@ -202,8 +248,12 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
         ``a.b = 2``). ``"raise"`` (default) raises ``ValueError``. ``"matlab"`` gives
         MATLAB's result: a value stays and the lines below it (``a.b``) are left out,
         while a value that comes after its sub-fields replaces them. The number of
-        lines left out is logged. Use ``"matlab"`` for ``.ach`` files, which hold both
-        ``auxrec.channel0 = "label"`` and ``auxrec.channel0.physical_channel = ...``.
+        lines left out is logged. ``"details"`` loses nothing: ``a`` keeps its value and
+        the lines below it are in ``details`` under the same tag (``details.a.b``). Use it for the
+        files of recordings, which hold both ``auxrec.channel0 = "label"`` and
+        ``auxrec.channel0.physical_channel = ...`` (``.ach``), or ``pmt.1.hv`` and a tag
+        below it (``.ini``). With it, no line raises: those without a delimiter or with an
+        empty tag are left out with one warning for the file.
 
     Returns
     -------
@@ -217,7 +267,7 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
     ValueError
         If a line has no delimiter, a tag is empty, or two tags conflict and
         ``conflicts`` is ``"raise"``; the message gives the line number. Also if
-        ``conflicts`` is neither ``"raise"`` nor ``"matlab"``.
+        ``conflicts`` is none of the three. With ``"details"`` no line of the file raises.
 
     Differences from MATLAB
     -----------------------
@@ -237,7 +287,7 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
       field names such as ``frame-rate``, values containing ``'``, a tag used both as
       value and as struct). Python keeps tags with any characters as plain keys (reach
       them with ``s["frame-rate"]``), keeps values containing ``'``, and raises for
-      conflicting tags unless ``conflicts="matlab"``.
+      conflicting tags unless ``conflicts`` says otherwise.
     * MATLAB crashed on blank lines and on lines without delimiter, and returned nothing
       useful for an empty file. Here blank lines are skipped, a line without delimiter
       raises ``ValueError``, and an empty file gives an empty struct.
@@ -250,8 +300,8 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
     Retained from MATLAB: removing *all* ``"`` from values (so ``"123"`` becomes the
     number 123), cutting tags at ``_[``, and skipping a first line ``[main]``.
     """
-    if conflicts not in ("raise", "matlab"):
-        raise ValueError(f"conflicts must be 'raise' or 'matlab', not {conflicts!r}")
+    if conflicts not in ("raise", "matlab", "details"):
+        raise ValueError(f"conflicts must be 'raise', 'matlab' or 'details', not {conflicts!r}")
     p = _file_path(path)
     lines = _split_lines(_read_text(p))
     first_no = 1
@@ -263,8 +313,18 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
     if not numbered:
         return result
     delimiter = "\t" if "\t" in numbered[0][1] else "="
-    left_out: list[int] = []
+    levels, left_out = [result], []
+    unread: list[tuple[int, str]] = []
     for no, line in numbered:
+        if conflicts == "details":
+            tag, sep, value = line.partition(delimiter)
+            parts = _ini_tag(tag).split(".")
+            if sep and all(parts):
+                value = value.split("\t", 1)[0] if delimiter == "\t" else value
+                _set_keeping(levels, parts, _ini_value(value.replace('"', "").strip()))
+            else:
+                unread.append((no, line))
+            continue
         if delimiter == "=":
             tag, sep, value = line.partition("=")
             if not sep:
@@ -289,7 +349,8 @@ def read_ini(path: str | PathLike, *, conflicts: str = "raise") -> MatStruct:
             "%s: %d line(s) left out, their tag is below one that holds a value (first: line %d)",
             p.name, len(left_out), left_out[0],
         )
-    return result
+    _warn_unread(p, unread)
+    return _join_details(levels)
 
 
 # -- load_lvd / load_wcp ---------------------------------------------------------------
@@ -549,7 +610,8 @@ _ACH_RENAMES = (
     ("PerturbationLFM", "PS"),
     ("Perturbation", "PS"),
 )
-_ASSIGNMENT = re.compile(r"([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\s*=\s*(.*)", re.DOTALL)
+# A name may hold more than MATLAB allows in one, e.g. "PSduration[s]" or "file(usedialog)".
+_ASSIGNMENT = re.compile(r"([A-Za-z][^.=]*(?:\.[A-Za-z][^.=]*)*)=\s*(.*)", re.DOTALL)
 
 
 def _parse_literal(text: str) -> Any:
@@ -570,6 +632,22 @@ def _parse_literal(text: str) -> Any:
         raise ValueError(f"cannot interpret value {text!r}")
     values = np.array(table, dtype=np.float64)
     return values[0, 0] if values.size == 1 else values
+
+
+def _ach_assignment(line: str) -> tuple[list[str], Any]:
+    m = _ASSIGNMENT.fullmatch(line)
+    if m is None:
+        raise ValueError("not of the form name = value")
+    return [part.strip() for part in m.group(1).split(".")], _parse_literal(m.group(2))
+
+
+def _below_a_value(root: MatStruct, parts: list[str]) -> bool:
+    node: Any = root
+    for name in parts[:-1]:
+        node = node.get(name)
+        if not isinstance(node, MatStruct):
+            return _is_value(node)
+    return False
 
 
 def parse_ach(path: str | PathLike) -> MatStruct:
@@ -594,7 +672,9 @@ def parse_ach(path: str | PathLike) -> MatStruct:
     -------
     MatStruct
         The fields ``auxrec`` (first; the ``auxrec.*`` lines), any other tags of the file,
-        and ``aux_chans`` (last). ``aux_chans`` is an object array of shape
+        and ``aux_chans`` (last). What the file says about a channel in lines below its label
+        (``auxrec.channel0.description = ...``) is in ``details`` under the same tag
+        (``details.auxrec.channel0.description``), as written. ``aux_chans`` is an object array of shape
         ``[n_channels x 2]``: column 0 the **1-based** channel number (``channel0`` ->
         1, MATLAB's convention for this field), column 1 the (renamed) label. It is built
         from every ``auxrec`` field whose name contains digits, in file order; the digits
@@ -607,7 +687,7 @@ def parse_ach(path: str | PathLike) -> MatStruct:
 
     Notes
     -----
-    Lines that cannot be read as an assignment are skipped with a warning on the
+    Lines that cannot be read as an assignment are skipped with one warning for the file on the
     ``calliopy.io._aux`` logger (blank lines are skipped silently).
 
     Differences from MATLAB
@@ -621,6 +701,8 @@ def parse_ach(path: str | PathLike) -> MatStruct:
       lines, but with a logged warning (MATLAB: silent). Quoted values stay strings
       (``auxrec.scanrate`` is ``"20000"``, as in MATLAB, where ``load_exp`` applies
       ``str2double``). Strings containing ``'`` are kept (MATLAB: failed).
+    * Lines below a label (see ``details``) and names that MATLAB does not allow
+      (``VR_controller.PSduration[s]``) are kept; MATLAB lost them without a message.
     * Numbers are numpy float64 scalars or 2-D float arrays ([1 x N] for ``[1 2 3]``).
     * ``aux_chans`` is an object array in place of a cell array, and the channel number
       is an int (MATLAB: double).
@@ -628,20 +710,24 @@ def parse_ach(path: str | PathLike) -> MatStruct:
       empty ``aux_chans`` and keeps ``auxrec`` as an empty array, as MATLAB had set it.
     """
     p = _file_path(path)
-    pdef = MatStruct(auxrec=_empty_double())
-    for no, line in enumerate(_split_lines(_read_text(p))[1:], start=2):
-        line = line.strip()
+    levels = [pdef := MatStruct(auxrec=_empty_double())]
+    unread: list[tuple[int, str]] = []
+    for no, written in enumerate(_split_lines(_read_text(p))[1:], start=2):
+        written = line = written.strip()
         if not line:
             continue
         for old, new in _ACH_RENAMES:
             line = line.replace(old, new)
-        m = _ASSIGNMENT.fullmatch(line)
         try:
-            if m is None:
-                raise ValueError("not of the form name = value")
-            _set_nested(pdef, m.group(1).split("."), _parse_literal(m.group(2)), strict=False)
-        except ValueError as err:
-            _log.warning("%s, line %d skipped (%s): %r", p.name, no, err, line)
+            name, value = _ach_assignment(line)
+            if _below_a_value(pdef, name):  # a description is no label
+                name, value = _ach_assignment(written)
+        except ValueError:
+            unread.append((no, written))
+            continue
+        _set_keeping(levels, name, value)
+    _join_details(levels)
+    _warn_unread(p, unread)
     rows: list[tuple[Any, Any]] = []
     auxrec = pdef["auxrec"]
     if isinstance(auxrec, MatStruct):

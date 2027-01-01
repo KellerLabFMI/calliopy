@@ -19,6 +19,7 @@ from unprotected import raw_data_open
 
 from calliopy._rates import adata_rates, aux_rates
 from calliopy.app import Site
+from calliopy.app._metafiles import NewMetafile
 from calliopy.app._twophoton import (
     _checked_frame_count,
     _rotate_layers,
@@ -197,7 +198,7 @@ def _registered(site, exp_id, stacks, rows=None):
 
 # ----------------------------------------------------------------------------- ini reading
 def test_ini_with_conflicting_tags_gives_layer_count(tmp_path):
-    """Regression: read_ini rejects pmt.1.hv + pmt.1.hv.set; MATLAB's readini drops that line only."""
+    """Regression: read_ini alone rejects pmt.1.hv + pmt.1.hv.set."""
     ini = tmp_path / "S1-T1_ch525.ini"
     ini.write_text(INI)
     with pytest.raises(ValueError):
@@ -338,6 +339,67 @@ def test_calc_act_exp_equals_core(site, logs):
     with _nullctx():
         calc_act_exp(site, 10)
     assert "already calculated" in logs.text
+
+
+# As the recording programs write them, pyRIS the last three lines too (made up).
+ACH = """[main]
+auxrec.channel0 = "Running"
+auxrec.channel0.values = "[-10:0.1:10]"
+auxrec.channel0.key = ""
+auxrec.channel0.description = "Speed encoded as a virtual position"
+auxrec.channel0.physical_channel = "Dev9/ai0"
+auxrec.channel1 = "FrameGalvo"
+auxrec.channel1.values = "[-10:0.1:10]"
+auxrec.channel1.physical_channel = "Dev9/ai1"
+auxrec.scanrate = "1000"
+VR_controller.file(usedialog) = "Data is not parsed"
+VR_controller.PSrange[s] = "7.000000"
+VR_controller.PSdurations[s] = " 1"
+VR_controller.pyris_flow_gain_interval[s] = "7.000000"
+pyris.problems = ""
+pyris.started = "2026-12-30T10:00:00.000"
+"""
+PYRIS_INI = """name = "525"
+time = "2026-12-30 10:00:00.000"
+piezo.nbrlayers = "2"
+pyris.framerate_per_layer_hz = "12.5"
+pyris.layer_distance_um = "not measured"
+pyris.scan.layer_piezo_v = "0.0 1.5"
+pyris.scan.opto_pulses = "0"
+"""
+
+
+def test_from_the_raw_files_to_a_merged_dataset(tmp_path, site):
+    """With .ach and .ini files that say something below a tag that has a value."""
+    folder = site.raw_data_dir / "usera" / "AA_1"
+    table = {k: np.array(v) for k, v in site.exp_log().items()}
+    table["expgroupcode"][:] = "3"
+    site = Site(site.raw_data_dir, site.adata_dir, exp_log_to_sqlite(table, tmp_path / "with_code.sqlite"))
+    with raw_data_open():
+        for stack in (10, 11, 20):
+            (folder / f"S1-T{stack}.ach").write_text(ACH)
+        (folder / "S1-T20_ch525.ini").write_text(PYRIS_INI)
+    for exp in (10, 20):
+        update_mat(register_bin_exp(site, exp), {"ROIs": _rois()})
+        calc_act_exp(site, exp)
+    handler, logger = _Logs(), logging.getLogger("calliopy.io._aux")
+    logger.addHandler(handler)
+    try:
+        new = NewMetafile(site, "PRA")
+        new.read([3])
+        new.align(lambda name, known: None)
+        types, channels = new.suggested()
+        made = new.generate(types, channels)
+        new.name = "PRA_M0001.h5"
+        new.save(made, "a test")
+    finally:
+        logger.removeHandler(handler)
+    assert handler.messages == []
+    saved = load_mat(site.adata_dir / "_metaData" / new.name)["proj_meta"]
+    rd = _items(saved)[0].rd
+    assert rd.shape == (NL, 2)
+    for r, n in zip(rd.T.ravel(), (NF, NF, NF // 2, NF // 2), strict=True):
+        assert r.act.shape == (3, n) and r.Running.dtype == np.float32 and r.Running.size == n and float(np.ravel(r.frame_rate_hz)[0]) == 12.5
 
 
 def test_a_cell_that_is_not_there_has_no_activity(site):

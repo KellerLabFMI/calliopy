@@ -445,7 +445,7 @@ def open_recording(
             layers = nbr_piezo_layers
             if layers is None:
                 ini = p.with_suffix(".ini")
-                piezo = read_ini(ini, conflicts="matlab").get("piezo") if ini.is_file() else None
+                piezo = read_ini(ini, conflicts="details").get("piezo") if ini.is_file() else None
                 layers = int(np.ravel(piezo["nbrlayers"])[0]) if piezo is not None and "nbrlayers" in piezo else 1
             loaded = load_bin(p, layers)
         except (OSError, ValueError) as err:

@@ -377,8 +377,6 @@ def register_bin_exp(site: Site, exp_id: int, *, reg_on_ch: int = 1, missing: st
     -----------------------
     - Locations come from ``site``; the adata file is found by name only
       (``Adata-S1-T<exp_id>.h5``; MATLAB's ``find_adata_file`` also finds other names).
-    - The ``.ini`` file is read as MATLAB's ``readini`` reads it also when
-      :func:`calliopy.io.read_ini` rejects it (conflicting tags).
     - The registration check figure is saved only when ``check_figure_dir`` is given,
       under that folder (MATLAB: a fixed sub-folder of the adata root).
     - ``missing`` and ``max_frames`` are additions.
