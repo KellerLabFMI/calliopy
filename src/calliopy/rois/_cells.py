@@ -12,10 +12,12 @@ Distances (``diameter``) are in units of the height of a pixel.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
 import scipy.ndimage as ndi
+from scipy import fft
 
 from ._cell_net import CELL, RAYS, network
 
@@ -56,11 +58,25 @@ def _even(image: np.ndarray, pixel: float) -> np.ndarray:
     return ndi.map_coordinates(im, np.meshgrid(np.arange(im.shape[0]), columns, indexing="ij"), order=1, mode="nearest")
 
 
+@lru_cache(64)
+def _damping(n: int, sigma: float) -> np.ndarray:
+    """What a Gaussian filter, cut off at 4 sigma like scipy's, leaves of each cosine over ``n`` pixels."""
+    k = np.arange(-int(4 * sigma + 0.5), int(4 * sigma + 0.5) + 1)
+    weight = np.exp(-0.5 * (k / sigma) ** 2)
+    return np.cos(np.pi * np.arange(n)[:, None] * k / n) @ (weight / weight.sum())
+
+
+def _smooth(image: np.ndarray, sigma: np.ndarray) -> np.ndarray:
+    """The same as ``scipy.ndimage.gaussian_filter``, by cosine transforms: several times quicker for a wide filter."""
+    rows, columns = (_damping(n, float(s)) for n, s in zip(image.shape, sigma, strict=True))
+    return fft.idctn(fft.dctn(image) * rows[:, None] * columns)
+
+
 def normalise(image: np.ndarray, diameter: float, pixel: float = 1.0) -> np.ndarray:
     """The image without slow changes of brightness, and with the same contrast everywhere."""
     size = np.array([1, 1 / pixel]) * diameter
-    x = image - ndi.gaussian_filter(image, 1.2 * size)
-    return x / np.sqrt(ndi.gaussian_filter(x * x, 2.5 * size) + 1e-9 * image.var() + 1e-12)
+    x = image - _smooth(np.asarray(image, float), 1.2 * size)
+    return x / np.sqrt(np.maximum(_smooth(x * x, 2.5 * size), 0) + 1e-9 * image.var() + 1e-12)
 
 
 def mixture(images: Sequence[np.ndarray], diameter: float, pixel: float = 1.0) -> np.ndarray:
@@ -194,6 +210,8 @@ def outline_at(image: np.ndarray | Sequence[np.ndarray], row: float, column: flo
                taken: np.ndarray | None = None, valid: np.ndarray | None = None) -> np.ndarray:
     """The cell at a place of an image, or of several images of the same place together, as 0-based ``(n, 2)`` pixels. Pixels that are ``taken`` or not ``valid`` are left out.
 
+    The first image, the mean image, counts three times as much as each of the others: it shows the edge of most cells best, and the activity
+    map still helps with cells that only stand out there.
     The outline is searched around the place and once more around the middle of what was found, so the place need not be exact.
     """
     m = int(6 * diameter)
@@ -201,7 +219,7 @@ def outline_at(image: np.ndarray | Sequence[np.ndarray], row: float, column: flo
     images = [image] if isinstance(image, np.ndarray) else image
     parts = [np.asarray(im)[r0 : int(row) + m + 1, c0 : int(column) + int(m / pixel) + 1] for im in images]
     part = parts[0]
-    n = np.mean([_prepared(p, diameter, pixel) for p in parts], axis=0)
+    n = np.average([_prepared(p, diameter, pixel) for p in parts], axis=0, weights=[3.0] + [1.0] * (len(parts) - 1))
     y, x = np.array([row - r0], float), np.array([(column - c0) * pixel], float)
     for _ in range(2):
         outline = _outlines(n, y, x, diameter)
