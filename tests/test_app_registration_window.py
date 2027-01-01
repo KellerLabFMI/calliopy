@@ -4,6 +4,7 @@ import itertools
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -103,6 +104,27 @@ def test_a_real_movement_is_not_a_jump(site):  # noqa: F811
     assert rc.suggest(site, check).kind == "good"
     check.dx[1][122] -= 8  # of the same movement, one frame in one layer is wrong
     assert rc.suggest(site, check).text.startswith("Layer 2: 1 frame jumps\nSuggested")
+
+
+def test_doubts_about_a_new_registration():
+    rng, plan = np.random.default_rng(1), SimpleNamespace(reliable=True, averaging=0, agreement=[0.7])
+    together = np.cumsum(rng.integers(-1, 2, (1000, 1)), axis=0).astype(float)
+
+    def doubts(dx, *, layers=False, match=((0.5, 0.6), (0.5, 0.6))):
+        new = rc.NewRegistration(dx, [0 * v for v in dx], {}, rc.Averaging(layers, 1), np.array(match), ({}, {}))
+        return rc.doubts(new, plan)
+
+    dx = [together + 4, together + rng.integers(-1, 2, (1000, 1))]  # a layer may lie elsewhere
+    assert doubts(dx) == ""
+    assert "layer 2 fit worse" in doubts(dx, match=((0.5, 0.6), (0.5, 0.5)))
+    dx[1][300:400] += 45
+    assert "10% of the frames" in doubts(dx)
+    assert doubts([together], match=((0.5,), (0.5,))) == ""
+    lost = together.copy()
+    lost[300:400] += 45
+    assert doubts([lost, lost], layers=True) == "100 frames jump"
+    plan.reliable = False
+    assert "70%" in doubts([together])
 
 
 def test_many_real_movements(site, monkeypatch):  # noqa: F811

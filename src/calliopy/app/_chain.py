@@ -5,14 +5,15 @@ list of its own, so steps that a person does in the window count as well, and a 
 
 1. ``register``: all raw files are there (:func:`raw_problem`). It starts at once if the program that copied them has said so
    (:func:`note_copied`), else when they have not changed for a while.
-2. ``judge``: is the registration good? The answer is stored in the adata file. A better two-photon registration is calculated
-   and kept beside the adata file (:func:`suggested`), so that a person can compare the two.
+2. ``judge``: is the registration good? The answer is stored in the adata file. If not, a better two-photon registration is
+   calculated. It replaces one that was made here if it holds up. Else it is kept beside the adata file (:func:`suggested`), so
+   that a person can compare the two.
 3. ``activity``: a person has saved ROIs.
 4. ``check``: the adata file against the raw data.
 
 Between them a person is needed for the ROIs, and where the program finds something wrong (:func:`to_check`). Nothing that a
-person has saved is replaced, an adata file that calliopy has not made itself is left alone, and a registration changes only
-when a person saves another one.
+person has saved is replaced, an adata file that calliopy has not made itself is left alone, and a registration that a person has
+made changes only when a person saves another one.
 
 :func:`run_chain` does one round over a list of experiments. It keeps a small file for each of them in the folder
 :data:`FOLDER` of the adata root. Several computers can do this at the same time.
@@ -293,8 +294,18 @@ def _register(site: Site, exp_id: int) -> None:
     _dispatch.register_exp(site, exp_id)
 
 
+def _made_by_itself(path: Path) -> bool:
+    """Whether the registration in an adata file is the first one of :func:`run_chain`, and nobody has selected ROIs on it yet."""
+    history = read_history(path)
+    entry = history[_registration_entry(history)]
+    return bool(entry["settings"].get("automatic")) and entry["step"].startswith("Register ") and not _rois(Adata(path))
+
+
 def _judge(site: Site, exp_id: int) -> None:
-    """Judge a registration, and calculate a better two-photon one if it is bad."""
+    """Judge a registration, and calculate a better two-photon one if it is bad.
+
+    The better one replaces a registration that :func:`run_chain` has made, if it holds up. One that a person has made stays.
+    """
     path = site.adata_path(exp_id)
     before = file_state(path)
     check = _regcheck.load_check(site, exp_id)
@@ -311,7 +322,15 @@ def _judge(site: Site, exp_id: int) -> None:
             new = _regcheck.register_robust(site, check, found.plan)
             if file_state(path) != before:
                 raise RuntimeError(f"{path.name} was changed during the calculation")
-            _keep_suggestion(site, exp_id, new)
+            doubt = _regcheck.doubts(new, found.plan)
+            if not doubt and _made_by_itself(path):
+                _regcheck.save_registration(path, new)
+                before = file_state(path)
+                kind, text = "good", f"The first registration was not good, and was replaced with the second one.\n{text}"
+            else:
+                _keep_suggestion(site, exp_id, new)
+                if doubt:
+                    text += f"\nThe new one is in doubt too: {doubt}."
     if file_state(path) != before:
         raise RuntimeError(f"{path.name} was changed during the calculation")
     write_adata(path, {VERDICT: MatStruct(verdict=kind, text=text)}, JUDGE, settings={"verdict": kind})

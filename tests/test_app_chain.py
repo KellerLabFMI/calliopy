@@ -24,8 +24,9 @@ from calliopy.io._update import delete_mat_variables
 @pytest.fixture
 def good(monkeypatch):
     """The registration counts as good: the recordings here are too short to be judged."""
-    answer = {"kind": "good", "text": "good"}
-    monkeypatch.setattr(_regcheck, "suggest", lambda *_, **k: _regcheck.Suggestion(answer["kind"], answer["text"], None))
+    plan = SimpleNamespace(reliable=False, averaging=0, agreement=[0.6])
+    answer = {"kind": "good", "text": "good", "plan": plan}
+    monkeypatch.setattr(_regcheck, "suggest", lambda *_, **k: _regcheck.Suggestion(**answer))
     return answer
 
 
@@ -65,21 +66,22 @@ def test_the_whole_chain(site, good):  # noqa: F811
     assert _chain.run_chain(site, [10], quiet=0)[10].step == "done"
 
 
+def _better(site, check, plan, **k):  # noqa: F811
+    from calliopy.app._twophoton import with_shifts
+
+    dx = [d + 1 for d in check.dx]
+    return _regcheck.NewRegistration(dx, check.dy, with_shifts(site, check.exp_id, dx, check.dy, range(check.n_layers)),
+                                     _regcheck.Averaging(True, 5), np.array([[0.5, 0.6], [0.7, 0.8]]),
+                                     ({3: [0.5, 0.6]}, {3: [0.6, 0.8], 7: [0.8, 0.8]}))
+
+
 def test_bad_registration_waits_for_a_person(site, good, monkeypatch):  # noqa: F811
     site.exp_log()["rawdatastatus"][:] = np.nan
     good.update(kind="fix", text="Layer 1: 3 frames jump")
 
-    def better(site, check, plan, **k):
-        from calliopy.app._twophoton import with_shifts
-
-        dx = [d + 1 for d in check.dx]
-        return _regcheck.NewRegistration(dx, check.dy, with_shifts(site, check.exp_id, dx, check.dy, range(check.n_layers)),
-                                         _regcheck.Averaging(True, 5), np.array([[0.5, 0.6], [0.7, 0.8]]),
-                                         ({3: [0.5, 0.6]}, {3: [0.6, 0.8], 7: [0.8, 0.8]}))
-
-    monkeypatch.setattr(_regcheck, "register_robust", better)
+    monkeypatch.setattr(_regcheck, "register_robust", _better)
     found = _chain.run_chain(site, [10], quiet=0)[10]
-    assert found == ("registration", "Layer 1: 3 frames jump")
+    assert found == ("registration", "Layer 1: 3 frames jump\nThe new one is in doubt too: only 60% of the test images give a clear answer.")
     stored = load_mat(site.adata_path(10))
     new = _chain.suggested(site, 10)
     np.testing.assert_array_equal(new.dx[1].ravel(), np.ravel(np.ravel(stored["dx"])[1]) + 1)
@@ -90,6 +92,22 @@ def test_bad_registration_waits_for_a_person(site, good, monkeypatch):  # noqa: 
     # saved by a person: it goes on, and the suggestion is used up
     _regcheck.save_registration(site.adata_path(10), new)
     assert _chain.next_step(site, 10).step == "activity"
+
+
+def test_a_bad_registration_is_replaced(site, good, monkeypatch):  # noqa: F811
+    site.exp_log()["rawdatastatus"][:] = np.nan
+    good.update(kind="fix", text="Layer 1: 3 frames jump")
+    monkeypatch.setattr(_regcheck, "doubts", lambda new, plan: "")
+    monkeypatch.setattr(_regcheck, "register_robust", _better)
+    register_exp(site, 20)  # by a person: it stays
+    before = load_mat(site.adata_path(20))["dx"]
+    assert _chain._made_by_itself(site.adata_path(20)) is False
+    found = _chain.run_chain(site, [10], quiet=0)[10]
+    assert found.step == "cells", found.text
+    assert _chain.suggested(site, 10) is None
+    assert _steps(site, 10) == [("Register two-photon data", True), ("Fix registration, smooth path", True), ("Judge registration", True)]
+    assert "was replaced" in load_mat(site.adata_path(10))[_chain.VERDICT]["text"]
+    np.testing.assert_array_equal(np.ravel(before)[0], np.ravel(load_mat(site.adata_path(20))["dx"])[0])
 
 
 def test_a_person_confirms_a_registration(site, good):  # noqa: F811

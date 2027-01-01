@@ -50,6 +50,7 @@ __all__ = [
     "WidefieldCheck",
     "aligned",
     "averaging_text",
+    "doubts",
     "false_color",
     "find_jumps",
     "from_points",
@@ -378,6 +379,27 @@ def save_registration(path: Path, new: NewRegistration) -> None:
     a = new.averaging
     save_correct_dxdy_results(path, new.images, step="Fix registration, smooth path",
                               settings={"all_layers_together": bool(a.layers), "frames_averaged": a.frames})
+
+
+def doubts(new: NewRegistration, plan: RobustPlan) -> str:
+    """Why a new two-photon registration should not be taken before a person has looked at it; empty if it holds up.
+
+    Nothing here compares it with the old one only: the halves of the images have to agree, the layers, each registered by itself,
+    have to move together, and the images must not fit the template worse than before.
+    """
+    if not plan.reliable:
+        return f"only {plan.agreement[plan.averaging]:.0%} of the test images give a clear answer"
+    worse = [k + 1 for k, (old, now) in enumerate(zip(*new.match, strict=True)) if not now >= old - 0.01]
+    if worse:
+        return f"the images of layer {', '.join(map(str, worse))} fit worse than before"
+    if len(new.dx) == 1 or new.averaging.layers:  # no layers to compare
+        jumps = find_jumps(new.dx, new.dy, jump_limit(new.dx, new.dy)).any(axis=0)
+        return f"{jumps.sum()} frames jump" if jumps.mean() > MANY_JUMPS else ""
+    moves = np.stack([np.hstack([x, y]) for x, y in zip(new.dx, new.dy, strict=True)])  # [layers x frames x 2]
+    moves = moves - np.median(moves, axis=1, keepdims=True)
+    apart = np.stack([np.abs(m - np.median(np.delete(moves, k, axis=0), axis=0)).max(axis=1) for k, m in enumerate(moves)])
+    part = (apart > OFF).mean(axis=1).max()
+    return f"the layers do not move together in {part:.0%} of the frames" if part > MANY_OFF else ""
 
 
 # ---------------------------------------------------------------------------------- images of the recording
