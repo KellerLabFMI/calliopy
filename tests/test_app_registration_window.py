@@ -431,3 +431,19 @@ def test_widefield_registration_stops_when_asked():
     image = blobs(96, 112, seed=3)
     with pytest.raises(Stopped):
         rc.register_again(rc.WidPair("", "a", "b", image, image, np.eye(3), "", np.nan), stop=lambda: True)
+
+
+def test_light_is_evened_out_quickly():
+    """A large image: with a full 2-D convolution this took seconds, in which the window did not respond."""
+    import time
+
+    y, x = np.mgrid[:1080, :1080]
+    image = (1000 * (1 + x / 1080) * (1 + 0.1 * np.sin(y / 3))).astype(np.uint16)
+    pair = rc.WidPair("", "a", "b", image, image, np.eye(3), "", np.nan)
+    start = time.perf_counter()
+    fixed, moving = rc.aligned(pair, None)
+    assert time.perf_counter() - start < 1.5
+    inside = fixed[60:-60, 60:-60]
+    assert abs(inside[:, 0].mean() - inside[:, -1].mean()) < 0.01 and 0.05 < inside[:, 0].std() < 0.09  # the slope is gone, the lines are not
+    np.testing.assert_array_equal(fixed, moving)
+    assert np.all(rc._even_out(np.zeros((30, 30)), 5) == 1)

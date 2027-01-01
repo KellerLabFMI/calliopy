@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
+from scipy.ndimage import uniform_filter
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
@@ -32,7 +33,6 @@ from ..twophoton._streaming import BinFrames
 from ..viewers import save_manual_registration
 from ..widefield import compute_tform, compute_tform_manual, registration_similarity, warp_image
 from ..widefield._frames import shift_data
-from ..widefield._registration import _local_normalise
 from ._session import text_of
 from ._site import Site
 from ._twophoton import has_roi_activity, open_raw, with_shifts
@@ -476,14 +476,20 @@ def save_candidate(path: Path, suffix: str, new: Candidate) -> None:
                              registration_type=new.kind)
 
 
+def _even_out(image: np.ndarray, size: int) -> np.ndarray:
+    """An image divided by its mean in squares of ``size`` pixels, 1 where that is 0."""
+    mean = uniform_filter(image, size, mode="nearest")
+    return np.divide(image, mean, out=np.ones_like(image), where=mean > 0)
+
+
 def aligned(pair: WidPair, tform: np.ndarray | None, *, vessels: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """The fixed image and the moving one after ``tform`` (None: as recorded). ``vessels``: both divided by their local
-    mean, which evens out the light, so that the vessels can be compared. That takes seconds for large images: not for the GUI thread."""
+    mean, which evens out the light, so that the vessels can be compared. For the screen only: the registration has its own."""
     fixed, moving = pair.fixed.astype(np.float64), pair.moving.astype(np.float64)
     if vessels:
         if pair.even is None:
             size = max(3, int(mround(min(fixed.shape) / 20)))
-            pair.even = tuple(np.nan_to_num(_local_normalise(i, size), nan=1.0, posinf=1.0) for i in (fixed, moving))
+            pair.even = _even_out(fixed, size), _even_out(moving, size)
         fixed, moving = pair.even
     return fixed, moving if tform is None else warp_image(moving, tform, fixed.shape)
 
