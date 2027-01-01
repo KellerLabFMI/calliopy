@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import struct
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -23,7 +24,9 @@ from calliopy.io import MatStruct
 from calliopy.widefield._registration import (
     SIMILARITY_THRESHOLD,
     StackAlignmentError,
+    _bin_range,
     _local_normalise,
+    _MattesLevel,
     compute_tform,
     compute_tform_manual,
     crop_margins,
@@ -583,3 +586,47 @@ def test_register_wid_trace_imaging(tmp_path):
     assert ad.registration_parameters.status == "ORIGIN"
     with pytest.raises(ValueError):
         register_wid([roi, tmp_path / "x.wid"])
+
+
+def _mutual_information(fixed, moving, p, factor, centre, length, nb):
+    """Mattes mutual information, one pixel after the other, with B-spline weights."""
+    (flo, fsize), (mlo, msize) = _bin_range(fixed, nb), _bin_range(moving, nb)
+    theta, s, tx, ty = p[0], 1 + p[1], p[2] * length, p[3] * length
+    joint = np.zeros((nb, nb + 1))
+    for (row, col), value in np.ndenumerate(fixed):
+        dx, dy = col * factor - centre[0] - tx, row * factor - centre[1] - ty
+        x = (centre[0] + (np.cos(theta) * dx + np.sin(theta) * dy) / s) / factor
+        y = (centre[1] + (-np.sin(theta) * dx + np.cos(theta) * dy) / s) / factor
+        if not (np.isfinite(value) and 0 <= x <= moving.shape[1] - 1 and 0 <= y <= moving.shape[0] - 1):
+            continue
+        at = scipy.ndimage.map_coordinates(moving, [[y], [x]], order=1, prefilter=False)[0]
+        if np.isfinite(at):
+            f = int(np.clip((value - flo) / fsize + 2, 2, nb - 3))
+            place = (at - mlo) / msize + 2
+            for k in range(int(place) - 1, int(place) + 3):
+                t = abs(place - k)
+                joint[f, k] += (4 - 6 * t**2 + 3 * t**3) / 6 if t < 1 else max(2 - t, 0) ** 3 / 6
+    joint /= joint.sum()
+    pf, pm = joint.sum(1, keepdims=True), joint.sum(0, keepdims=True)
+    nz = joint > 0
+    return -np.sum(joint[nz] * np.log((joint / np.where(pf * pm > 0, pf * pm, 1))[nz]))
+
+
+@pytest.mark.parametrize("finite", [True, False])
+@pytest.mark.parametrize("p", [(0.0, 0.0, 0.0, 0.0), (0.02, -0.03, 0.1, -0.05)])
+def test_mutual_information_matches_the_definition(monkeypatch, p, finite):
+    rng = np.random.default_rng(5)
+    fixed = scipy.ndimage.gaussian_filter(rng.normal(size=(30, 36)), 1.5)
+    moving = scipy.ndimage.gaussian_filter(rng.normal(size=(33, 31)), 1.5) + 0.5
+    if not finite:
+        fixed[2:5, 7] = np.nan
+        moving[10, 12:15] = np.inf
+    args = (2, (35.0, 29.0), 36.0, 20)
+    expected = _mutual_information(fixed, moving, p, *args)
+    one = _MattesLevel(fixed, moving, *args)(p)
+    assert one == pytest.approx(expected, rel=1e-10)
+    monkeypatch.setattr(_MattesLevel, "_BLOCK", 200)  # blocks of a few rows, with and without threads
+    blocks = _MattesLevel(fixed, moving, *args)(p)
+    assert blocks == pytest.approx(expected, rel=1e-10)
+    with ThreadPoolExecutor(3) as pool:
+        assert _MattesLevel(fixed, moving, *args, pool)(p) == blocks
