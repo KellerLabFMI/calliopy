@@ -2,7 +2,7 @@
 
 For every second pixel it says how likely this is the middle of a cell, and how far the edge of the cell is in 16 directions (the idea of
 StarDist, Schmidt et al. 2018). It is a small U-Net: four levels, each with half the resolution of the one before, two
-convolutions at each level on the way down and up. ``tools/cell_model.py`` trains it and writes ``cell_net.npz``.
+convolutions at each level on the way down and up. ``tools/cell_training.py`` trains it and writes ``cell_net.npz``.
 """
 
 from __future__ import annotations
