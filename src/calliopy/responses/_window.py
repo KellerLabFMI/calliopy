@@ -51,6 +51,23 @@ _FEW = 5  # an event that is rarer is not shown at first
 _AXIS = 64
 _EDGE = 7  # pixels above and below a plot, so that the numbers at its ends are whole
 _TICK_MS = 50
+_KEYS = (  # the keys, what they do, and the cells they go on by; 0 is the help
+    (("Down", "Right"), "Next cell, in the order of the heat maps", 1),
+    (("Up", "Left"), "Previous cell", -1),
+    (("PgDown",), "10 cells on", 10),
+    (("PgUp",), "10 cells back", -10),
+    (("F1",), "This help", 0),
+)
+_KEY_NAMES = {"Down or Right": "↓ or →", "Up or Left": "↑ or ←", "PgDown": "Page down", "PgUp": "Page up"}
+_MOUSE = (
+    ("Click the name of an event", "Sort the cells by their response to it"),
+    ("Click a row of a heat map", "Show this cell"),
+    ("Click a row under \"Events\"", "Go to this event in the recording"),
+    ("Click a cell in \"Where it is\"", "Show this cell"),
+    ("Turn the wheel over the recording", "Show a shorter or longer part of it"),
+    ("Drag the recording", "Move through the time"),
+    ("Turn the wheel, or drag, in \"Where it is\"", "Zoom and move the image"),
+)
 _ROI_PIXELS = 20  # of a widefield ROI in "Where it is"
 _AS_IN_FILE, _BY_AREA = "As in the file", "By area"
 _SIGNALS = {"act": "Activity", "act_fissa": "Activity without neuropil", "spks": "Spikes"}
@@ -251,6 +268,27 @@ def _outline(labels: np.ndarray, width: int = 1) -> np.ndarray:
     return (out & (labels >= 0))[width:-width, width:-width]
 
 
+class _Help(qt.Window):
+    """What the keys and the mouse do."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__("Help: Cell responses", parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(*[SIZE["gap"]] * 4)
+        layout.setSpacing(SIZE["gap"])
+        for title, lines in (("Keys", [(" or ".join(keys), what) for keys, what, _ in _KEYS]), ("Mouse", _MOUSE)):
+            panel, grid = Panel(title), QGridLayout()
+            grid.setHorizontalSpacing(3 * SIZE["gap"])
+            grid.setColumnStretch(1, 1)
+            for i, (how, what) in enumerate(lines):
+                grid.addWidget(qt.label(_KEY_NAMES.get(how, how), ""), i, 0)
+                grid.addWidget(qt.label(what), i, 1)
+            panel.body.addLayout(grid)
+            layout.addWidget(panel)
+        layout.addWidget(qt.button("Close", self.close), 0, Qt.AlignmentFlag.AlignRight)
+        QShortcut(QKeySequence("Esc"), self, self.close)
+
+
 class ResponsesWindow(qt.Window):
     """See :mod:`calliopy.responses`."""
 
@@ -277,13 +315,15 @@ class ResponsesWindow(qt.Window):
         self._cell_wanted: Cell | None = None
         self._cell_reading: tuple[Cell, str, Future] | None = None
         self._drawn = 0.0
+        self.help: _Help | None = None
         self._stale = False
         self._build()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(_TICK_MS)
-        for key, step in ((Qt.Key.Key_Down, 1), (Qt.Key.Key_Up, -1), (Qt.Key.Key_Right, 1), (Qt.Key.Key_Left, -1), (Qt.Key.Key_PageDown, 10), (Qt.Key.Key_PageUp, -10)):
-            QShortcut(QKeySequence(key), self, lambda s=step: self.step(s))
+        for keys, _, step in _KEYS:
+            for key in keys:
+                QShortcut(QKeySequence(key), self, lambda s=step: self.step(s) if s else self.show_help())
 
     # ------------------------------------------------------------------ layout
     def _build(self) -> None:
@@ -320,6 +360,10 @@ class ResponsesWindow(qt.Window):
                 box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # the arrow keys are for the cells
                 box.picked.connect(lambda _, b=box: self._picked(b))
         line.addStretch(1)
+        self.help_button = qt.button("Help", self.show_help, "quiet")
+        self.help_button.setToolTip("What the keys and the mouse do (F1)")
+        self.help_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        line.addWidget(self.help_button)
         self.status = StatusDot("active", "Opening")
         line.addWidget(self.status)
         self.scale = _Plot(False)
@@ -458,6 +502,13 @@ class ResponsesWindow(qt.Window):
         if self._cell_reading is None and self._cell_wanted is not None:
             cell, self._cell_wanted = self._cell_wanted, None
             self._cell_reading = cell, self.signal, self._cell_pool.submit(self.data.read_cell, cell, self.signal)
+
+    # ------------------------------------------------------------------ help
+    def show_help(self) -> None:
+        """A window of its own, which can stay open beside this one."""
+        if self.help is None or not self.help.exists():
+            self.help = _Help(self)
+        self.help.raise_window()
 
     # ------------------------------------------------------------------ choices
     def _site_name(self, rec: Recording) -> str:
