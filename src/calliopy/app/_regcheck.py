@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
+from scipy.ndimage import uniform_filter
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
@@ -27,11 +28,11 @@ from ..twophoton import (
     robust_shifts,
     save_correct_dxdy_results,
 )
+from ..twophoton._robust import Stopped
 from ..twophoton._streaming import BinFrames
 from ..viewers import save_manual_registration
 from ..widefield import compute_tform, compute_tform_manual, registration_similarity, warp_image
 from ..widefield._frames import shift_data
-from ..widefield._registration import _local_normalise
 from ._session import text_of
 from ._site import Site
 from ._twophoton import has_roi_activity, open_raw, with_shifts
@@ -150,6 +151,8 @@ class WidPair:
     tform: np.ndarray
     status: str
     similarity: float
+    even: tuple[np.ndarray, np.ndarray] | None = None
+    """``fixed`` and ``moving`` with the light evened out, once :func:`aligned` has calculated them."""
 
 
 @dataclass
@@ -439,16 +442,19 @@ class Candidate(NamedTuple):
     frac_boundary: float
 
 
-def register_again(pair: WidPair) -> Candidate:
+def register_again(pair: WidPair, *, stop: Callable[[], bool] = lambda: False) -> Candidate:
     """Register the two images automatically in several ways, and return the one after which they are most alike.
 
     The outer 10, 20 or 30 % of the image are left out at each side, which helps if the border is dark or the head bar is in the
     image, and it begins at no shift, as MATLAB does, or at the shift that fits best (phase correlation), which finds shifts of more
-    than about 5 pixels. The images are in the adata files: no raw data are read.
+    than about 5 pixels. The images are in the adata files: no raw data are read. ``stop`` is asked before each way; if it says
+    so, this raises ``Stopped``.
     """
     found = []
     for frac in (0.1, 0.2, 0.3):
         for large_shift in (True, False):
+            if stop():
+                raise Stopped
             tform = compute_tform(pair.moving, pair.fixed, frac_boundary=frac, initialize_translation=large_shift).tform
             found.append((registration_similarity(pair.moving, pair.fixed, tform, 0.2), -frac, large_shift, tform))
     _, frac, _, tform = max(found, key=lambda f: f[:3])
@@ -470,13 +476,21 @@ def save_candidate(path: Path, suffix: str, new: Candidate) -> None:
                              registration_type=new.kind)
 
 
+def _even_out(image: np.ndarray, size: int) -> np.ndarray:
+    """An image divided by its mean in squares of ``size`` pixels, 1 where that is 0."""
+    mean = uniform_filter(image, size, mode="nearest")
+    return np.divide(image, mean, out=np.ones_like(image), where=mean > 0)
+
+
 def aligned(pair: WidPair, tform: np.ndarray | None, *, vessels: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """The fixed image and the moving one after ``tform`` (None: as recorded). ``vessels``: both divided by their local
-    mean, which evens out the light, so that the vessels can be compared."""
+    mean, which evens out the light, so that the vessels can be compared. For the screen only: the registration has its own."""
     fixed, moving = pair.fixed.astype(np.float64), pair.moving.astype(np.float64)
     if vessels:
-        size = max(3, int(mround(min(fixed.shape) / 20)))
-        fixed, moving = (np.nan_to_num(_local_normalise(i, size), nan=1.0, posinf=1.0) for i in (fixed, moving))
+        if pair.even is None:
+            size = max(3, int(mround(min(fixed.shape) / 20)))
+            pair.even = _even_out(fixed, size), _even_out(moving, size)
+        fixed, moving = pair.even
     return fixed, moving if tform is None else warp_image(moving, tform, fixed.shape)
 
 
