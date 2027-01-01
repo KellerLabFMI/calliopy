@@ -44,7 +44,20 @@ def other(folder, code, kill_after=None) -> subprocess.Popen:
         time.sleep(kill_after)
         p.kill()
         p.wait(30)
+        released(folder)
     return p
+
+
+def released(folder) -> None:
+    """Return when the files of a killed calliopy are free. On Windows they can be held for a moment longer: the system takes its
+    time to unlock them, and the Python of an environment is a launcher whose own process can end after it."""
+    (held,) = folder.glob("*.open")
+    for _ in range(300):
+        with open(held, "ab") as file:
+            if _crash._lock(file):
+                return
+        time.sleep(0.1)
+    raise AssertionError("still held")
 
 
 def test_a_window_that_stood_still_and_was_closed(tmp_path):
@@ -78,6 +91,7 @@ def test_closed_as_usual_or_still_open(tmp_path):
     finally:
         p.kill()
         p.wait(30)
+    released(tmp_path)
     assert len(left_over(tmp_path)) == 1
 
 
