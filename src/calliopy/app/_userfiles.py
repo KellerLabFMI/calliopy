@@ -29,7 +29,7 @@ from typing import Any
 
 from .. import __version__
 
-__all__ = ["ACTION", "LINE", "UserFiles", "folder_name", "line_of"]
+__all__ = ["ACTION", "LINE", "UserFiles", "add_left", "folder_name", "line_of"]
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,21 @@ def _replace(file: Path, data: bytes) -> None:
     finally:
         with contextlib.suppress(OSError):
             new.unlink(missing_ok=True)
+
+
+def add_left(local: str | os.PathLike, user: str, process: str, entry: dict[str, Any], **common: Any) -> None:
+    """Add an entry to the log of a process that has ended on this computer. :class:`UserFiles` copies it at its next start."""
+    computer = socket.gethostname().partition(".")[0].lower()
+    file = Path(local) / folder_name(user) / "logs" / f"{entry['time'][:10]}_{computer}_{process}.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with open(file, "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":  # the process ended within a line
+                f.write(b"\n")
+        f.write((json.dumps({**entry, "user": user, "computer": computer, **common}, ensure_ascii=False) + "\n").encode("utf-8"))
+    ended = time.time() - LEFT_S - 1  # nobody writes into it any more: it need not wait
+    os.utime(file, (ended, ended))
 
 
 class UserFiles:

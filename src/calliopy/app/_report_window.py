@@ -29,7 +29,7 @@ class ReportWindow(qt.Window):
         self.kind_box = qt.Choice(["A problem", "A request"])
         self.kind_box.picked.connect(lambda _: self.on_kind())
         self.lab_box = QCheckBox("Concerns the lab's settings, not calliopy")
-        self.lab_box.setChecked(bool(self.lab) and win.last_problem is not None and report.of_the_lab(win.last_problem.error))
+        self.lab_box.setChecked(bool(self.lab) and win.last_problem is not None and win.last_problem.of_the_lab)
         self.lab_box.toggled.connect(lambda _: self.show_hint())
         self.hint = qt.label(wrap=True)
         self.title, self.text = qt.Line(), qt.text_area()
