@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +17,7 @@ from typing import Any
 import numpy as np
 import pyqtgraph
 from matplotlib.path import Path as Polygon
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -62,6 +61,7 @@ from ..labstyle import (
     set_kind,
 )
 from . import _persist, _site
+from ._beside import WorkWindow
 from ._site import LIKELY, SiteCells
 
 __all__ = ["SiteWindow"]
@@ -398,7 +398,7 @@ class _Rows(QScrollArea):
             self.resized.emit()
 
 
-class SiteWindow(qt.Window):
+class SiteWindow(WorkWindow):
     """Select the cells of a site and follow them over its days; see the text of the module.
 
     ``files``: ``(ExpID, path)`` of the site's adata files in the order of time. ``shown``: the ExpID to start with.
@@ -410,9 +410,8 @@ class SiteWindow(qt.Window):
                  write: Callable[[Path, Any, str], Any] | None = None,
                  may_save: Callable[[list[int]], bool] = lambda _: True, seen: Seen | None = None,
                  saved: Callable[[str], None] = lambda _: None):
-        super().__init__("RoiQuest")
+        super().__init__("RoiQuest", threaded)
         self.dialogs = dialogs if dialogs is not None else qt.Dialogs(self)
-        self.threaded = threaded
         self.backups: dict[Path, Path] = {}  # a copy of a file while it is written
         self.write = write if write is not None else self._write
         self.may_save, self.seen, self.saved = may_save, seen, saved
@@ -432,12 +431,7 @@ class SiteWindow(qt.Window):
         self._middles: dict[tuple[int, int], np.ndarray] = {}  # key and day: what the small image shows stays, only the outline moves
         self._images: dict[tuple[int, int, int, str], np.ndarray] = {}
         self._levels: dict[tuple[int, int, int, str], tuple[float, float]] = {}
-        self._pool = ThreadPoolExecutor(1, "roi-site")
-        self._waiting: list[tuple[Future, Callable[[Any], None], str, Callable[[], None]]] = []
         self._build()
-        self._timer = QTimer(self)
-        self._timer.setInterval(40)
-        self._timer.timeout.connect(self.poll)
         self._timer.start()
         self.fit(1600, 980)
         self.show()
@@ -659,38 +653,6 @@ class SiteWindow(qt.Window):
         panel.body.addWidget(self.scroll, 1)
         return panel
 
-    # ------------------------------------------------------------------ work beside the window
-    def work(self, fn: Callable[[], Any], done: Callable[[Any], None], what: str, over: Callable[[], None] = lambda: None) -> None:
-        """Run ``fn`` in a thread, then ``over()``, and ``done(result)`` if there was no error, here."""
-        if not self.threaded:
-            try:
-                result = fn()
-            except Exception as err:  # noqa: BLE001 - shown
-                over()
-                self.problem(what, err)
-            else:
-                over()
-                done(result)
-            return
-        self._waiting.append((self._pool.submit(fn), done, what, over))
-        self.state.set_status("active", what)
-
-    def poll(self) -> None:
-        for job in [j for j in self._waiting if j[0].done()]:
-            self._waiting.remove(job)
-            future, done, what, over = job
-            over()
-            if (err := future.exception()) is not None:
-                self.problem(what, err)
-            else:
-                done(future.result())
-        self.show_state()
-
-    def problem(self, what: str, err: Exception | str) -> None:
-        """An error that stays until it is acknowledged."""
-        log.error("ROIs, %s: %s", what, err, exc_info=err if isinstance(err, Exception) else None)
-        self.problems.add(f"{what}: {err}")
-
     def show_state(self) -> None:
         if self._waiting:
             self.state.set_status("active", self._waiting[0][2])
@@ -738,8 +700,7 @@ class SiteWindow(qt.Window):
             if answer not in ("Save", "Do not save") or (answer == "Save" and self.site.unsaved):
                 event.ignore()
                 return
-        self._timer.stop()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self.stop_work()
         if self.actiquest is not None and self.actiquest.exists():
             self.actiquest.close()
         super().closeEvent(event)

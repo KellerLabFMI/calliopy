@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from calliopy.io import MatFile, MatlabObject, load_mat
+from calliopy.io._mat import load_without
 from calliopy.rois import (
     Roi,
     adjust_img_contrast,
@@ -86,6 +87,11 @@ def var_names(path: Path) -> set[str]:
         return set(mf.keys())
 
 
+def is_activity(field: str) -> bool:
+    """Whether a field of a ROI holds its activity, which takes long to read."""
+    return field.startswith("activity")
+
+
 def _has_var(names: set[str], name: str) -> bool:
     """``utils.mIsField``: case-insensitive test."""
     return any(n.lower() == name.lower() for n in names)
@@ -131,7 +137,7 @@ def tform_matrix(value) -> np.ndarray | None:
 # ---------------------------------------------------------------------------------------
 # getInfoFromAData
 # ---------------------------------------------------------------------------------------
-def get_info_from_adata(s: RoiQuestSession, path: Path) -> None:
+def get_info_from_adata(s: RoiQuestSession, path: Path, *, places_only: bool = False) -> None:
     """Fill the session from an adata file, MATLAB ``clbk.getInfoFromAData``.
 
     Widefield files (``first_frame`` or ``first_frame_ch525``) give one image per channel
@@ -140,6 +146,8 @@ def get_info_from_adata(s: RoiQuestSession, path: Path) -> None:
     ``act_map`` per Z layer, the ROIs (:class:`calliopy.rois.Roi`), ``ROItrans`` and the
     valid area from ``dx``/``dy``. The images are kept raw here (``imgs``); see
     :func:`prepare_display_images`.
+
+    ``places_only``: of a widefield file neither the activity of the ROIs nor the filtered image, which take long.
     """
     path = Path(path)
     if not path.is_file():
@@ -161,7 +169,9 @@ def get_info_from_adata(s: RoiQuestSession, path: Path) -> None:
         wanted = [n for n in ("first_frame", "first_frame_ch525", "first_frame_ch610",
                               "tform_ch_map", "tform_ch525", "tform_ch610", "ROIs",
                               "ROItemplate_parameters") if n in names]
-        m = load_mat(path, wanted)
+        m = load_mat(path, [n for n in wanted if n != "ROIs"] if places_only else wanted)
+        if places_only and "ROIs" in names:
+            m["ROIs"], _ = load_without(path, "ROIs", is_activity)
         if is_wf1:
             s.template = [np.asarray(m["first_frame"], dtype=np.float64)]
         else:
@@ -197,7 +207,8 @@ def get_info_from_adata(s: RoiQuestSession, path: Path) -> None:
         s.imgs = [[], []]
         for t in s.template:
             s.imgs[0].append(t)
-            s.imgs[1].append(filter_template(t, s.filter_win_size, s.filter_type))
+            if not places_only:
+                s.imgs[1].append(filter_template(t, s.filter_win_size, s.filter_type))
     else:
         wanted = [_var(names, n) for n in ("ROIs", "ROItrans") if _has_var(names, n)]
         m = load_mat(path, ["template", "act_map", "dx", "dy", *wanted])
