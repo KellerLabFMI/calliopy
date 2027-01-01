@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-__all__ = ["ACTIVITY", "STRUCTURAL", "Channel", "channel_choices", "channels_of_row", "channels_text", "recorded"]
+__all__ = ["ACTIVITY", "STRUCTURAL", "Channel", "channel_choices", "channel_labels", "channels_of_row", "channels_text", "recorded"]
 
 ACTIVITY, STRUCTURAL = "activity", "structural"
 DEFAULT = "ch525"
@@ -47,6 +47,13 @@ def channels_of_row(row: Mapping[str, Any]) -> tuple[Channel, ...] | None:
     if "channels" not in row:
         return None
     return tuple(Channel(str(c["channel"]), str(c["type"])) for c in row["channels"] or ())
+
+
+def channel_labels(row: Mapping[str, Any]) -> dict[str, str]:
+    """What else an exp group code says about its channels, for people: ``{'ch525': 'GCaMP8m, in Cux2, by Cux2-Cre'}``."""
+    found = {str(c["channel"]): ", ".join(word + str(c[key]) for key, word in (("indicator", ""), ("celltype", "in "), ("labeledby", "by "))
+                                          if c.get(key)) for c in row.get("channels") or ()}
+    return {name: text for name, text in found.items() if text}
 
 
 def says(channels: Sequence[Channel] | None, names: Iterable[str]) -> bool:

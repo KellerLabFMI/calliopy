@@ -269,7 +269,7 @@ def run_register_widefield_exp_manual(adata_path: str | PathLike, origin_adata_p
     refpoints
         ``[4 x 2]`` points of an earlier call for the ``e`` key (MATLAB ``rp``).
     block, parent, dialogs
-        As :func:`run_cell_browser`.
+        As for :func:`run_stack_aligner`.
 
     Returns
     -------

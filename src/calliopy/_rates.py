@@ -65,7 +65,7 @@ def same_aux_rate(files: Iterable[str | os.PathLike]) -> float:
 def stated_layer_rate(ini_file: Path) -> float | None:
     """Frames/s of one layer that the ``.ini`` file of a two-photon recording states, if it does."""
     try:
-        return float(np.ravel(read_ini(ini_file, conflicts="matlab")["pyris"]["framerate_per_layer_hz"])[0])
+        return float(np.ravel(read_ini(ini_file, conflicts="details")["pyris"]["framerate_per_layer_hz"])[0])
     except (OSError, KeyError, IndexError, TypeError, ValueError):
         return None
 

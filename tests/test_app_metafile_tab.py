@@ -1,6 +1,7 @@
 """calliopy.app: the Metafile tab. The ExpLog and what saves in it are made up; metafiles are real files."""
 
 import hashlib
+import json
 
 import numpy as np
 import pytest
@@ -23,7 +24,7 @@ from calliopy.app._metafiles import (
     next_dataset_name,
     save_summary,
 )
-from calliopy.io import MatStruct, load_metafile, save_mat
+from calliopy.io import MatStruct, load_mat, load_metafile, save_mat
 
 ROW = {"metadataname": "PRA_1_meta.mat", "projectid": "PRA", "description": "Known\nexperiment", "recordinglocation": "V1",
        "stimulationlocation": None, "paradigm": "loops", "marker": "PV"}
@@ -233,7 +234,7 @@ def raw_site(tmp_path, fakes):  # noqa: F811
     for stack, names in zip(table["stackid"], (["Running", "Shutter", "Lick"], ["Running", "Shutter", "Licks"])):
         write_lvd(folder / f"S1-T{stack}.lvd", np.vstack([np.linspace(0, 4, 400)] * 3))
         write_ach(folder / f"S1-T{stack}.ach", names)
-    for name in ("S1-T30.eye", "S1-T30.vid", "S1-T30.bin", "S1-T30.wid-DELETE"):  # files are looked for by ExpID
+    for name in ("S1-T30.eye", "S1-T30.vid"):  # files are looked for by ExpID
         (folder / name).write_bytes(b"")
     client = Client(table)
     return Site(tmp_path / "raw", tmp_path / "adata", connection=client, saves=Saves(client))
@@ -263,10 +264,12 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert not errors(tab.win), tab.win.dialogs.calls
     assert asked[0][1][0].items == ["PRA-003   (2 experiments)"]
     assert [(r.exp_id, r.mouse, r.code, r.comment) for r in asked[1]] == [(10, "AA_1", "PRA-003", "c10"), (30, "AA_1", "PRA-003", "c30")]
-    text, (types, channels), _, entry = asked[2]
-    assert ".vid" in text and ".vid" not in types.items and types.items == [".ach", ".bin", ".eye", ".lvd"]
-    assert types.chosen == [".ach", ".eye", ".lvd"] and entry == "What is this file for?"
+    text, (types, channels), check, entry = asked[2]
+    assert "behavior only" in text and "every 10th sample" in check and entry == "Purpose of this merged data file:"
+    assert types.items == [".ach", ".eye", ".lvd", ".vid"] and types.chosen == [".ach", ".lvd"]
+    assert types.fixed == {".ach": "always needed", ".lvd": "always needed", ".eye": "only with imaging data", ".vid": "not used"}
     assert channels.items == ["Running", "Shutter", "Lick"] and channels.chosen == ["Running", "Lick"]
+    assert channels.fixed == {"Shutter": "nothing to analyze"}
     folder = raw_site.adata_dir / "_metaData"
     made = load_metafile(folder / "PRA_M0001.h5")
     assert raw_site.saves.names == {str(made[0, 0].uuid): "PRA_M0001.h5"}
@@ -274,15 +277,105 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert (folder / "pm_info" / "PRA_M0001.txt").is_file()
     assert (tab.selected.name, tab.selected.state) == ("PRA_M0001.h5", "described")
     assert tab.selected.text == "PRA_M0001.h5 - code PRA-003, 1 mouse, 2 experiments - Do they run?" and tab.selected.text in tab.list.texts()
-    assert tab._text().startswith("Do they run?\n\nExp group codes: PRA-003\nMice: 1 (AA_1)\nExperiments: 2 (10, 30)\n\n---")
+    text = tab.description.toPlainText()
+    assert tab.purpose.text() == "Do they run?" and tab.description.isReadOnly() and not tab.by_hand.isVisibleTo(tab)
+    assert text.startswith("Behavior recordings of 1 mouse\nProject PRA, 1 site, 2 experiments\n\nExp group codes: PRA-003\n")
+    assert text.endswith("\nMice: 1 (AA_1)\nExperiments: 2 (10, 30)") and "Data: Running, Running_smoothed, Lick" in text
+    assert tab._text() == f"Do they run?\n\n{text}"
+    form = raw_site.saves.forms[-1][0]
+    assert (form["expgroupcodes"], form["expids"], form["leftout"]) == (["3"], [10, 30], [])
+    inside = load_mat(folder / "PRA_M0001.h5")
+    facts = json.loads(inside["facts"])
+    assert inside["description"] == f"Do they run?\n\n{text}"
+    assert facts["purpose"]["value"] == "Do they run?" and facts["recordings.30"]["value"]["mouse"] == "AA_1"
+    assert all(f["source"] and f["confirmed_by"] is None for f in facts.values())
     assert [dry_run for _, dry_run in raw_site.saves.forms] == [True, False]  # checked before the long calculation
 
-    (_, _, text, kind), = [c for c in tab.win.dialogs.calls if c[0] == "msgbox"]  # the .eye file is empty
-    assert kind == "warn" and ".eye: ExpID 10, 30" in text and ".ton" not in text
+    assert not tab.win.dialogs.kinds("msgbox")
 
     before = (folder / "PRA_M0001.h5").stat().st_mtime_ns  # the same again is another file
     tab.on_new()
     assert (folder / "PRA_M0002.h5").is_file() and (folder / "PRA_M0001.h5").stat().st_mtime_ns == before
+
+
+def test_a_camera_file_without_values_is_named(open_tab, raw_site, monkeypatch):
+    tab = open_tab(raw_site)
+    answer_all(tab)
+    monkeypatch.setattr(NewMetafile, "type_choices", lambda self: ([".ach", ".eye", ".lvd"], {}))
+    tab.on_new()
+    (_, _, text, kind), = tab.win.dialogs.kinds("msgbox")
+    assert kind == "warn" and ".eye: ExpID 10, 30" in text and ".ton" not in text
+
+
+def stages(monkeypatch, **of):
+    """Stages of the experiments, ``e10="..."``; the others have their activity."""
+    monkeypatch.setattr("calliopy.app._metafiles.Stages.read",
+                        lambda self, root, folders, leave=(): [(e, of.get(f"e{e}", "activity calculated")) for e in folders])
+
+
+def raw_files(site, *names):
+    with raw_data_open():
+        for name in names:
+            (site.raw_data_folder(10) / name).write_bytes(b"")
+
+
+def test_what_can_be_chosen(raw_site, monkeypatch):
+    stages(monkeypatch)
+    raw_files(raw_site, *(f"S1-T{e}{end}" for e in (10, 30) for end in ("_ch525.ini", "_ch525.bin", ".eye")),
+              "S1-T10.vrd", "S1-T30_times.csv", "S1-T10.ton", "S1-T10.wid-DELETE")
+    new = NewMetafile(raw_site, "PRA")
+    new.read([3])
+    chosen, fixed = new.type_choices()
+    assert new.has_images and not new.blocked and not new.incomplete
+    assert chosen == [".ach", ".eye", ".lvd", ".ton", "525.ini"]
+    assert fixed == {".ach": "always needed", ".lvd": "always needed", "525.ini": "always needed", "525.bin": "images are not included",
+                     ".vrd": "missing for ExpID 30", ".vid": "not used", "times.csv": "not used"}
+    new.channels = ["Running", "FrameGalvo", "Frame galvo", "Shutter", "TonotopyID", "Something new", "Stim"]
+    assert new.channel_choices() == (["Running"], {
+        "FrameGalvo": "nothing to analyze", "Frame galvo": "nothing to analyze", "Shutter": "nothing to analyze",
+        "TonotopyID": "no processing step yet", "Something new": "no processing step yet", "Stim": "no processing step yet"})
+    new.project = "APC"  # a project with its own rules for stimulation
+    assert "Stim" in new.channel_choices()[0]
+
+
+@pytest.mark.parametrize("files, of, blocked, incomplete", [
+    (["S1-T10_ch525.ini"], {}, {30: "no imaging data, unlike others"}, {}),
+    (["S1-T10_ch525.bin"], {}, {10: "there are images, but no .ini or .wii file", 30: "no imaging data, unlike others"}, {}),
+    (["S1-T10_ch525.ini", "S1-T30.wii"], {}, {30: "widefield, while most others are two-photon"}, {}),
+    (["S1-T10_ch525.ini", "S1-T30_ch525.ini"], {"e10": "not registered", "e30": "ROIs selected"},
+     {10: "not registered"}, {30: "activity has to be calculated"}),
+    (["S1-T10.wii", "S1-T30.wii"], {"e10": "registered", "e30": "ROIs selected"},
+     {10: "no ROIs", 30: "activity has to be calculated"}, {}),
+])
+def test_experiments_that_miss_a_step(raw_site, monkeypatch, files, of, blocked, incomplete):
+    stages(monkeypatch, **of)
+    raw_files(raw_site, *files)
+    new = NewMetafile(raw_site, "PRA")
+    new.read([3])
+    assert (new.blocked, new.incomplete) == (blocked, incomplete)
+
+
+def test_a_missing_aux_file(raw_site):
+    with raw_data_open():
+        (raw_site.raw_data_folder(10) / "S1-T34.lvd").unlink()
+    new = NewMetafile(raw_site, "PRA")
+    new.read([3])
+    assert new.blocked_text() == ["ExpID 10: S1-T34.lvd missing"]
+
+
+def test_go_on_without_what_is_not_ready(open_tab, raw_site, monkeypatch):
+    stages(monkeypatch, e10="not registered", e30="registered")
+    raw_files(raw_site, "S1-T10_ch525.ini", "S1-T30_ch525.ini")
+    tab = open_tab(raw_site)
+    asked, given = [], []
+    answer_all(tab)
+    tab.ask_experiments = lambda *args: (given.append(args[4]), [10, 30] if len(given) == 1 else args[4])[1]
+    first = tab.ask
+    tab.ask = lambda *args: first(*args) if len(args) == 4 else asked.append(args)
+    tab.on_new()
+    assert "ExpID 10: not registered" in tab.win.dialogs.kinds("msgbox")[0][2] and given == [None, [30]]
+    (_, _, text, _, check, _), = asked  # closed there
+    assert "ExpID 30: no ROIs" in text and check == "" and raw_site.saves.forms == []
 
 
 def test_only_the_chosen_experiments(open_tab, tmp_path, fakes):  # noqa: F811
@@ -333,11 +426,28 @@ def test_a_code_without_a_chosen_experiment(open_tab, raw_site):
         new.read([3, 4], [30])
 
 
-def test_no_file_without_saying_what_for(open_tab, raw_site):
-    tab = open_tab(raw_site)
+def test_what_it_is_for_can_be_said_later(open_tab, raw_site):
+    tab = open_tab(raw_site, q={"Describe metafile": "Save"})
     answer_all(tab, "  ")
     tab.on_new()
-    assert raw_site.saves.forms == [] and not (raw_site.adata_dir / "_metaData").exists()
+    assert tab.selected.text == "PRA_M0001.h5 - code PRA-003, 1 mouse, 2 experiments"
+    written = tab._text()
+    assert tab.purpose.text() == "" and written.startswith("Behavior recordings of 1 mouse\n")
+    tab.purpose.set_text(" Do they  run? ")
+    tab.on_save()
+    assert raw_site.saves.forms[-1][0]["description"] == f"Do they run?\n\n{written}"
+    assert tab.purpose.text() == "Do they run?" and tab.selected.text.endswith(" - Do they run?")
+    tab.purpose.set_text("")
+    tab.on_save()
+    assert tab._text() == written
+
+
+def test_the_sentence_has_a_limit(open_tab, raw_site, monkeypatch):
+    monkeypatch.setattr(NewMetafile, "generate", lambda *args: pytest.fail("calculated"))
+    tab = open_tab(raw_site)
+    answer_all(tab, "x" * 501)
+    tab.on_new()
+    assert "can have 500 characters" in errors(tab.win)[-1] and raw_site.saves.forms == []
 
 
 def test_a_refusal_comes_before_the_calculation(open_tab, raw_site, monkeypatch):
@@ -378,11 +488,11 @@ def test_a_merged_dataset_that_cannot_be_saved_is_not_lost(open_tab, raw_site, m
     answer_all(tab)
     real, tries = NewMetafile.save, []
 
-    def save(self, proj_meta):
+    def save(self, proj_meta, purpose):
         tries.append((self.name, proj_meta))
         if len(tries) == 1:
             raise OSError("the server is away")
-        real(self, proj_meta)
+        real(self, proj_meta, purpose)
 
     monkeypatch.setattr(NewMetafile, "save", save)
     tab.on_new()
@@ -391,12 +501,13 @@ def test_a_merged_dataset_that_cannot_be_saved_is_not_lost(open_tab, raw_site, m
     assert sum(r["metadataname"].startswith("PRA_M") for r in raw_site.connection.meta) == 1
 
 
-def test_the_imaging_channels_of_the_experiments(raw_site):
+def test_the_imaging_channels_of_the_experiments(raw_site, monkeypatch):
     """Exp 10 (stack 34) has two channels, exp 30 has images without a channel in their name."""
     folder = raw_site.raw_data_folder(10)
     with raw_data_open():
-        for channel in ("ch525", "ch610"):
-            (folder / f"S1-T34_{channel}.wid").write_bytes(b"")
+        for name in ("S1-T34_ch525.wid", "S1-T34_ch610.wid", "S1-T10.wii", "S1-T30.wid", "S1-T30.wii"):
+            (folder / name).write_bytes(b"")
+    stages(monkeypatch)
     said = {"code": "3", "projectid": "PRA", "description": "x", "defined": 1, "experiments": 2, "channels": None}
     raw_site.connection.exp_group_codes = lambda project: [said]
     new = NewMetafile(raw_site, "PRA")
@@ -439,8 +550,10 @@ def test_names_and_contents():
 def test_a_long_description_is_cut_where_it_can_be(raw_site):
     new = NewMetafile(raw_site, "PRA")
     new.read([3])
-    assert new.description("why\nso", "-" * 6000).endswith("Experiments: 2 (10, 30)")
-    assert new.description("why\nso", "summary").startswith("why so\n\n")
+    whole = new.description("why\nso")
+    assert whole.startswith("why so\n\nRecordings of 1 mouse\n") and whole.endswith("Experiments: 2 (10, 30)")
+    short = new.description("why", most=640)
+    assert short.endswith("\nMice: 1\nExperiments: 2") and contents(short).experiments == 2
 
 
 def test_ask_choices(open_tab, site):
@@ -449,16 +562,18 @@ def test_ask_choices(open_tab, site):
 
     def press():
         top = QApplication.activeModalWidget()
-        first, second = top.findChildren(qt.TextList)
+        first, second = top.findChildren(qt.TickList)
         ok = next(b for b in top.findChildren(QPushButton) if b.text() == "Continue")
         seen.append((first.chosen(), second.chosen(), ok.isEnabled()))
-        first.topLevelItem(1).setSelected(True)
-        top.findChild(QCheckBox).click()
+        boxes = {b.text(): b for b in top.findChildren(QCheckBox)}
+        assert not boxes["x   (why)"].isEnabled()
+        first.everything.click()  # all but what is fixed
+        boxes["check"].click()
         top.findChild(qt.Line).set_text("abc")
         ok.click()
 
     QTimer.singleShot(50, press)
-    answer = ask_choices(win, "Q", "Which?", [Choice("a", ["x", "y"]), Choice("b", ["z"], ["z"], needed=False)], "check", "entry")
+    answer = ask_choices(win, "Q", "Which?", [Choice("a", ["x", "y"], fixed={"x": "why"}), Choice("b", ["z"], ["z"], needed=False)], "check", "entry")
     assert seen == [([], [0], False)] and answer == ([["y"], ["z"]], True, "abc")
 
 
@@ -604,3 +719,26 @@ def test_an_explog_without_deletion(open_tab, site):
     tab = open_tab(site)
     pick(tab, "PRA_1_meta.mat")
     assert not tab.delete_button.isEnabled() and not tab.history.text()
+
+
+def test_cell_responses_of_the_selected_file(open_tab, site, monkeypatch):
+    opened = []
+
+    class Program:
+        stdin = property(lambda self: self)
+
+        def poll(self):
+            return None
+
+        def close(self):
+            opened.append("closed")
+
+    monkeypatch.setattr("calliopy.app._metafile_tab.launch_responses", lambda path: (opened.append(path), Program())[1])
+    tab = open_tab(site)
+    pick(tab, "PRA_1_meta.mat")
+    tab.responses_button.click()
+    assert opened == [site.adata_dir / "_metaData" / "PRA_1_meta.mat"]
+    pick(tab, "PRA_9_meta.mat")
+    assert not tab.responses_button.isEnabled()  # there is no file
+    tab.win.close()
+    assert opened[1:] == ["closed"]

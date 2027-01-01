@@ -9,26 +9,29 @@ Differences from MATLAB
 -----------------------
 - The text of a new entry is there as soon as the metafile is selected (MATLAB has the button "Doc." for it).
 - The list shows the metafiles of one project, which is chosen above it; MATLAB lists those of all projects of the user.
-- Nothing is analyzed here, so the buttons "Load" and "Cell browser" are gone.
+- In place of "Load" and "Cell browser" there is "Cell responses" (:mod:`calliopy.responses`), which reads the file itself.
 - A new metafile is called a merged dataset, and is made for the chosen project. People choose exp group
-  codes and then single experiments (MATLAB takes a filtered ExpLog for that), and have to say what the file is for.
+  codes and then single experiments (MATLAB takes a filtered ExpLog for that), and can say what the file is for.
+- calliopy writes what is in it (:mod:`calliopy.app._describe`). People can change only the sentence above it.
 - Its name is ``<project>_M<number>.h5`` with the next number of the project, so no file is ever replaced. The
   function ``create_merged_dataset`` of ``Site.saves`` gives the number and saves the description.
 - It gets the fields of the experiments (Project tab) in place of the columns of the MetaInfo Excel table, and the
   question for the files says which are not filled in.
 - A metafile can be deleted with a reason (``delete_metafile`` of ``Site.saves``). Its entry in the ExpLog stays, and deleted ones
   can be shown. One that a posting or a paper uses is locked.
+- What goes into a file is ticked. What it needs, and what cannot or should not go in (images, shutter and frame signals, channels
+  without a processing step), is gray and says why. Experiments that miss a step, such as the registration, are named before the
+  file is made. Keeping every 10th sample is offered only without imaging data.
 - The list says when experiments got one of the codes of a merged dataset after it was made.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QButtonGroup,
     QCheckBox,
     QDialog,
@@ -40,8 +43,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
-from ..labstyle import SIZE, Panel
+from ..labstyle import SIZE, Panel, set_kind
+from ..responses import launch_responses
 from ._code_dialogs import ask_experiments
+from ._describe import split_description
 from ._metafiles import (
     DELETED,
     DELETED_BUT_THERE,
@@ -57,6 +62,7 @@ from ._metafiles import (
     delete_metafile,
     first_description,
     list_metafiles,
+    metafile_dir,
     projects_to_read,
     without_video,
 )
@@ -72,19 +78,24 @@ log = logging.getLogger(__name__)
 _STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_FILE: ("no file", "idle"),
            DELETED: ("deleted", "idle"), DELETED_BUT_THERE: ("deleted, file still there", "warning")}
 _TITLES = dict(zip(PLACES, ("Recording location", "Stimulation location", "Paradigm", "Marker")))
+_PURPOSE = "Purpose of this merged data file:"
+_DOWNSAMPLE = "Keep only every 10th sample of the aux channels"
 _CANCEL, _AGAIN, _NEW_CHANNEL = "Cancel", "Try again", "A new channel"
 
 
 class Choice:
-    """A list in :func:`ask_choices`: ``title``, ``items``, the ``chosen`` items to begin with, ``needed``: at least one."""
+    """A list in :func:`ask_choices`: ``title``, ``items``, the ``chosen`` items to begin with, ``needed``: at least one,
+    ``fixed``: the reason for each item that stays as it is, chosen or not."""
 
-    def __init__(self, title: str, items: Sequence[str], chosen: Sequence[str] = (), needed: bool = True):
+    def __init__(self, title: str, items: Sequence[str], chosen: Sequence[str] = (), needed: bool = True,
+                 fixed: Mapping[str, str] | None = None):
         self.title, self.items, self.chosen, self.needed = title, list(items), list(chosen), needed
+        self.fixed = dict(fixed or {})
 
 
 def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choice], check: str = "",
                 entry: str = "") -> tuple[list[list[str]], bool, str] | None:
-    """Ask with one window: lists with several choices, a check box and a line of text, which cannot stay empty.
+    """Ask with one window: lists of items to tick, a check box and a line of text, which can stay empty.
 
     None if it was closed.
     """
@@ -97,14 +108,14 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
     columns.setSpacing(SIZE["gap"])
     boxes = []
     for choice in lists:
-        box = qt.TextList(several=True)
-        box.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # each click adds or takes away
-        box.fill(choice.items)
+        box = qt.TickList()
+        box.fill(choice.items, {i: choice.fixed[item] for i, item in enumerate(choice.items) if item in choice.fixed})
         box.choose([i for i, item in enumerate(choice.items) if item in choice.chosen])
         columns.addLayout(qt.field(choice.title, box))
         boxes.append(box)
     layout.addLayout(columns, 1)
     checked, typed = QCheckBox(check), qt.Line()
+    typed.setPlaceholderText("Optional")
     if check:
         layout.addWidget(checked)
     if entry:
@@ -120,15 +131,12 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
         return [[c.items[i] for i in b.chosen()] for c, b in zip(lists, boxes)]
 
     def update():
-        ok.setEnabled(not any(c.needed and c.items and not picked for c, picked in zip(lists, chosen()))
-                      and (not entry or bool(typed.text().strip())))
-
-    typed.textChanged.connect(update)
+        ok.setEnabled(not any(c.needed and c.items and not picked for c, picked in zip(lists, chosen())))
 
     for box in boxes:
-        box.itemSelectionChanged.connect(update)
+        box.changed.connect(update)
     update()
-    top.resize(max(420, 320 * len(lists)), 480)
+    top.resize(max(520, 460 * len(lists)), 520)
     return (chosen(), checked.isChecked(), typed.text()) if top.exec() == QDialog.DialogCode.Accepted else None
 
 
@@ -198,6 +206,7 @@ class MetafileTab(QWidget):
         self.user = ""  # user whose metafiles are in the list
         self._data_project = ""  # project of the Data tab when it was last taken over
         self._begun = ""  # description that a new entry began with
+        self._written = ""  # the part of the description that calliopy wrote
         self.ask: Callable[..., Any] = ask_choices
         self.ask_experiments: Callable[..., Any] = ask_experiments
         self.ask_reason: Callable[..., Any] = ask_reason
@@ -210,11 +219,12 @@ class MetafileTab(QWidget):
         self.list.changed.connect(self.on_select)
         self.new_button = qt.button("New merged dataset", self.on_new)
         self.delete_button = qt.button("Delete", self.on_delete, "danger")
+        self.responses_button = qt.button("Cell responses", self.on_responses)
         self.show_deleted = QCheckBox("Show deleted")
         self.show_deleted.toggled.connect(self.on_show_deleted)
         left.body.addWidget(self.list, 1)
         left.body.addWidget(self.show_deleted)
-        left.body.addLayout(qt.row(self.new_button, self.delete_button))
+        left.body.addLayout(qt.row(self.new_button, self.responses_button, self.delete_button))
 
         form = Panel("Description")
         self.boxes = {"projectid": qt.Choice(), **{key: qt.Choice(free=True) for key in _TITLES}}
@@ -224,11 +234,20 @@ class MetafileTab(QWidget):
             grid.addLayout(qt.field(text, self.boxes[key]), *divmod(i, 3))
         for column in range(3):
             grid.setColumnStretch(column, 1)
-        form.body.addLayout(grid)
+        self.by_hand = QWidget()  # only for files that people describe themselves
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.by_hand.setLayout(grid)
+        self.by_itself = QWidget()  # only for merged datasets, whose description calliopy has written
+        self.purpose = qt.Line()
+        line = qt.field(_PURPOSE, self.purpose)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.by_itself.setLayout(line)
         self.description = qt.text_area(wrap=False)  # the lines of a summary are long
+        set_kind(self.description, "log")  # its columns need letters of the same width
         self.history = qt.label("", wrap=True)
-        form.body.addWidget(self.history)
-        form.body.addWidget(qt.label("Description"))
+        self.heading = qt.label()
+        for widget in (self.history, self.by_hand, self.by_itself, self.heading):
+            form.body.addWidget(widget)
         form.body.addWidget(self.description, 1)
         self.save_button = qt.button("Save", self.on_save, "primary")
         form.body.addLayout(qt.row(self.save_button))
@@ -377,7 +396,14 @@ class MetafileTab(QWidget):
         new = file is not None and file.state == NOT_DESCRIBED
         self._say_history()
         self._begun = first_description(self.site, file.name) if new else ""
-        self._write(self._begun if new else file.values["description"] if file else "")
+        text = self._begun if new else file.values["description"] if file else ""
+        purpose, self._written = split_description(text) if not new else ("", "")
+        self.by_hand.setVisible(not self._written)
+        self.by_itself.setVisible(bool(self._written))
+        self.heading.setText("What is in it (written by calliopy)" if self._written else "Description")
+        self.purpose.set_text(purpose if self._written else "")
+        self.description.setReadOnly(bool(self._written))
+        self._write(self._written or text)
         self.update_state()
 
     def _say_history(self) -> None:
@@ -389,6 +415,9 @@ class MetafileTab(QWidget):
         self.description.setPlainText(text.replace("\r\n", "\n"))
 
     def _text(self) -> str:
+        """The whole description."""
+        if self._written:
+            return "\n\n".join(filter(None, [" ".join(self.purpose.text().split()), self._written]))
         return self.description.toPlainText().strip()
 
     # ------------------------------------------------------------------ save
@@ -398,12 +427,26 @@ class MetafileTab(QWidget):
         usable = not win.busy and not win.explog_problem and win.session.user != SELECT_USER
         gone = file is not None and file.state in (DELETED, DELETED_BUT_THERE)
         ok = usable and file is not None and not gone and bool(self.site.save_function("describe_metafile"))
-        for widget in (*self.boxes.values(), self.description, self.save_button):
+        for widget in (*self.boxes.values(), self.purpose, self.save_button):
             widget.setEnabled(ok)
+        self.description.setEnabled(ok or bool(self._written))  # what calliopy wrote can always be read and copied
         self.project_box.setEnabled(usable and bool(self.found.projects))
         self.delete_button.setEnabled(usable and file is not None and file.state in (DESCRIBED, DELETED_BUT_THERE) and not file.locked
                                       and bool(self.site.save_function("delete_metafile")))
+        self.responses_button.setEnabled(file is not None and file.state in (DESCRIBED, NOT_DESCRIBED))
         self.new_button.setEnabled(usable and bool(self.project))
+
+    # ------------------------------------------------------------------ cells
+    def on_responses(self) -> None:
+        """Show what the cells of the selected file respond to, in a program of its own."""
+        file = self.selected
+        if file is None:
+            return
+        win = self.win
+        viewer = win._guard(lambda: launch_responses(metafile_dir(self.site) / file.name), "Cell responses")
+        if viewer:
+            win.viewers = [v for v in win.viewers if v.poll() is None] + [viewer]
+            log.info("Cell responses: %s", file.name)
 
     def on_save(self) -> None:
         """MATLAB ``MetaSaveButtonPushed``."""
@@ -476,7 +519,9 @@ class MetafileTab(QWidget):
             answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Exp group codes", list(items))])
             if not answer:
                 return
-            codes, chosen = [items[i] for i in answer[0][0]], None
+            ask_which(new, [items[i] for i in answer[0][0]], None)
+
+        def ask_which(new: NewMetafile, codes: list[float], chosen: Sequence[int] | None):
             while True:
                 chosen = self.ask_experiments(self.win, title, "Which of these experiments should be in the merged dataset? "
                                               "All are selected, take out what does not belong.", new.experiments(codes), chosen)
@@ -487,7 +532,19 @@ class MetafileTab(QWidget):
                     break
                 text = f"None of the chosen experiments has the code {' or '.join(without)}. Choose one, or start again without this code."
                 self.win.dialogs.msgbox(title, text, "warn")
-            self.win.run_job("Look at the raw files", lambda: (new.read(codes, chosen), new)[1], ask_files, note=False)
+            self.win.run_job("Look at the raw files", lambda: (new.read(codes, chosen), new)[1], lambda _: check(new, codes), note=False)
+
+        def check(new: NewMetafile, codes: list[float]):
+            self.win.status.setText("")
+            if self.win.in_jobs(title, new.exp_ids):
+                return
+            if new.blocked:
+                text = "These experiments cannot be in the merged dataset as they are now:\n\n" + "\n".join(new.blocked_text())
+                self.win.dialogs.msgbox(title, text + "\n\nThey are not ticked in the list that follows. Go on without them, or cancel and "
+                                        "do the missing steps first.", "warn")
+                ask_which(new, codes, [e for e in new.exp_ids if e not in new.blocked])
+            else:
+                ask_files(new)
 
         def ask_channel(name, known):
             i = self.win.dialogs.listdlg(title, f'Channel "{name}" is not in all experiments. Which one is it?', [_NEW_CHANNEL, *known])
@@ -496,26 +553,24 @@ class MetafileTab(QWidget):
             return i - 1 if i else None
 
         def ask_files(new: NewMetafile):
-            self.win.status.setText("")
-            if self.win.in_jobs(title, new.exp_ids):
-                return
             try:
                 new.align(ask_channel)
             except _Stopped:
                 return
-            files, channels = new.suggested()
-            text = "What should be in the merged dataset? The images themselves (.bin, .wid) are usually left out."
-            if new.not_read:
-                text += f"\n\nLeft out, because nothing from them goes into a merged dataset yet: {', '.join(new.not_read)}"
+            (files, fixed_files), (channels, fixed_channels) = new.type_choices(), new.channel_choices()
+            text = "What should be in the merged dataset? What is gray cannot be changed."
+            if not new.has_images:
+                text += "\n\nNone of the experiments has imaging data, so this will be a dataset of behavior only."
+            if new.incomplete:
+                text += "\n\nThese experiments have no activity in it:\n" + "\n".join(new.incomplete_text())
             if empty := new.not_filled_in():
                 text += "\n\nThese fields are not filled in for all experiments and stay empty there. The Project tab has them:\n"
                 text += "\n".join(empty)
-            lists = [Choice("Types of files", new.file_types, files)]
+            lists = [Choice("Types of files", new.file_types, files, needed=False, fixed=fixed_files)]
             if new.channels:
-                lists.append(Choice("Aux channels", new.channels, channels, needed=False))
-            answer = self.ask(self.win, title, text, lists, "Without images: keep only every 10th sample of the aux channels",
-                              "What is this file for?")
-            if not answer or not answer[2].strip():
+                lists.append(Choice("Aux channels", new.channels, channels, needed=False, fixed=fixed_channels))
+            answer = self.ask(self.win, title, text, lists, "" if new.has_images else _DOWNSAMPLE, _PURPOSE)
+            if not answer:
                 return
             (files, *rest), downsample, purpose = answer
 
@@ -535,7 +590,7 @@ class MetafileTab(QWidget):
                         raise RuntimeError("; ".join(report.errors) or "it got no name")
                     for line in report.warnings:
                         log.warning(line)
-                new.save(proj_meta)
+                new.save(proj_meta, purpose)
 
             def saved(_):
                 self.win.status.setText("")

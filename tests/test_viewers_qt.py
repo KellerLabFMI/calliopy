@@ -10,18 +10,15 @@ import numpy as np
 import pytest
 from matplotlib.backend_bases import KeyEvent, MouseEvent
 from PySide6.QtWidgets import QTabWidget
-from qt_helpers import process
-from test_viewers import _check_raw, _frame, _rois_cell, _stacks, make_proj_meta, make_wf_adata
+from test_viewers import _check_raw, _frame, _rois_cell, _stacks, make_wf_adata
 
 from calliopy.io import load_mat, save_mat
 from calliopy.viewers import (
-    run_cell_browser,
     run_register_widefield_exp_manual,
     run_stack_aligner,
     run_tpi_alignment_visualize,
     run_wid_alignment_visualize,
 )
-from calliopy.viewers._common import read_mat_variable
 from calliopy.viewers._qt_common import split_key
 from calliopy.widefield import similarity_matrix, warp_image
 
@@ -81,40 +78,6 @@ def test_split_key():
     assert split_key("ctrl+shift+right") == ("right", ("control", "shift"))
     assert split_key("a") == ("a", ())
     assert split_key(None) == ("", ())
-
-
-def test_cell_browser_window(windows, tmp_path):
-    d = FakeDialogs({"Save CB annotations": str(tmp_path / "cb-cba.mat")})
-    w = run_cell_browser(make_proj_meta(), block=False, dialogs=d)
-    windows.append(w)
-    s = w.session
-    assert w.windowTitle() == "PRJ_A1"
-    assert w.texts["cell"].text() == "1 / 3 - layer 1 - 1"
-    key(w, "right")
-    assert s.cell == 1 and w.texts["cell"].text().startswith("2 / 3")
-    key(w, "alt+right")
-    assert s.site == 1 and w.texts["animal"].text() == "M2"
-    key(w, "alt+left")
-    assert (s.site, s.cell) == (0, 1)  # site changes keep the closest valid cell
-    w.lists[1].choose([0])
-    w.lists[1].topLevelItem(2).setSelected(True)
-    process()
-    assert s.channels[1] == [0, 2]
-    key(w, " ")
-    assert s.pending_zoom == []
-    click(w, w.view.ax, 300, 2)
-    click(w, w.view.ax, 120, 2)
-    assert s.zoom and w.view.ax.get_xlim() == pytest.approx((120, 300), abs=1)
-    key(w, "s")
-    key(w, "t")
-    assert len([c for c in w.figure_windows.values() if c.exists()]) == 4  # figure 10 + three trav figures
-    key(w, "s")  # figure 10 again: reused, not duplicated
-    assert len([c for c in w.figure_windows.values() if c.exists()]) == 4
-    w.cell_entry.set_text("note")
-    w.commit_cell_annotation()
-    path = w.save()
-    assert path.name == "cb-cba.mat"
-    assert read_mat_variable(path, "params")["cell_annotations"][0, 0, 1] == "note"
 
 
 def test_stack_aligner_window(windows):

@@ -75,6 +75,22 @@ The space bar plays, the arrow keys step by one frame, with Shift by ten.
 
 The files of the recording are never changed.
 
+## See what the cells of a merged dataset respond to
+
+"Cell responses" on the Merged datasets tab opens a window with one heat map for each event in the recordings (stimuli, air puffs,
+start of running, each grating): a row is the average response of one cell or ROI, in the same order everywhere. It also opens by itself:
+
+```
+uv run --all-extras python -m calliopy.responses FILE
+```
+
+- **Order:** a click on the name of an event sorts the cells by their response to it. The order comes from one half of the events and
+  the heat map from the other half, so that noise does not look like a response.
+- **One cell:** a click on a row, or the arrow keys, show its average, each single event, its recording with the behavior, and where it is.
+- **Choices:** site, time point, session, running or sitting, and the signal (activity, activity without neuropil, spikes).
+
+"Help" (F1) lists what the keys and the mouse do. The file is only read. Datasets without cells or ROIs (EEG) are not shown.
+
 ## Develop
 
 ```
@@ -88,9 +104,9 @@ The version is taken from git tags (e.g. tag `v0.1.0` gives version `0.1.0`).
 ## Porting progress
 
 Coverage of calliope (MATLAB, revision r2003) by calliopy, counted in `.m` files and computed
-from `docs/matlab_map.csv`. Last updated: 2026-12-31.
+from `docs/matlab_map.csv`. Last updated: 2027-01-01.
 
-**Overall: 305 of 382 MATLAB files (79.8 %).**
+**Overall: 301 of 382 MATLAB files (78.8 %).**
 
 | Folder | MATLAB files | Ported | Elsewhere | Deferred | Not ported | Not started | Coverage |
 |---|---|---|---|---|---|---|---|
@@ -107,13 +123,13 @@ from `docs/matlab_map.csv`. Last updated: 2026-12-31.
 | `11_TwoPhoton` | 8 | 6 | 0 | 2 | 0 | 0 | 75.0 % |
 | `12_Widefield` | 40 | 28 | 3 | 5 | 4 | 0 | 77.5 % |
 | `13_OII` | 5 | 4 | 0 | 0 | 1 | 0 | 80.0 % |
-| `20_MetaData` | 10 | 9 | 0 | 0 | 1 | 0 | 90.0 % |
+| `20_MetaData` | 10 | 5 | 0 | 0 | 5 | 0 | 50.0 % |
 | `21_Analysis` | 45 | 41 | 1 | 0 | 3 | 0 | 93.3 % |
 | `22_Plotting` | 25 | 10 | 9 | 0 | 6 | 0 | 76.0 % |
 | `23_Prefs` | 4 | 0 | 0 | 0 | 4 | 0 | 0.0 % |
 | `24_ProjMeta` | 15 | 12 | 0 | 2 | 1 | 0 | 80.0 % |
 | repository root | 2 | 0 | 0 | 0 | 1 | 1 | 0.0 % |
-| **Total** | 382 | 284 | 21 | 18 | 54 | 5 | 79.8 % |
+| **Total** | 382 | 280 | 21 | 18 | 58 | 5 | 78.8 % |
 
 - *Ported*: the computation of the file is available in calliopy. Parts that need ExpLog,
   the database or writing adata files may still be deferred; `docs/matlab_map.csv` says which.

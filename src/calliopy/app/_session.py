@@ -18,14 +18,14 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
 from ..explog import exp_log_rows
-from ._channels import DEFAULT, Channel, channels_of_row
+from ._channels import DEFAULT, Channel, channel_labels, channels_of_row
 from ._site import Site
 
 __all__ = [
@@ -120,13 +120,14 @@ class ExpGroupCode(NamedTuple):
     """An exp group code of a project (MATLAB: analysis code). Experiments with the same code are analyzed together,
     including their controls. ``defined``: somebody has said what it stands for, so that it can be given to experiments.
     ``channels``: what its imaging channels are, the primary one first; empty if nobody has said it, None if the ExpLog does not
-    keep it."""
+    keep it. ``labels``: what else is known about its channels, such as the indicator and the labeled cells, by channel."""
 
     code: str
     description: str
     defined: bool
     experiments: int
     channels: tuple[Channel, ...] | None = None
+    labels: Mapping[str, str] | None = None
 
 
 def code_name(project: str, code: str) -> str:
@@ -153,7 +154,7 @@ def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
         rows = list(read(project))
         site.keep_codes(project, rows)
         codes = [ExpGroupCode(str(r["code"]), str(r["description"]) if r["defined"] else "", bool(r["defined"]), int(r["experiments"]),
-                              channels_of_row(r)) for r in rows]
+                              channels_of_row(r), channel_labels(r)) for r in rows]
     else:
         table = site.exp_log_of_project(project)
         used: dict[str, set[int]] = {}

@@ -127,6 +127,7 @@ def test_load_exp_ach_and_ini_with_conflicting_tags(tmp_path, exp_log):
         '[main]\npmt.1.hv = "1"\npmt.1.hv.set = "2"\npiezo.nbrlayers = "1"\n')
     ws = load_exp(501, [".ach", ".lvd", ".ini"], exp_log, raw_data_dir=raw, adata_dir=adir)
     assert dict(ws.ach.auxrec) == {"channel0": "Running", "channel1": "galvo", "scanrate": 1000.0}
+    assert ws.ach.details.auxrec.channel0.physical_channel == "Dev9/ai0"
     assert ws.ach.VR_controller.Feedback == "True"
     assert ws.aux_names == ["velM", "galvo"] and ws.aux_scanrate == 1000
     assert ws.frame_times.size == 16

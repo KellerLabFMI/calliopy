@@ -7,7 +7,7 @@ file has the application, the dialogs and the few widgets that all windows use.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import shiboken6
@@ -233,7 +233,10 @@ class TextList(QTreeWidget):
 
 
 class TickList(QWidget):
-    """A list of lines to tick, with "Select all" above them. For the rest as :class:`TextList`."""
+    """A list of lines to tick, with "Select all" above them. For the rest as :class:`TextList`.
+
+    A line can be fixed: it is gray, keeps its tick or stays without one, and says why.
+    """
 
     changed = Signal()
 
@@ -257,30 +260,41 @@ class TickList(QWidget):
         layout.addWidget(area, 1)
         self.fill([])
 
-    def fill(self, texts: Sequence[str]) -> None:
-        """Show ``texts``, none of them ticked; nothing happens when they are shown already."""
-        if list(texts) == self.texts() and texts:
+    def fill(self, texts: Sequence[str], fixed: Mapping[int, str] | None = None) -> None:
+        """Show ``texts``, none of them ticked; nothing happens when they are shown already.
+
+        ``fixed``: the reason for each row that people cannot change. :meth:`choose` ticks these rows too.
+        """
+        fixed = fixed or {}
+        if list(texts) == self.texts() and texts and not fixed and all(box.isEnabledTo(self) for box in self._boxes):
             return
         for box in self._boxes:
             box.hide()
             box.deleteLater()
         self._boxes = []
         for row, text in enumerate(texts):
-            box = QCheckBox(text.replace("&", "&&"))
+            shown = f"{text}   ({fixed[row]})" if row in fixed else text
+            box = QCheckBox(shown.replace("&", "&&"))
+            box.setEnabled(row not in fixed)
             box.setProperty("line", text)
             box.clicked.connect(self._clicked)
             self._lines.insertWidget(row, box)
             self._boxes.append(box)
         self.everything.setChecked(False)
-        self.everything.setEnabled(bool(texts))
+        self.everything.setEnabled(len(texts) > len(fixed))
+
+    def _all_ticked(self) -> bool:
+        free = [box for box in self._boxes if box.isEnabledTo(self)]
+        return bool(free) and all(box.isChecked() for box in free)
 
     def _clicked(self) -> None:
-        self.everything.setChecked(all(box.isChecked() for box in self._boxes))
+        self.everything.setChecked(self._all_ticked())
         self.changed.emit()
 
     def _all(self, on: bool) -> None:
         for box in self._boxes:
-            box.setChecked(on)
+            if box.isEnabledTo(self):
+                box.setChecked(on)
         self.changed.emit()
 
     def texts(self) -> list[str]:
@@ -293,7 +307,7 @@ class TickList(QWidget):
         """Tick exactly these rows."""
         for row, box in enumerate(self._boxes):
             box.setChecked(row in rows)
-        self.everything.setChecked(bool(self._boxes) and all(box.isChecked() for box in self._boxes))
+        self.everything.setChecked(self._all_ticked())
 
 
 class Choice(QComboBox):

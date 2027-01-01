@@ -15,7 +15,7 @@ from calliopy.behavior import (
     map_eye_data_to_frame_times,
 )
 from calliopy.data import load_exp
-from calliopy.io import MatStruct, save_mat
+from calliopy.io import MatStruct, load_mat, save_mat
 from calliopy.projmeta import generate_proj_meta
 from calliopy.projmeta._struct import struct_array
 from calliopy.twophoton import get_iframe_times
@@ -235,6 +235,15 @@ def test_two_photon_activity_is_calculated_in_double_and_stored_in_single_precis
     assert seen == [np.float64]
     np.testing.assert_allclose(rd.act_raw[0], trace[:, 0], rtol=6e-8)
     np.testing.assert_allclose(rd.spks, (rd.act.astype(float) - 1) * 2, atol=1e-6)
+
+    for end in ("bin", "ini"):  # the .ini file of any primary channel gives the frame times
+        (raw / PI / MOUSE / f"S1-T800_ch525.{end}").rename(raw / PI / MOUSE / f"S1-T800_ch488.{end}")
+    rois_file = adir / PI / MOUSE / "Adata-S1-T800.mat"
+    save_mat(rois_file, {**{k: v for k, v in load_mat(rois_file).items() if not k.startswith("__")}, "fnames": _cell("S1-T800_ch488.bin")})
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log([800], [800]), adata_dir=adir, raw_data_dir=raw, main_channel="ch488",
+                            file_types=["488.ini", ".lvd", ".ach"], chans_to_include=[0])
+    assert rd.frame_times.size == 6
+    np.testing.assert_array_equal(pm[0, 0].rd[0, 0].frame_times, rd.frame_times)
 
 
 def test_owl_and_one_roi(tmp_path, fakes):
