@@ -400,7 +400,8 @@ def _rank_image(stack: np.ndarray) -> np.ndarray:
 
 
 def _transform_ch(roi: RoiWf, tform_ch_map, *, red2green: bool) -> RoiWf:
-    from calliopy.widefield import transform_points, warp_image
+    from calliopy.widefield import transform_points
+    from calliopy.widefield._templates import _warp_mask_nonzero
 
     if np.size(roi.indices) == 0:
         return roi
@@ -417,12 +418,12 @@ def _transform_ch(roi: RoiWf, tform_ch_map, *, red2green: bool) -> RoiWf:
             x = hw[1] + 1 - x
         roi.indices = np.asarray(_sub2ind(hw, mround(y), mround(x)), dtype=np.float64).reshape(1, 1)
         return roi
-    mask = roi.to_binary_mask().astype(np.float64)
-    if red2green:
-        out = warp_image(mask[:, ::-1], a, hw, order=1)
-    else:
-        out = warp_image(mask, a_inv, hw, order=1)[:, ::-1]
-    roi.indices = _find(out != 0)
+    def flipped(lin0):  # left-right
+        return np.sort(lin0 % hw[0] + (hw[1] - 1 - lin0 // hw[0]) * hw[0])
+
+    lin0 = _lin(roi.indices) - 1
+    out = _warp_mask_nonzero(flipped(lin0), hw, a, hw) if red2green else flipped(_warp_mask_nonzero(lin0, hw, a_inv, hw))
+    roi.indices = (out + 1.0).reshape(-1, 1)
     return roi
 
 

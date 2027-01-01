@@ -274,7 +274,7 @@ def wf_variables(s: RoiQuestSession, overwrite_activity: bool = False, overwrite
     timepoints: dict[int, Any] = {}
     paths: dict[int, Path | None] = {}
     if len(group) < 2:
-        old = _rois_variable(s.adata_full_path)
+        old = None if overwrite_activity else _rois_variable(s.adata_full_path)  # else it is not looked at
         timepoints[cur] = None if old is None else {"ROIs": old}
         paths[cur] = s.adata_full_path
     else:
@@ -292,8 +292,8 @@ def wf_variables(s: RoiQuestSession, overwrite_activity: bool = False, overwrite
             tp = MatStruct(type=ad.type)
             for n in ("registration_parameters", "registration_parameters_ch525",
                       "registration_parameters_ch610", "ROIs"):
-                if n in names:
-                    tp[n] = ad[n]
+                if n in names:  # what is in the ROIs matters only if they are kept
+                    tp[n] = ad[n] if n != "ROIs" or overwrite_policy == "keep" else None
             failed = any(_status_failed(v) for n, v in tp.items() if n.startswith("registration_parameters"))  # gets no ROIs
             needs_tform = i > 0 and not failed and (overwrite_policy == "overwrite" or "ROIs" not in names)
             given = None if tforms is None else tforms.get(exp)

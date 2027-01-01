@@ -146,27 +146,33 @@ def quiet_selection(box: QTreeWidget) -> None:
 class TextList(QTreeWidget):
     """A list of lines, each with a state at its right end: a word in the colour of its role.
 
+    With ``columns`` it is a table with these headings, the last one that of the state. Each line is then a tuple with a text
+    for each of the others; the last of them gets the space that is left.
+
     ``changed`` is sent when the user selects something else, not after :meth:`choose` and :meth:`fill`.
     Rows are counted from 0.
     """
 
     changed = Signal()
 
-    def __init__(self, *, several: bool = False):
+    def __init__(self, *, several: bool = False, columns: Sequence[str] = ()):
         super().__init__()
-        self.setHeaderHidden(True)
+        self.setHeaderHidden(not columns)
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
-        self.setColumnCount(2)
+        self.setHeaderLabels(list(columns) or ["", ""])
+        self._last = self.columnCount() - 1  # the column of the state
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if several
                               else QAbstractItemView.SelectionMode.SingleSelection)
         quiet_selection(self)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self._shown: list[tuple[str, str, str]] = []
+        header.setSectionsMovable(False)
+        for column in range(self._last + 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch if column == self._last - 1
+                                        else QHeaderView.ResizeMode.ResizeToContents)
+        self._shown: list[tuple[str | tuple[str, ...], str, str]] = []
         self._quiet = False
         self._known: list[int] = []  # what the program selected, or what was sent
         # the list may be filled again as an answer: not while Qt is still selecting
@@ -177,18 +183,19 @@ class TextList(QTreeWidget):
             self._known = self.chosen()
             self.changed.emit()
 
-    def fill(self, texts: Sequence[str], states: Sequence[tuple[str, str]] = ()) -> None:
-        """Show ``texts``. ``states``: ``(word, role)`` of each line, roles as in ``labstyle.COLOR``."""
+    def fill(self, texts: Sequence[str | tuple[str, ...]], states: Sequence[tuple[str, str]] = ()) -> None:
+        """Show ``texts``, which are tuples in a table. ``states``: ``(word, role)`` of each line, roles as in ``labstyle.COLOR``."""
         rows = [(text, *(states[i] if i < len(states) else ("", ""))) for i, text in enumerate(texts)]
         if rows == self._shown:
             return
         self._quiet = True
         self.clear()
         for text, word, role in rows:
-            item = QTreeWidgetItem([text, word])
-            item.setToolTip(0, text)
+            cells = [text] if isinstance(text, str) else list(text)
+            item = QTreeWidgetItem([*cells, word])
+            item.setToolTip(self._last - 1, cells[-1])
             if role:
-                item.setForeground(1, QColor(COLOR[role]))
+                item.setForeground(self._last, QColor(COLOR[role]))
             self.addTopLevelItem(item)
         self._shown, self._known, self._quiet = rows, [], False
 
@@ -197,11 +204,11 @@ class TextList(QTreeWidget):
         for i, ((text, *old), (word, role)) in enumerate(zip(self._shown, states)):
             if old != [word, role]:
                 item = self.topLevelItem(i)
-                item.setText(1, word)
-                item.setForeground(1, QColor(COLOR[role]) if role else QBrush())
+                item.setText(self._last, word)
+                item.setForeground(self._last, QColor(COLOR[role]) if role else QBrush())
                 self._shown[i] = text, word, role
 
-    def texts(self) -> list[str]:
+    def texts(self) -> list[str | tuple[str, ...]]:
         return [text for text, *_ in self._shown]
 
     def words(self) -> list[str]:

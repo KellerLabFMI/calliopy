@@ -280,8 +280,10 @@ class CalliopySession:
     mice, mouse
         Mice of the project (sorted, as MATLAB ``unique``) and the selected mouse.
     exp_ids, site_ids_of_mouse, exp_items, exp_colours, exp_selection
-        ExpIDs of the mouse (ExpLog order), their site IDs, display texts, font colours
+        ExpIDs of the mouse (ExpLog order), their site IDs, the texts of their lines (ExpID, SiteID, exp group code, comment), font colours
         (MATLAB's font colours by name; the window shows a word for each) and the 0-based selected items.
+    failed
+        ExpIDs whose registration failed, after :meth:`list_failed` and until the list is made again.
     site_id, exp_group
         Site of the first selected ExpID and the ExpIDs of the mouse at that site.
     stack_items, file_types, file_selection
@@ -315,7 +317,8 @@ class CalliopySession:
         self.mouse: str = ""
         self.exp_ids = np.empty(0, dtype=np.int64)
         self.site_ids_of_mouse = np.empty(0, dtype=np.int64)
-        self.exp_items: list[str] = []
+        self.exp_items: list[tuple[str, str, str, str]] = []
+        self.failed: set[int] = set()
         self.exp_colours: list[str] = []
         self.exp_folders: dict[int, tuple[str, str]] = {}  # (user, animal) of each ExpID, for its adata file
         self.exp_selection: list[int] = []
@@ -543,8 +546,8 @@ class CalliopySession:
 
         Rows are ``contains(project) & contains(animalid)`` (see ``match``); ExpIDs are
         ``unique(..., 'stable')``; site ID, comment and exp group code come from each ExpID's
-        first row. Text: ``'<expid> - <siteid> - <project>-<acode> - <comment>'`` with ``'*'`` for an
-        empty exp group code. Colour from the raw-data status of the ExpID's first ExpLog row
+        first row. Each line has four texts: ExpID, SiteID, exp group code (``<project>-<acode>``, empty without one) and
+        comment. Colour from the raw-data status of the ExpID's first ExpLog row
         (status + 1: 3 green, 2 magenta, 1 red), otherwise blue when an adata file exists,
         otherwise black.
 
@@ -553,7 +556,7 @@ class CalliopySession:
 
         Differences from MATLAB
         -----------------------
-        The code is shown with its project, and with three digits. An empty list empties the StackIDs and Files lists (MATLAB fails in
+        MATLAB joins the four texts to one, with ``'*'`` for an empty code. The code is shown with its project, and with three digits. An empty list empties the StackIDs and Files lists (MATLAB fails in
         ``updateStackIDs``).
         """
         old = [self.exp_items[i] for i in self.exp_selection if i < len(self.exp_items)]
@@ -567,9 +570,10 @@ class CalliopySession:
         acodes = np.asarray(self._text_col("expgroupcode"), dtype=object)[first_rows]
         projects = np.asarray(self._text_col("project"), dtype=object)[first_rows]
         self.exp_items = [
-            f"{_num2str(e)} - {_num2str(s)} - {code_name(p, a) or '*'} - {c}"
+            (_num2str(e), _num2str(s), code_name(p, a), " ".join(str(c).split()))
             for e, s, p, a, c in zip(self.exp_ids, self.site_ids_of_mouse, projects, acodes, comments)
         ]
+        self.failed = set()
         self.exp_colours = self._exp_colours(self.exp_ids)
         keep = [i for i, t in enumerate(self.exp_items) if t in old]
         self.exp_selection = keep if keep else ([0] if self.exp_items else [])
@@ -904,8 +908,8 @@ class CalliopySession:
         For every ExpID of the project and mouse, whether a ``registration_parameters*``
         variable of its adata file has ``status == 'FAILED'``
         (:func:`calliopy.twophoton.registration_failed`); an ExpID without a readable adata
-        file counts as not failed ("ExpID %i is not registered. Skipping it"). The ExpIDs
-        list texts become ``'<expid> - <siteid>'`` with ``' - FAILED'`` appended.
+        file counts as not failed ("ExpID %i is not registered. Skipping it"). The failed ones are in ``failed``, and the list
+        says so in place of their stage.
 
         Returns
         -------
@@ -916,7 +920,8 @@ class CalliopySession:
         -----------------------
         Results are matched to the list by ExpID. MATLAB computes them for the sorted
         ExpIDs and writes them by position into the list, which is in ExpLog order, so it
-        marks the wrong lines when the two orders differ.
+        marks the wrong lines when the two orders differ. MATLAB puts ``' - FAILED'`` into the texts and takes code and comment
+        out of all of them.
         """
         from ..twophoton import registration_failed
 
@@ -932,10 +937,7 @@ class CalliopySession:
             except Exception:  # noqa: BLE001 - MATLAB: catch ME -> not registered
                 failed[e] = False
                 log.info("ExpID %i is not registered. Skipping it", e)
-        self.exp_items = [
-            f"{_num2str(e)} - {_num2str(s)}" + (" - FAILED" if failed.get(int(e), False) else "")
-            for e, s in zip(self.exp_ids, self.site_ids_of_mouse)
-        ]
+        self.failed = {e for e, is_failed in failed.items() if is_failed}
         return failed
 
     # check reg ---------------------------------------------------------------------

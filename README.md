@@ -44,6 +44,10 @@ they open and beat once while the program is loaded, and rise once more and fold
 A lab can keep the settings and a log of each person in one folder for all its computers: `Site(user_dir=...)` in `calliopy.app`. The
 Log panel then shows what the same person did before.
 
+If the window stops responding or calliopy closes by itself, it keeps what it was doing: the last steps, and where in the code it
+was. This goes into the log of the person. The next start says so and offers "Report a problem" with the text filled in, without
+folders, people, mice and experiments. Nothing is sent before the person sends it on GitHub.
+
 A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
 beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
 

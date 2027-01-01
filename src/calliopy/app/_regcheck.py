@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
-from scipy.ndimage import binary_dilation
+from scipy.ndimage import binary_dilation, uniform_filter
 
 from .._matlab import mround
 from ..data._recording import line_shift_between
@@ -28,11 +28,11 @@ from ..twophoton import (
     robust_shifts,
     save_correct_dxdy_results,
 )
+from ..twophoton._robust import Stopped
 from ..twophoton._streaming import BinFrames
 from ..viewers import save_manual_registration
 from ..widefield import compute_tform, compute_tform_manual, registration_similarity, warp_image
 from ..widefield._frames import shift_data
-from ..widefield._registration import _local_normalise
 from ._session import text_of
 from ._site import Site
 from ._twophoton import has_roi_activity, open_raw, with_shifts
@@ -69,13 +69,17 @@ __all__ = [
 LEAST_LIMIT, LARGEST_LIMIT = 10.0, 20.0
 """Smallest and largest limit for a jump that :func:`jump_limit` proposes, in pixels."""
 _SDS = 6.0
-OFF = 3
-"""Pixels by which a saved shift may differ from the new one before it counts as wrong."""
+OFF = 5
+"""Pixels by which a saved shift may differ from the new one before it counts as wrong. Single images are not placed more exactly:
+in recordings with a good registration about 1 to 4 % of the frames differ by more than 3 pixels, hardly any by more than 5."""
+MANY_OFF, MANY_JUMPS = 0.01, 0.001
+"""Parts of the frames of a layer that may be wrong, or jump, in a good registration."""
 TOO_DIM = 0.5
 """No fix is suggested if the halves of fewer images agree."""
 STRETCH = 50
-AROUND, MOST_PLACES = 10, 40
-"""Frames before and after a jump, and places with jumps, that are compared with the new shifts. Jumps elsewhere count as wrong."""
+AROUND, MOST_PLACES = 10, 200
+"""Frames before and after a jump, and places with jumps, that are compared with the new shifts. If there are more places, these are
+spread over all of them, and the other jumps count as wrong if most of those in a layer were."""
 
 
 # ---------------------------------------------------------------------------------- experiments
@@ -153,6 +157,8 @@ class WidPair:
     tform: np.ndarray
     status: str
     similarity: float
+    even: tuple[np.ndarray, np.ndarray] | None = None
+    """``fixed`` and ``moving`` with the light evened out, once :func:`aligned` has calculated them."""
 
 
 @dataclass
@@ -312,7 +318,9 @@ def suggest(site: Site, check: TwoPhotonCheck, *, source: BinFrames | None = Non
 
     marks = find_jumps(check.dx, check.dy, jump_limit(check.dx, check.dy))
     near = binary_dilation(marks.any(axis=0), iterations=AROUND) if marks.any() else marks[0]
-    at_jumps = [(a, min(a + STRETCH, int(end))) for first, end in runs(near) for a in range(int(first), int(end), STRETCH)][:MOST_PLACES]
+    at_jumps = [(a, min(a + STRETCH, int(end))) for first, end in runs(near) for a in range(int(first), int(end), STRETCH)]
+    if len(at_jumps) > MOST_PLACES:
+        at_jumps = [at_jumps[i] for i in np.linspace(0, len(at_jumps) - 1, MOST_PLACES).astype(int)]
     steps, apart = len(plan.places) + len(at_jumps), []
     for i, a in enumerate(plan.places):
         progress(0.7 + 0.3 * i / steps)
@@ -321,16 +329,19 @@ def suggest(site: Site, check: TwoPhotonCheck, *, source: BinFrames | None = Non
     place = np.median(apart, axis=1, keepdims=True)
     apart = np.abs(apart - place).max(axis=2)
     off = (apart > OFF).mean(axis=1)
+    found, seen = marks.copy(), np.zeros(marks.shape[1], dtype=bool)
     for i, (a, b) in enumerate(at_jumps, len(plan.places)):  # the brain can really move that far: then the new shifts jump too
         progress(0.7 + 0.3 * i / steps)
         marks[:, a:b] &= np.abs(difference(a, b) - place).max(axis=2) > OFF
+        seen[a:b] = True
+    marks[:, ~seen] &= (marks[:, seen].sum(axis=1) > found[:, seen].sum(axis=1) / 2)[:, None]
     jumps = marks.sum(axis=1)
-    bad = [k for k in range(check.n_layers) if off[k] > 0.01 or jumps[k]]
+    bad = [k for k in range(check.n_layers) if off[k] > MANY_OFF or jumps[k] > MANY_JUMPS * marks.shape[1]]
     if not bad:
         return Suggestion("good", f"The saved registration is good: in {apart[0].size} frames from the whole recording, a second, "
                                   "independent one finds the same shifts.", plan)
     why = [f"Layer {k + 1}: " + ", ".join([*(["1 frame jumps" if jumps[k] == 1 else f"{jumps[k]} frames jump"] if jumps[k] else []),
-                                          *([f"about {max(off[k], 0.01):.0%} of the frames are off by more than {OFF} px"] if off[k] > 0.01 else [])])
+                                          *([f"about {off[k]:.0%} of the frames are off by more than {OFF} px"] if off[k] > MANY_OFF else [])])
            for k in bad]
     how = "Suggested: register again with a template from the whole recording and without jumps."
     a, price = plan.averaging, []
@@ -452,16 +463,19 @@ class Candidate(NamedTuple):
     frac_boundary: float
 
 
-def register_again(pair: WidPair) -> Candidate:
+def register_again(pair: WidPair, *, stop: Callable[[], bool] = lambda: False) -> Candidate:
     """Register the two images automatically in several ways, and return the one after which they are most alike.
 
     The outer 10, 20 or 30 % of the image are left out at each side, which helps if the border is dark or the head bar is in the
     image, and it begins at no shift, as MATLAB does, or at the shift that fits best (phase correlation), which finds shifts of more
-    than about 5 pixels. The images are in the adata files: no raw data are read.
+    than about 5 pixels. The images are in the adata files: no raw data are read. ``stop`` is asked before each way; if it says
+    so, this raises ``Stopped``.
     """
     found = []
     for frac in (0.1, 0.2, 0.3):
         for large_shift in (True, False):
+            if stop():
+                raise Stopped
             tform = compute_tform(pair.moving, pair.fixed, frac_boundary=frac, initialize_translation=large_shift).tform
             found.append((registration_similarity(pair.moving, pair.fixed, tform, 0.2), -frac, large_shift, tform))
     _, frac, _, tform = max(found, key=lambda f: f[:3])
@@ -483,13 +497,21 @@ def save_candidate(path: Path, suffix: str, new: Candidate) -> None:
                              registration_type=new.kind)
 
 
+def _even_out(image: np.ndarray, size: int) -> np.ndarray:
+    """An image divided by its mean in squares of ``size`` pixels, 1 where that is 0."""
+    mean = uniform_filter(image, size, mode="nearest")
+    return np.divide(image, mean, out=np.ones_like(image), where=mean > 0)
+
+
 def aligned(pair: WidPair, tform: np.ndarray | None, *, vessels: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """The fixed image and the moving one after ``tform`` (None: as recorded). ``vessels``: both divided by their local
-    mean, which evens out the light, so that the vessels can be compared."""
+    mean, which evens out the light, so that the vessels can be compared. For the screen only: the registration has its own."""
     fixed, moving = pair.fixed.astype(np.float64), pair.moving.astype(np.float64)
     if vessels:
-        size = max(3, int(mround(min(fixed.shape) / 20)))
-        fixed, moving = (np.nan_to_num(_local_normalise(i, size), nan=1.0, posinf=1.0) for i in (fixed, moving))
+        if pair.even is None:
+            size = max(3, int(mround(min(fixed.shape) / 20)))
+            pair.even = _even_out(fixed, size), _even_out(moving, size)
+        fixed, moving = pair.even
     return fixed, moving if tform is None else warp_image(moving, tform, fixed.shape)
 
 

@@ -18,6 +18,9 @@ grayed out and a line under the header says why, with a button to try again.
 
 When the site has a ``user_dir``, what a person does goes into their log there (:mod:`calliopy.app._userfiles`),
 the Log panel shows what they did before, and some choices of the window are kept for the next time.
+
+What calliopy was doing when it stopped responding or closed by itself is kept too (:mod:`calliopy.app._crash`), and can be
+reported at the next start.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import logging
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -48,8 +52,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__, symbol
 from .. import _qt as qt
-from .. import symbol
 from ..dataviewer import launch_viewer
 from ..explog._client import is_client
 from ..io import set_person
@@ -61,6 +65,7 @@ from . import _report as report
 from ._channels import says
 from ._check_tab import CheckTab
 from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
+from ._crash import FROZE, RESTARTED, Crash, Watch, left_over, on_console_closed
 from ._dispatch import ExpResult, inspect_adata
 from ._images_tab import ImagesTab
 from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
@@ -83,7 +88,7 @@ from ._session import (
 from ._site import SaveReport, Site
 from ._twophoton import has_roi_activity
 from ._usage import Usage
-from ._userfiles import ACTION, LINE, UserFiles
+from ._userfiles import ACTION, LINE, UserFiles, add_left
 
 __all__ = ["CalliopyWindow", "run"]
 
@@ -141,8 +146,8 @@ class CalliopyWindow(qt.Window):
         Person who is signed in (empty without :class:`~calliopy.app.Account`).
     explog_problem : str
         Why the ExpLog cannot be used (empty: it can).
-    last_problem : Problem or None
-        The last error that was shown, for "Report a problem".
+    last_problem : Problem, Crash or None
+        The last error that was shown, or the crash that is being reported, for "Report a problem".
     figures : list
         Figures and viewers opened by Check reg (kept so they are not garbage collected).
     """
@@ -180,7 +185,7 @@ class CalliopyWindow(qt.Window):
         self._last_user = ""  # whose log and choices are used
         self._before: deque[dict] = deque(maxlen=200)  # for the log, while nobody is signed in yet
         self._notices: dict[str, QFrame] = {}
-        self.last_problem: report.Problem | None = None
+        self.last_problem: report.Problem | Crash | None = None
         self.steps: deque[str] = deque(maxlen=15)
         self._go_to: tuple[int, Callable[[], None] | None] | None = None
         self.report_window: ReportWindow | None = None
@@ -212,6 +217,12 @@ class CalliopyWindow(qt.Window):
         self._here = qt.settings("window")  # shown there until it is known who the person is, so that the window does not jump
         self._place = ""  # where it was put last
         self._show_place(self._here.value("place"))
+        crashes = Path(qt.settings("crashes").fileName()).with_name("crashes")
+        self._show_crashes(left_over(crashes))  # before the log is opened, which takes them to the server
+        self.crash = Watch(crashes, __version__)
+        self._beat = QTimer(self)  # of its own: while a dialog is open that _poll has opened, Qt does not call _poll again
+        self._beat.setInterval(1000)
+        self._beat.timeout.connect(self._respond)
         if session.site.user_dir is not None and session.site.account is None:
             self._open_files(getpass.getuser())
             self._begin_log(1)
@@ -331,10 +342,9 @@ class CalliopyWindow(qt.Window):
             self.read_again_button.hide()  # the whole ExpLog was read at the start
         filters.addWidget(self.read_again_button, 0, Qt.AlignmentFlag.AlignBottom)
 
-        self.exp_list = qt.TextList(several=True)
+        self.exp_list = qt.TextList(several=True, columns=("ExpID", "SiteID", "Code", "Comment", "Stage"))
         self.exp_list.changed.connect(self.on_exp_ids)
         exp_panel = Panel("Experiments")
-        exp_panel.body.addWidget(qt.label("ExpID - SiteID - exp group code - comment"))
         exp_panel.body.addWidget(self.exp_list, 1)
         self.stack_list = qt.TextList()
         stack_panel = Panel("Stacks")
@@ -468,6 +478,9 @@ class CalliopyWindow(qt.Window):
         """Word and role of each experiment: how far it is."""
         out = []
         for exp_id, colour in zip(self.session.exp_ids.tolist(), self.session.exp_colours):
+            if exp_id in self.session.failed:
+                out.append(("registration failed", "error"))
+                continue
             stage = self.stages.get(exp_id) if colour in ("blue", "black") else None
             out.append(STATES[colour] if stage is None else (stage, STAGE_ROLES.get(stage, "text_secondary")))
         return out
@@ -602,7 +615,7 @@ class CalliopyWindow(qt.Window):
             finally:
                 error = error or next((r.error for r in results if r.error is not None), None)
                 self.note_action(title, [exp_id], state="failed" if error else "done", error=error, used=used)
-                self._queue.put(("exp done", None))
+                self._queue.put(("exp done", exp_id))
             return results
 
         job = Job(title, kind, ids, run_and_note, whose, sizes, site.adata_path, done)
@@ -702,15 +715,15 @@ class CalliopyWindow(qt.Window):
         self.lamp.repaint()  # a short step in this thread would not show it otherwise
 
     # ------------------------------------------------------------------ messages that stay
-    def notify(self, key: str, text: str, button: str = "", command: Callable[[], Any] | None = None) -> None:
-        """Show a line under the header that stays, with a button if ``command`` is given.
+    def notify(self, key: str, text: str, button: str = "", command: Callable[[], Any] | None = None, away: str = "") -> None:
+        """Show a line under the header that stays, with a button if ``command`` is given, and a button ``away`` that takes it away.
 
         The line replaces an earlier one with the same ``key``; an empty ``text`` only takes
         that one away. Can be called from any thread.
         """
-        self._queue.put(("notice", (key, text, button, command)))
+        self._queue.put(("notice", (key, text, button, command, away)))
 
-    def _show_notice(self, key: str, text: str, button: str, command) -> None:
+    def _show_notice(self, key: str, text: str, button: str, command, away: str) -> None:
         old = self._notices.pop(key, None)
         if old is not None:
             self.notices.removeWidget(old)
@@ -724,6 +737,8 @@ class CalliopyWindow(qt.Window):
             line.addWidget(qt.label(text, "", wrap=True), 1)
             if command is not None:
                 line.addWidget(qt.button(button, command))
+            if away:
+                line.addWidget(qt.button(away, lambda: self.notify(key, ""), "quiet"))
             self.notices.addWidget(frame)
             self._notices[key] = frame
 
@@ -742,6 +757,7 @@ class CalliopyWindow(qt.Window):
     def note_action(self, title: str, exp_ids: Sequence[int] = (), *, state: str = "", error: BaseException | None = None,
                     details: Sequence[str] = (), used: Usage | None = None) -> None:
         """Write into the log that the person did something, with the time and memory it took (``used``)."""
+        self.crash.step(f"{title}: {state}" if state else title)
         more: dict[str, Any] = {}
         if used is not None:
             more = {"seconds": round(used.seconds, 1), "memory_gb": used.peak and round(used.peak / 1e9, 2)}
@@ -774,6 +790,7 @@ class CalliopyWindow(qt.Window):
             if self._last_user:
                 self.session.info_lines = []  # those of someone else
             self._last_user = self.files.user
+            self.crash.user(self.files.user)
             kept = self.files.wait_settings(seconds)
             if isinstance(kept.get("page_names"), bool):
                 self.tabs.show_names(kept["page_names"])
@@ -904,6 +921,40 @@ class CalliopyWindow(qt.Window):
             found.update(re.split(r"[\\/]+", folder.drive))  # server and share; paths go as a whole
         return {n for n in found if n}
 
+    def _respond(self) -> None:
+        """The window responds. Once a second; it opens no dialog, see ``_beat``."""
+        doing = [*([self._step()] if self.busy else []), *(job.title for job in self.jobs.active() if job.state == RUNNING)]
+        if froze := self.crash.beat(doing):
+            self._note(**froze.entry())
+            self._offer(froze, f"calliopy did not respond for {froze.seconds:.0f} s.")
+
+    def _show_crashes(self, crashes: Sequence[Crash]) -> None:
+        """What happened to calliopy before this start: into the log of the person who used it, and the last one can be reported."""
+        local = Path(qt.settings("users").fileName()).with_name("users")
+        for crash in crashes:
+            try:
+                if not crash.user:
+                    self._note(**crash.entry())
+                elif self.session.site.user_dir is not None:
+                    add_left(local, crash.user, crash.process, crash.entry(), version=crash.version)
+            except OSError as err:
+                log.warning("a crash cannot be written into the log: %s", err)
+        mine = [crash for crash in crashes if crash.what != RESTARTED]  # that is not an error of calliopy
+        if mine:
+            what = "stopped responding and was closed" if mine[-1].what == FROZE else "closed by itself"
+            self._offer(mine[-1], f"calliopy {what} on {mine[-1].time:%d.%m.%y at %H:%M}.")
+
+    def _offer(self, crash: Crash, text: str) -> None:
+        def show():
+            self.last_problem = crash
+            if self.report_window is not None:
+                self.report_window.close()
+            self.notify("crash", "")
+            self.on_report()
+
+        self.notify("crash", f"{text} What it was doing was written down. Please report it, so that it can be corrected: you see the "
+                             "text first, and nothing is sent without you.", "Report a problem", show, "Not now")
+
     def on_report(self) -> None:
         """Button "Report a problem"; the text is about the last error, if there was one."""
         if self.report_window is None:
@@ -943,6 +994,7 @@ class CalliopyWindow(qt.Window):
                     if self._stages_wanted:
                         self.read_stages()
                 elif kind == "exp done":
+                    self.session.failed.discard(payload)  # from before this step
                     self.read_stages()
                 elif kind == "job":
                     self._ended.append(payload)
@@ -1022,6 +1074,7 @@ class CalliopyWindow(qt.Window):
             raise RuntimeError("calliopy is busy")
         self.busy = True
         self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {label}")
+        self.crash.step(label)
         self.set_ready(False)
         self._update_buttons()
         self.status.setText(f"{label} ...")
@@ -1609,7 +1662,7 @@ class CalliopyWindow(qt.Window):
 
             site = self.session.site
             self.rois = WidefieldWindow(lambda: WidefieldSite(wide[1], site.exp_log_of, site.adata_dir, read_adata_tform),
-                                        eeg=self.open_roiquest, **common)
+                                        eeg=self.open_roiquest, threaded=self.threaded, **common)
         self._rois_of = ids
 
     def _rois_saved(self, text: str) -> None:
@@ -1652,10 +1705,12 @@ class CalliopyWindow(qt.Window):
                 self.roiquest.raise_window()
             else:
                 from ..roiquest import run as run_roiquest
+                from ..roiquest._templates_window import templates_dir
 
                 self.roiquest = self._guard(lambda: run_roiquest(
                     path, original_adata_path=orig, exp_log=self.session.site.exp_log_of,
                     adata_dir=self.session.site.adata_dir, block=False, parent=None,
+                    roi_template_dir=templates_dir(),
                     dialogs=self.dialogs if self._fake_dialogs() else None), "ROI data")
         finally:
             self.set_ready(True)
@@ -1669,9 +1724,19 @@ class CalliopyWindow(qt.Window):
         import matplotlib
 
         matplotlib.use("QtAgg")  # the windows that pyplot opens (view_stack)
+        self.watch()
         super().mainloop()
+        self.crash.end()
         if self.animation:
             symbol.play(closing=True)
+
+    def watch(self) -> None:
+        """From now on freezes and sudden closes are kept (:mod:`calliopy.app._crash`)."""
+        self.crash.begin()
+        self._beat.start()
+        qt.application().commitDataRequest.connect(lambda _: self.crash.end())  # the person signs out of the computer
+        if sys.platform == "win32":
+            self._console = on_console_closed(self.crash.end)  # kept as long as the window: Windows calls it
 
     def _step(self) -> str:
         """Name of the step that is running."""
@@ -1744,6 +1809,9 @@ class CalliopyWindow(qt.Window):
         self._logger.removeHandler(self._handler)
         self._logger.setLevel(self._old_level)
         self._timer.stop()
+        self._beat.stop()
+        self.crash.beat()  # closing may have taken a while
+        self.crash.end()
         for window in (self.report_window, self.roiquest, *self.figures):
             if window is not None and hasattr(window, "close"):
                 window.close()

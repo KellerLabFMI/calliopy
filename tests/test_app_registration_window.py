@@ -105,6 +105,29 @@ def test_a_real_movement_is_not_a_jump(site):  # noqa: F811
     assert rc.suggest(site, check).text.startswith("Layer 2: 1 frame jumps\nSuggested")
 
 
+def test_many_real_movements(site, monkeypatch):  # noqa: F811
+    """More places with jumps than are looked at: the others are judged by those."""
+    jolt = np.zeros(100, dtype=int)
+    jolt[[0, 1, 2, 30, 31, 32, 60, 61, 62, 90, 91, 92]] = 25
+    record(site, recording(20, jolt=tuple(jolt))[0])
+    monkeypatch.setattr(rc, "MOST_PLACES", 2)
+    check = rc.load_check(site, 10)
+    assert rc.find_jumps(check.dx, check.dy, rc.jump_limit(check.dx, check.dy)).any(axis=0).sum() >= 12
+    assert rc.suggest(site, check).kind == "good"
+    for first in (120, 150, 180, 210):
+        check.dx[1][first : first + 3] -= 50
+    assert "Layer 2: 12 frames jump" in rc.suggest(site, check).text
+
+
+def test_a_few_frames_that_are_off_are_no_reason_for_a_fix(site):  # noqa: F811
+    record(site, recording(20)[0])
+    check = rc.load_check(site, 10)
+    check.dx[1][::3] += 4
+    assert rc.suggest(site, check).kind == "good"
+    check.dx[1][::3] += 4
+    assert "Layer 2: about" in rc.suggest(site, check).text
+
+
 def test_experiments_without_a_registration(registered):
     assert "Register data" in rc.load_check(registered, 20).reason
     assert [e.exp_id for e in rc.site_entries(registered, [20])] == [10, 20]  # the whole site
@@ -394,3 +417,70 @@ def test_widefield_by_hand(wid_window):
     page.remove_button.click()
     assert page.new is None and len(page.points) == 1
     assert not errors(r)
+
+
+def test_widefield_images_are_not_calculated_in_the_gui_thread(widefield, monkeypatch):
+    import threading
+
+    here, calls, aligned, again = threading.get_ident(), [], rc.aligned, rc.register_again
+    go = threading.Event()
+
+    def note(name, fn):
+        def wrapped(*args, **kwargs):
+            calls.append((name, threading.get_ident()))
+            if name == "register":
+                assert go.wait(60)
+            return fn(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(rc, "aligned", note("align", aligned))
+    monkeypatch.setattr(rc, "register_again", note("register", again))
+    win = run(widefield, block=False, dialogs=FakeDialogs(), threaded=True)
+    try:
+        choose(win, exp=20)
+        win.on_check_reg()
+        r, page = win.registration, win.registration.widefield
+        _until(r, lambda: page.left.values is not None)
+        n = len(calls)
+        page.draw()
+        assert len(calls) == n  # what is known is not calculated again
+        page.try_button.click()
+        assert not page.try_button.isEnabled()
+        r.show_exp(10)  # another experiment can be shown while it registers
+        _until(r, lambda: page.pair is None and page.left.values is not None)
+        r.show_exp(20)
+        _until(r, lambda: page.pair is not None and page.left.values is not None)
+        assert r.waits("try")
+        go.set()
+        _until(r, lambda: not r._waiting)
+        assert page.new.similarity > 0.95 and page.try_button.isEnabled() and page.match_text.text().startswith("Match 0.9")
+        assert {name for name, _ in calls} == {"align", "register"} and here not in {ident for _, ident in calls}
+        assert not errors(r)
+    finally:
+        go.set()
+        win.dialogs.q["Check registration"] = "Close without saving"
+        win.close()
+
+
+def test_widefield_registration_stops_when_asked():
+    from calliopy.twophoton._robust import Stopped
+
+    image = blobs(96, 112, seed=3)
+    with pytest.raises(Stopped):
+        rc.register_again(rc.WidPair("", "a", "b", image, image, np.eye(3), "", np.nan), stop=lambda: True)
+
+
+def test_light_is_evened_out_quickly():
+    """A large image: with a full 2-D convolution this took seconds, in which the window did not respond."""
+    import time
+
+    y, x = np.mgrid[:1080, :1080]
+    image = (1000 * (1 + x / 1080) * (1 + 0.1 * np.sin(y / 3))).astype(np.uint16)
+    pair = rc.WidPair("", "a", "b", image, image, np.eye(3), "", np.nan)
+    start = time.perf_counter()
+    fixed, moving = rc.aligned(pair, None)
+    assert time.perf_counter() - start < 1.5
+    inside = fixed[60:-60, 60:-60]
+    assert abs(inside[:, 0].mean() - inside[:, -1].mean()) < 0.01 and 0.05 < inside[:, 0].std() < 0.09  # the slope is gone, the lines are not
+    np.testing.assert_array_equal(fixed, moving)
+    assert np.all(rc._even_out(np.zeros((30, 30)), 5) == 1)

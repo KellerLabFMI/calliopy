@@ -52,10 +52,10 @@ def test_report_of_an_error():
 
 
 def test_places_have_no_folders():
-    assert report._place(r"C:\x\.venv\Lib\site-packages\calliopy\io\_mat.py") == "calliopy/io/_mat.py"
-    assert report._place("/home/me/calliopy/src/calliopy/io/_mat.py") == "calliopy/io/_mat.py"
-    assert report._place("/x/site-packages/numpy/a.py") == "numpy/a.py"
-    assert report._place("/x/site-packages/lab_things/a.py") == ""
+    assert report.place(r"C:\x\.venv\Lib\site-packages\calliopy\io\_mat.py") == "calliopy/io/_mat.py"
+    assert report.place("/home/me/calliopy/src/calliopy/io/_mat.py") == "calliopy/io/_mat.py"
+    assert report.place("/x/site-packages/numpy/a.py") == "numpy/a.py"
+    assert report.place("/x/site-packages/lab_things/a.py") == ""
     assert not report.of_the_lab(error("1/0", "/x/src/calliopy/a.py"))
     assert not report.of_the_lab(None)
 
