@@ -10,6 +10,7 @@ is written in its description in the ExpLog.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -34,6 +35,16 @@ from ..projmeta import (
     project_acodes,
 )
 from ..protect import DELETE, check_write
+from ._describe import (
+    EXP_GROUP_CODES,
+    EXPERIMENTS,
+    LEFT_OUT,
+    MICE,
+    dataset_facts,
+    dataset_text,
+    id_text,
+    split_description,
+)
 from ._fields import ExperimentField, Values, for_dataset, missing_values, read_fields, read_values
 from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
@@ -89,20 +100,8 @@ def next_dataset_name(project: str, names: Iterable[str]) -> str:
 
 MAX_DESCRIPTION = 5000
 """Characters that the description of a merged dataset can have."""
-
-_CODES, _MICE, _EXPERIMENTS, _LEFT_OUT = "Exp group codes", "Mice", "Experiments", "Left out"
-
-
-def _id_text(ids: Iterable[int]) -> str:
-    """``10, 20-23``."""
-    parts: list[list[int]] = []
-    for i in sorted(ids):
-        if parts and i == parts[-1][1] + 1:
-            parts[-1][1] = i
-        else:
-            parts.append([i, i])
-    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in parts)
-
+MAX_PURPOSE = 500
+"""Characters of the sentence that says what it is for."""
 
 def _ids(text: str) -> set[int]:
     return {i for a, b in re.findall(r"(\d+)(?:-(\d+))?", text) for i in range(int(a), int(b or a) + 1)}
@@ -119,16 +118,16 @@ class Contents:
 
 
 def contents(description: str) -> Contents | None:
-    """Read back the lines that :meth:`NewMetafile.description` wrote; None for a file described in another way."""
+    """Read back the lines that :func:`calliopy.app._describe.dataset_text` wrote; None for a file described in another way."""
     lines = dict(m.groups() for m in re.finditer(r"^([A-Z][a-z ]+): (.*?)\s*$", description, re.MULTILINE))
-    counts = [re.match(r"(\d+)(?: \((.*)\))?$", lines.get(key, "")) for key in (_MICE, _EXPERIMENTS)]
-    if not all(counts) or _CODES not in lines:
+    counts = [re.match(r"(\d+)(?: \((.*)\))?$", lines.get(key, "")) for key in (MICE, EXPERIMENTS)]
+    if not all(counts) or EXP_GROUP_CODES not in lines:
         return None
-    left_out = re.match(r"\d+ \((.*)\)$", lines.get(_LEFT_OUT, ""))
+    left_out = re.match(r"\d+ \((.*)\)$", lines.get(LEFT_OUT, ""))
     ids = _ids(counts[1][2]) if counts[1][2] else set()
     if len(ids) != int(counts[1][1]):  # without the list, or changed by hand: nothing can be said about new ones
         ids = set()
-    return Contents(tuple(map(code_number, lines[_CODES].split(","))), int(counts[0][1]), int(counts[1][1]),
+    return Contents(tuple(map(code_number, lines[EXP_GROUP_CODES].split(","))), int(counts[0][1]), int(counts[1][1]),
                     frozenset(ids | (_ids(left_out[1]) if left_out and ids else set())))
 
 
@@ -171,7 +170,9 @@ class Metafile:
         codes = ", ".join(code_name(self.values["projectid"], code) for code in c.codes)
         what = [f"{'codes' if len(c.codes) > 1 else 'code'} {codes}", f"{c.mice} {'mice' if c.mice != 1 else 'mouse'}",
                 f"{c.experiments} experiment{'s' * (c.experiments != 1)}"]
-        return " - ".join([self.name, ", ".join(what), self.values["description"].split("\n", 1)[0].strip()])
+        purpose, rest = split_description(self.values["description"])
+        last = purpose.split("\n", 1)[0].strip() or rest.split("\n", 1)[0].partition(": ")[2]  # else the treatments
+        return " - ".join([self.name, ", ".join(what), *([last] if last else [])])
 
 
 def _on(day: str) -> str:
@@ -376,18 +377,23 @@ class NewMetafile:
     """A new merged dataset (metafile) of ``project``, step by step: :meth:`read`, :meth:`align`, :meth:`generate`,
     :meth:`register`, :meth:`save`.
 
-    ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for. After
+    ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for, ``labels`` what is
+    known about their channels. After
     :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
     channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
     lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields and
-    ``imaging`` the imaging channels of the experiments, after :meth:`read`.
+    ``imaging`` the imaging channels of the experiments, after :meth:`read`, and ``values`` what the fields say.
+    ``chosen_types`` are the file types of :meth:`generate`.
     """
 
     def __init__(self, site: Site, project: str):
         self.site, self.project = site, project
         self.exp_log = _explog.as_exp_log(site.exp_log_of_project(project))
         self.codes: dict[float, np.ndarray] = project_acodes(self.exp_log, project)
-        self.descriptions = {c.code: c.description for c in exp_group_codes(site, project)}
+        codes = exp_group_codes(site, project)
+        self.descriptions = {c.code: c.description for c in codes}
+        self.labels = {c.code: c.labels or {} for c in codes}
+        self.chosen_types: list[str] = []
         self.acodes: list[float] = []
         self.left_out: list[int] = []
         self.file_types: list[str] = []
@@ -397,7 +403,8 @@ class NewMetafile:
         self.no_notes = ""
         self.fields: list[ExperimentField] = []
         self.imaging: dict[int, tuple[Channel, ...]] = {}
-        self._values: Values = {}
+        self.values: Values = {}
+        self._terms: dict[str, str] | None = None
         self._chosen = self.exp_log
         self._answers: dict[str, Any] = {}
         self._labels: list[list[str]] = []
@@ -451,7 +458,7 @@ class NewMetafile:
         self.not_read = sorted(t for t in found if t in NOT_READ)
         self._read_channels()
         self.fields = read_fields(self.site, self.project)
-        self._values = read_values(self.site, self.project, self.fields)
+        self.values = read_values(self.site, self.project, self.fields)
         self._labels = []
         if any(".lvd" in t for t in found):
             stacks = np.asarray(el["stackid"]).astype(np.int64)
@@ -475,8 +482,8 @@ class NewMetafile:
 
     def not_filled_in(self) -> list[str]:
         """The fields that some of the chosen experiments have no value for, and which ones."""
-        return [f"{name}: ExpID {_id_text(ids)}" if len(ids) < len(self.exp_ids) else f"{name}: all of them"
-                for name, ids in missing_values(self.fields, self._values, self.exp_ids)]
+        return [f"{name}: ExpID {id_text(ids)}" if len(ids) < len(self.exp_ids) else f"{name}: all of them"
+                for name, ids in missing_values(self.fields, self.values, self.exp_ids)]
 
     def align(self, ask: Callable[[str, list[str]], int | None]) -> None:
         """Find the channels. ``ask(name, known)`` says which of the ``known`` channels ``name`` is, None for a new one."""
@@ -497,34 +504,58 @@ class NewMetafile:
         return ([t for t in self.file_types if not t.endswith((".bin", ".wid"))],
                 [c for c in self.channels if not re.search("shutter|framegalvo", c, re.IGNORECASE)])
 
-    def description(self, purpose: str, summary: str = "") -> str:
-        """The text for the ExpLog: what the file is for, what is in it (:func:`contents` reads that), and ``summary``."""
-        mice = sorted({str(a) for a in self._selection.animal_ids})
-        codes = ", ".join(map(self.code_name, self.acodes))
-        many = f"{_EXPERIMENTS}: {len(self.exp_ids)}"
-        lines = [f"{_CODES}: {codes}", f"{_MICE}: {len(mice)} ({', '.join(mice)})", f"{many} ({_id_text(self.exp_ids)})"]
-        if self.left_out:
-            lines.append(f"{_LEFT_OUT}: {len(self.left_out)} ({_id_text(self.left_out)})")
-        head = " ".join(purpose.split())
-        short = [f"{_CODES}: {codes}", f"{_MICE}: {len(mice)}", many]
-        texts = ["\n".join([head, "", *lines, "", summary.strip()]), "\n".join([head, "", *lines]), "\n".join([head, "", *short])]
-        return next((t.strip() for t in texts if len(t) <= MAX_DESCRIPTION), texts[-1])
+    @property
+    def chosen_log(self) -> Mapping[str, Any]:
+        """The ExpLog of the chosen experiments."""
+        return self._chosen
+
+    def facts(self, proj_meta: np.ndarray | None = None) -> dict[str, dict[str, Any]]:
+        """What is known about it, with the sources (:func:`calliopy.app._describe.dataset_facts`)."""
+        if self._terms is None:
+            self._terms = {}
+            if self.site.definitions is not None:
+                try:
+                    self._terms = {str(term).casefold(): str(name) for term, name in self.site.definitions().items()}
+                except Exception as err:  # noqa: BLE001 - the description is complete without them
+                    log.warning("The definitions could not be read: %s", err)
+        try:
+            return dataset_facts(self, proj_meta, self._terms)
+        except Exception as err:
+            if proj_meta is None:
+                raise
+            log.warning("The description says nothing about the data in the file: %s: %s", type(err).__name__, err)  # making it took long
+            return dataset_facts(self, None, self._terms)
+
+    def description(self, purpose: str = "", proj_meta: np.ndarray | None = None, most: int = MAX_DESCRIPTION) -> str:
+        """``purpose`` (what the file is for, can be empty) and what is in it, in at most ``most`` characters.
+
+        A text that is too long has a shorter table, and then no list of the mice and experiments. There is always room for a
+        sentence that somebody adds later.
+        """
+        facts, head = self.facts(proj_meta), " ".join(purpose.split())
+        ways = ({"most_rows": 1000}, {}, {"most_rows": 10}, {"most_rows": 10, "lists": False}, {"short": True, "lists": False})
+        texts = (dataset_text(facts, defined=bool(self._terms), **way) for way in ways)
+        room = most - MAX_PURPOSE - 2
+        text = next((t for t in texts if len(t) <= room), None) or dataset_text(facts, short=True, lists=False)
+        return f"{head}\n\n{text}" if head else text
 
     def register(self, purpose: str, proj_meta: np.ndarray | None = None) -> SaveReport:
         """Get the name: ``create_merged_dataset`` of ``Site.saves`` gives the next number and saves the description with it.
 
-        Its form: ``projectid``, ``description`` and ``uuid``, the one inside the file; the same one always gets the same
-        name. Without ``proj_meta`` it is only checked whether that would work. A site without that function gets the next
-        number in the folder.
+        Its form: ``projectid``, ``description``, ``uuid``, the one inside the file, ``expgroupcodes``, ``expids`` and ``leftout``;
+        the same ``uuid`` always gets the same name. Without ``proj_meta`` it is only checked whether that would work. A site
+        without that function gets the next number in the folder.
         """
+        if len(" ".join(purpose.split())) > MAX_PURPOSE:
+            return SaveReport(errors=[f"What the file is for can have {MAX_PURPOSE} characters"])
         save = self.site.save_function("create_merged_dataset")
         if save is None:
             folder = metafile_dir(self.site)
             name = next_dataset_name(self.project, os.listdir(folder) if folder.is_dir() else [])
             report = SaveReport([name], warnings=[f"{name} has no description in the ExpLog"], saved=proj_meta is not None, name=name)
         else:
-            summary = "" if proj_meta is None else pm_info(proj_meta).text
-            form = {"projectid": self.project, "description": self.description(purpose, summary), "uuid": self.uuid}
+            form = {"projectid": self.project, "description": self.description(purpose, proj_meta), "uuid": self.uuid,
+                    "expgroupcodes": [f"{a:g}" for a in self.acodes], "expids": self.exp_ids, "leftout": list(self.left_out)}
             report = save(form, dry_run=proj_meta is None)
         if proj_meta is not None and report.saved:
             self.name = report.name
@@ -545,19 +576,24 @@ class NewMetafile:
 
     def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
+        self.chosen_types = list(file_types)
         return generate_proj_meta(
             self.project, self.acodes, exp_log=self._chosen, adata_dir=self.site.adata_dir, raw_data_dir=self.site.raw_data_dir,
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
             channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, channels=self.imaging,
             lab_notes=self._lab_notes(),
-            exp_fields=for_dataset(self.fields, self._values, self.exp_ids),
+            exp_fields=for_dataset(self.fields, self.values, self.exp_ids),
             filtered_exp_log=bool(self.left_out))
 
-    def save(self, proj_meta: np.ndarray) -> None:
-        """Save it as :attr:`name`, and its summary. Never replaces a file."""
+    def save(self, proj_meta: np.ndarray, purpose: str = "") -> None:
+        """Save it as :attr:`name` with its whole description and the facts behind it, and its summary. Never replaces a file."""
         folder = metafile_dir(self.site)
         folder.mkdir(exist_ok=True)
         if (folder / self.name).exists():
             raise FileExistsError(f"{self.name} exists already")
-        save_h5(folder / self.name, {"proj_meta": proj_meta})
+        facts = self.facts(proj_meta)
+        if purpose := " ".join(purpose.split()):
+            facts["purpose"] = {"value": purpose, "source": "written by the person who made the file", "confirmed_by": None}
+        save_h5(folder / self.name, {"proj_meta": proj_meta, "description": self.description(purpose, proj_meta, 10**9),
+                                     "facts": json.dumps(facts, ensure_ascii=False, indent=1)})
         save_summary(self.site, self.name, proj_meta)

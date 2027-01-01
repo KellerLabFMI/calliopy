@@ -41,6 +41,16 @@ indices into the image.
 The variable `history` of an adata file is a text with one JSON object per line, one for each change: who, when,
 with which version, the step, its settings and the variables. `calliopy.io.read_history` reads it.
 
+## What is in a merged dataset
+
+A merged dataset made in the window has two more variables beside `proj_meta`, both text:
+
+- `description`: for people. An optional sentence on what the file is for, then what calliopy worked out: mice, exp group codes, which
+  experiments had which treatment at which time point, data, rates, and what is not stated.
+- `facts`: the same as JSON, `{path: {value, source, confirmed_by}}`. `confirmed_by` is null, because nobody has confirmed them when the file is
+  made. A term that the lab has defined also has `definition`. Paths are, e.g., `groups.<code>`, `conditions.<treatment>`, `variables.act`,
+  and `recordings.<ExpID>` with the mouse, site, code, date, channels, and fields of that experiment.
+
 ## Sampling rates
 
 Every recording in a metafile (`rd`) says its rates, in Hz. Files made by MATLAB, or by calliopy before 2027, do not have them.

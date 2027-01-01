@@ -82,6 +82,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `get_vel_ind_from_adata.m`, `pulsed_to_continuous.m`, `get_iframe_times.m`, `get_lick_times.m`, `EEG_check_gratings.m`, `WF_commodore.m`, `wid_show_stack_drift.m`, `online_retinotopy.m` | **Assumed rates:** 1,000 samples/s (`EEG_check_gratings`: 10,000) or 100 images/s are used if no rate is given, or always. For recordings with another rate, filters, windows, and times are off by the same factor. calliopy reads the rate from the files, or asks for it. | 2026-12-31 |
 | `24_ProjMeta/lab_note_page_get.m` | **Lab notes in metafiles:** every page whose name contains the mouse ID is taken, so a mouse also gets the pages of another one whose ID begins the same (`_155` and `_1553` of the same day). | 2026-12-31 |
 | `24_ProjMeta/generate_proj_meta.m` | **Short pulses in metafiles:** each trace keeps only its value at the time of each frame, so a pulse of a reward, light, or trigger that lies between two frames is lost. How many are lost depends on the frame rate per layer: of pulses of 10 ms, about 85 % at 15 frames/s. In calliopy every pulse covers at least one sample, so it does not make the lengthened traces (`_extended`, `_cont`, envelope of `StimulationPower`). | 2026-12-31 |
+| `24_ProjMeta/pm_info.m` | **Number of ROIs in the summary of a metafile:** widefield files with two channels (`act_ch525`, `act_ch610`) are listed with 0 cells, because only `act` is counted. | 2027-01-01 |
 
 ## Open: error or intended?
 
