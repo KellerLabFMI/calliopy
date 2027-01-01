@@ -112,7 +112,7 @@ class _Column:
         for plot in (self.mean, self.heat, self.cell):
             plot.over_time(False)
         self.single.over_time(True)
-        self.single.setLabel("bottom", "Time from onset (s)")
+        self.single.setLabel("bottom", "Time (s)")
         self.mean_curve = self.mean.plot(pen=_pen("text", 2))
         self.days: list[pyqtgraph.PlotDataItem] = []  # the same cell at other time points
         edge = [pyqtgraph.PlotCurveItem(), pyqtgraph.PlotCurveItem()]
@@ -226,7 +226,7 @@ class _Place(Panel):
         else:
             rgba[..., :3] = np.maximum(rgba[..., :3], 32)  # no response is not the same as no cortex
         rgba[..., 3] = opaque
-        rgba[_outline(np.where(mine, 1, -1), 2)] = (*pyqtgraph.mkColor(COLOR["accent"]).getRgb()[:3], 255)
+        rgba[_outline(np.where(mine, 1, -1), 3 if image is None else 2)] = (*pyqtgraph.mkColor(COLOR["text"]).getRgb()[:3], 255)
         self.cells.setImage(rgba, levels=(0, 255))
         what = place["labels"] if image is None else image
         if self._shown is not what:
@@ -697,7 +697,7 @@ class ResponsesWindow(qt.Window):
             days = self._other_days(column.event, choice)
             column.show_cell(mean, sem, days)
             column.show_map(1, single, level)
-            column.single.setLabel("bottom", "Time from onset (s)" + ("" if not len(single) else ", 1 event" if len(single) == 1 else f", {len(single)} events"))
+            column.single.setLabel("bottom", "Time (s)" + ("" if not len(single) else ", 1 event" if len(single) == 1 else f", {len(single)} events"))
             column.none.setVisible(self.one is not None and not len(single))
             curves += days + ([] if mean is None else [mean - sem, mean + sem])
         _same_range([c.cell for c in self.columns], curves)
