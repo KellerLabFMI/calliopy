@@ -19,17 +19,19 @@ Differences from MATLAB
   question for the files says which are not filled in.
 - A metafile can be deleted with a reason (``delete_metafile`` of ``Site.saves``). Its entry in the ExpLog stays, and deleted ones
   can be shown. One that a posting or a paper uses is locked.
+- What goes into a file is ticked. What it needs, and what cannot or should not go in (images, shutter and frame signals, channels
+  without a processing step), is gray and says why. Experiments that miss a step, such as the registration, are named before the
+  file is made. Keeping every 10th sample is offered only without imaging data.
 - The list says when experiments got one of the codes of a merged dataset after it was made.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QButtonGroup,
     QCheckBox,
     QDialog,
@@ -76,20 +78,24 @@ log = logging.getLogger(__name__)
 _STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_FILE: ("no file", "idle"),
            DELETED: ("deleted", "idle"), DELETED_BUT_THERE: ("deleted, file still there", "warning")}
 _TITLES = dict(zip(PLACES, ("Recording location", "Stimulation location", "Paradigm", "Marker")))
-_PURPOSE = "What is this file for? (optional)"
+_PURPOSE = "Purpose of this merged data file:"
+_DOWNSAMPLE = "Keep only every 10th sample of the aux channels"
 _CANCEL, _AGAIN, _NEW_CHANNEL = "Cancel", "Try again", "A new channel"
 
 
 class Choice:
-    """A list in :func:`ask_choices`: ``title``, ``items``, the ``chosen`` items to begin with, ``needed``: at least one."""
+    """A list in :func:`ask_choices`: ``title``, ``items``, the ``chosen`` items to begin with, ``needed``: at least one,
+    ``fixed``: the reason for each item that stays as it is, chosen or not."""
 
-    def __init__(self, title: str, items: Sequence[str], chosen: Sequence[str] = (), needed: bool = True):
+    def __init__(self, title: str, items: Sequence[str], chosen: Sequence[str] = (), needed: bool = True,
+                 fixed: Mapping[str, str] | None = None):
         self.title, self.items, self.chosen, self.needed = title, list(items), list(chosen), needed
+        self.fixed = dict(fixed or {})
 
 
 def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choice], check: str = "",
                 entry: str = "") -> tuple[list[list[str]], bool, str] | None:
-    """Ask with one window: lists with several choices, a check box and a line of text, which can stay empty.
+    """Ask with one window: lists of items to tick, a check box and a line of text, which can stay empty.
 
     None if it was closed.
     """
@@ -102,14 +108,14 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
     columns.setSpacing(SIZE["gap"])
     boxes = []
     for choice in lists:
-        box = qt.TextList(several=True)
-        box.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # each click adds or takes away
-        box.fill(choice.items)
+        box = qt.TickList()
+        box.fill(choice.items, {i: choice.fixed[item] for i, item in enumerate(choice.items) if item in choice.fixed})
         box.choose([i for i, item in enumerate(choice.items) if item in choice.chosen])
         columns.addLayout(qt.field(choice.title, box))
         boxes.append(box)
     layout.addLayout(columns, 1)
     checked, typed = QCheckBox(check), qt.Line()
+    typed.setPlaceholderText("Optional")
     if check:
         layout.addWidget(checked)
     if entry:
@@ -128,9 +134,9 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
         ok.setEnabled(not any(c.needed and c.items and not picked for c, picked in zip(lists, chosen())))
 
     for box in boxes:
-        box.itemSelectionChanged.connect(update)
+        box.changed.connect(update)
     update()
-    top.resize(max(420, 320 * len(lists)), 480)
+    top.resize(max(520, 460 * len(lists)), 520)
     return (chosen(), checked.isChecked(), typed.text()) if top.exec() == QDialog.DialogCode.Accepted else None
 
 
@@ -513,7 +519,9 @@ class MetafileTab(QWidget):
             answer = self.ask(self.win, title, f"Which experiments of {project}?", [Choice("Exp group codes", list(items))])
             if not answer:
                 return
-            codes, chosen = [items[i] for i in answer[0][0]], None
+            ask_which(new, [items[i] for i in answer[0][0]], None)
+
+        def ask_which(new: NewMetafile, codes: list[float], chosen: Sequence[int] | None):
             while True:
                 chosen = self.ask_experiments(self.win, title, "Which of these experiments should be in the merged dataset? "
                                               "All are selected, take out what does not belong.", new.experiments(codes), chosen)
@@ -524,7 +532,19 @@ class MetafileTab(QWidget):
                     break
                 text = f"None of the chosen experiments has the code {' or '.join(without)}. Choose one, or start again without this code."
                 self.win.dialogs.msgbox(title, text, "warn")
-            self.win.run_job("Look at the raw files", lambda: (new.read(codes, chosen), new)[1], ask_files, note=False)
+            self.win.run_job("Look at the raw files", lambda: (new.read(codes, chosen), new)[1], lambda _: check(new, codes), note=False)
+
+        def check(new: NewMetafile, codes: list[float]):
+            self.win.status.setText("")
+            if self.win.in_jobs(title, new.exp_ids):
+                return
+            if new.blocked:
+                text = "These experiments cannot be in the merged dataset as they are now:\n\n" + "\n".join(new.blocked_text())
+                self.win.dialogs.msgbox(title, text + "\n\nThey are not ticked in the list that follows. Go on without them, or cancel and "
+                                        "do the missing steps first.", "warn")
+                ask_which(new, codes, [e for e in new.exp_ids if e not in new.blocked])
+            else:
+                ask_files(new)
 
         def ask_channel(name, known):
             i = self.win.dialogs.listdlg(title, f'Channel "{name}" is not in all experiments. Which one is it?', [_NEW_CHANNEL, *known])
@@ -533,25 +553,23 @@ class MetafileTab(QWidget):
             return i - 1 if i else None
 
         def ask_files(new: NewMetafile):
-            self.win.status.setText("")
-            if self.win.in_jobs(title, new.exp_ids):
-                return
             try:
                 new.align(ask_channel)
             except _Stopped:
                 return
-            files, channels = new.suggested()
-            text = "What should be in the merged dataset? The images themselves (.bin, .wid) are usually left out."
-            if new.not_read:
-                text += f"\n\nLeft out, because nothing from them goes into a merged dataset yet: {', '.join(new.not_read)}"
+            (files, fixed_files), (channels, fixed_channels) = new.type_choices(), new.channel_choices()
+            text = "What should be in the merged dataset? What is gray cannot be changed."
+            if not new.has_images:
+                text += "\n\nNone of the experiments has imaging data, so this will be a dataset of behavior only."
+            if new.incomplete:
+                text += "\n\nThese experiments have no activity in it:\n" + "\n".join(new.incomplete_text())
             if empty := new.not_filled_in():
                 text += "\n\nThese fields are not filled in for all experiments and stay empty there. The Project tab has them:\n"
                 text += "\n".join(empty)
-            lists = [Choice("Types of files", new.file_types, files)]
+            lists = [Choice("Types of files", new.file_types, files, needed=False, fixed=fixed_files)]
             if new.channels:
-                lists.append(Choice("Aux channels", new.channels, channels, needed=False))
-            answer = self.ask(self.win, title, text, lists, "Without images: keep only every 10th sample of the aux channels",
-                              _PURPOSE)
+                lists.append(Choice("Aux channels", new.channels, channels, needed=False, fixed=fixed_channels))
+            answer = self.ask(self.win, title, text, lists, "" if new.has_images else _DOWNSAMPLE, _PURPOSE)
             if not answer:
                 return
             (files, *rest), downsample, purpose = answer

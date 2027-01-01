@@ -16,6 +16,7 @@ import os
 import re
 import stat
 import uuid
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,13 +25,15 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from .. import explog as _explog
-from ..data import LOAD_EXP_DEFERRED_FTYPES, list_file_types
+from ..data import list_file_types
 from ..io import load_ach_chans, save_h5
 from ..io._guard import changing
 from ..projmeta import (
     align_aux_channels,
+    assign_aux_method,
     generate_proj_meta,
     pm_info,
+    proj_meta_exp_type,
     proj_meta_selection,
     project_acodes,
 )
@@ -48,6 +51,7 @@ from ._describe import (
 from ._fields import ExperimentField, Values, for_dataset, missing_values, read_fields, read_values
 from ._session import code_name, code_number, exp_group_codes, text_of
 from ._site import SaveReport
+from ._stage import NOTHING, REGISTERED, ROIS, Z_STACK, Stages
 
 if TYPE_CHECKING:
     from ._channels import Channel
@@ -71,8 +75,12 @@ PLACES = ("recordinglocation", "stimulationlocation", "paradigm", "marker")
 """Fields that offer the values in use."""
 
 NO_SUMMARY = "No summary was saved with this file"
-NOT_READ = (*LOAD_EXP_DEFERRED_FTYPES, "sec.eye", ".run", ".vid", ".vid2", ".vid3")
-"""File types from which :func:`calliopy.projmeta.generate_proj_meta` takes nothing."""
+_OPTIONAL = (".vrd", ".eye", ".eyeR", ".ton", "owl.avi")
+"""File types that can be left out. Apart from these and the needed ones, nothing goes into a merged dataset
+(:func:`calliopy.projmeta.generate_proj_meta`)."""
+_CAMERAS = (".eye", ".eyeR", ".ton")
+"""Without imaging data there are no frame times, and nothing from these files goes into a merged dataset."""
+_IMAGES = re.compile(r"\d*\.(?:bin|wid|roi)")
 
 NOTES_NOT_READ = "The lab notes could not be read when this file was made"
 """In ``lab_notes``, so that nobody takes it for a mouse without notes."""
@@ -379,7 +387,8 @@ class NewMetafile:
 
     ``codes`` are the exp group codes of the project with their ExpIDs, ``descriptions`` what they stand for, ``labels`` what is
     known about their channels. After
-    :meth:`read`, ``file_types`` can be chosen and ``not_read`` cannot; after :meth:`align`, ``channels`` are the aux
+    :meth:`read`, ``file_types`` are the types of their files, ``has_images`` says whether they have imaging data, ``blocked`` why some
+    of them cannot be in the file, and ``incomplete`` why some have no activity; after :meth:`align`, ``channels`` are the aux
     channels of all experiments. ``name`` is the name of the file, after :meth:`register`. ``no_notes`` says why it has no
     lab notes if they could not be read, after :meth:`generate`. ``fields`` are the fields and
     ``imaging`` the imaging channels of the experiments, after :meth:`read`, and ``values`` what the fields say.
@@ -397,7 +406,10 @@ class NewMetafile:
         self.acodes: list[float] = []
         self.left_out: list[int] = []
         self.file_types: list[str] = []
-        self.not_read: list[str] = []
+        self.has_images = False
+        self.blocked: dict[int, str] = {}
+        self.incomplete: dict[int, str] = {}
+        self._types: dict[int, list[str]] = {}
         self.channels: list[str] = []
         self.name, self.uuid = "", str(uuid.uuid4())
         self.no_notes = ""
@@ -452,10 +464,12 @@ class NewMetafile:
             self._chosen = _explog.as_exp_log({k: v[keep] for k, v in self.exp_log.items()})
         el = self._chosen
         self._selection = sel = proj_meta_selection(el, self.project, self.acodes)
-        found = {t for e in sel.exp_ids[:, 1] for t in list_file_types(int(e), self.site.raw_data_dir, el)
-                 if not t.endswith(DELETE)}
-        self.file_types = sorted(t for t in found if t not in NOT_READ)
-        self.not_read = sorted(t for t in found if t in NOT_READ)
+        self._types = {e: list_file_types(e, self.site.raw_data_dir, el) for e in self.exp_ids}
+        found = {t for types in self._types.values() for t in types if not t.endswith(DELETE)}
+        self.file_types = sorted(found)
+        self._check()
+        if self.blocked:
+            return
         self._read_channels()
         self.fields = read_fields(self.site, self.project)
         self.values = read_values(self.site, self.project, self.fields)
@@ -466,6 +480,54 @@ class NewMetafile:
                 row = int(np.flatnonzero(stacks == stack)[0])
                 folder = self.site.raw_data_dir / str(el["pi"][row]) / str(el["animalid"][row])
                 self._labels.append(load_ach_chans(folder / f"S1-T{int(stack)}.ach"))
+
+    def _folder(self, exp_id: int) -> tuple[str, str]:
+        el = self._chosen
+        row = int(np.flatnonzero(np.asarray(el["expid"]).astype(np.int64) == exp_id)[0])
+        return str(el["pi"][row]), str(el["animalid"][row])
+
+    def _check(self) -> None:
+        """Find what would stop :meth:`generate` after a long calculation, or leave the activity out."""
+        kinds, self.blocked, self.incomplete = {}, {}, {}
+        for e, types in self._types.items():
+            kind = proj_meta_exp_type(types).exp_type
+            recorded = any(_IMAGES.fullmatch(t.removesuffix(DELETE)) for t in types)
+            kinds[e] = "two-photon" if kind == 0 else "widefield" if kind == 4 else "unknown" if recorded else ""
+        imaged = [k for k in kinds.values() if k]
+        self.has_images = bool(imaged)
+        main = max(("two-photon", "widefield"), key=imaged.count)
+        folders = {e: self._folder(e) for e in kinds}
+        stages = dict(Stages().read(self.site.adata_dir, folders)) if self.site.adata_dir.is_dir() else dict.fromkeys(kinds, NOTHING)
+        for e, kind in kinds.items():
+            if imaged and not kind:
+                self.blocked[e] = "no imaging data, unlike others"
+            elif kind == "unknown":
+                self.blocked[e] = "there are images, but no .ini or .wii file"
+            elif kind and kind != main:
+                self.blocked[e] = f"{kind}, while most others are {main}"
+            elif kind and (stage := stages.get(e)) in (NOTHING, Z_STACK):
+                self.blocked[e] = stage
+            elif kind and stage in (REGISTERED, ROIS):
+                why = "no ROIs" if stage == REGISTERED else "activity has to be calculated"
+                (self.blocked if kind == "widefield" else self.incomplete)[e] = why
+        if any(".lvd" in t for t in self.file_types):
+            for e, stack in self._selection.stack_ids[:, 1:3].astype(np.int64).tolist():
+                folder = self.site.raw_data_dir.joinpath(*folders[e])
+                if e not in self.blocked and (gone := [x for x in (".lvd", ".ach") if not (folder / f"S1-T{stack}{x}").is_file()]):
+                    self.blocked[e] = " and ".join(f"S1-T{stack}{x}" for x in gone) + " missing"
+
+    @staticmethod
+    def _by_reason(found: Mapping[int, str]) -> list[str]:
+        reasons = dict.fromkeys(found.values())
+        return [f"ExpID {id_text(e for e, why in found.items() if why == reason)}: {reason}" for reason in reasons]
+
+    def blocked_text(self) -> list[str]:
+        """``blocked``, one line for each reason."""
+        return self._by_reason(self.blocked)
+
+    def incomplete_text(self) -> list[str]:
+        """``incomplete``, one line for each reason."""
+        return self._by_reason(self.incomplete)
 
     def _read_channels(self) -> None:
         site, listed, unknown = self.site, {}, {}
@@ -499,10 +561,43 @@ class NewMetafile:
             return self._answers[name]
         return answer
 
-    def suggested(self) -> tuple[list[str], list[str]]:
-        """File types and channels that MATLAB advises: all but the images themselves, no shutter and frame signals."""
-        return ([t for t in self.file_types if not t.endswith((".bin", ".wid"))],
-                [c for c in self.channels if not re.search("shutter|framegalvo", c, re.IGNORECASE)])
+    def type_choices(self) -> tuple[list[str], dict[str, str]]:
+        """The file types to begin with, and the reason for each one that cannot be changed (chosen or not).
+
+        What :func:`calliopy.projmeta.generate_proj_meta` needs is always chosen, and what it does not use never is.
+        """
+        chosen, fixed = [], {}
+        for t in self.file_types:
+            if t in (".lvd", ".ach") or re.search(r"\.(?:ini|wii)$", t):
+                chosen.append(t)
+                fixed[t] = "always needed"
+            elif _IMAGES.fullmatch(t):
+                fixed[t] = "images are not included"
+            elif t not in _OPTIONAL:
+                fixed[t] = "not used"
+            elif t in _CAMERAS and not self.has_images:
+                fixed[t] = "only with imaging data"
+            elif t == ".vrd" and (without := [e for e, types in self._types.items() if t not in types]):
+                fixed[t] = f"missing for ExpID {id_text(without)}"
+            else:
+                chosen.append(t)
+        return chosen, fixed
+
+    def channel_choices(self) -> tuple[list[str], dict[str, str]]:
+        """The same for the aux channels: one without a processing step would be left out without a word."""
+        chosen, fixed = [], {}
+        for c in self.channels:
+            if re.search(r"shutter|frame[ _]?galvo", c, re.IGNORECASE):
+                fixed[c] = "nothing to analyze"
+                continue
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # the window says it
+                methods = assign_aux_method(c, self.project)
+            if not methods or "decodeFrequency" in methods:
+                fixed[c] = "no processing step yet"
+            else:
+                chosen.append(c)
+        return chosen, fixed
 
     @property
     def chosen_log(self) -> Mapping[str, Any]:
