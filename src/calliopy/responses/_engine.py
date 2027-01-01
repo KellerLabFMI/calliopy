@@ -93,7 +93,7 @@ class Response:
     first: np.ndarray
     """[cells x GRID], the average over one half of the events: for the order."""
     second: np.ndarray
-    """The average over the other half: to show."""
+    """The average over the other half: to show. Where a cell has only one event, both are its response to it."""
     mean: np.ndarray
     """The average over all events."""
     up: np.ndarray
@@ -298,14 +298,16 @@ class Dataset:
             act = cutter.reduce(act[:, :layer.times.size]) * (1 if signal == "spks" else 100)
             for event, at in times.items():
                 frames, ok = cutter.frames(at)
+                before = 0
                 for session, ran in dict.fromkeys(zip(*kinds[event])):
                     these = np.flatnonzero(ok & (kinds[event][0] == session) & (kinds[event][1] == ran))
                     moves = None if ran < 0 else bool(ran)
                     if z == rec.layers[0]:
                         counts[event, session, moves] = these.size
                     for half in (0, 1):
-                        part = frames[these[half::2]]
+                        part = frames[these[(half - before) % 2::2]]  # in turn through all sessions, so that both halves get some of a few events
                         sums.setdefault((event, session, moves, half), []).append(_add_up(cutter, act, part))
+                    before += these.size
         joined = {k: _Sum(*(np.concatenate([getattr(s, f) for s in v]) for f in ("total", "n", "size", "square"))) for k, v in sums.items()
                   if sum(len(s.n) for s in v) == len(cells)}
         return Summary(rec, cells, np.array(present, bool), places, areas, joined, {k: v for k, v in counts.items() if v},
@@ -421,9 +423,9 @@ def responses(summaries: list[Summary], event: str, session: str = ALL, mouse: s
             parts = [p.add(s.sums[*k, half]) for half, p in enumerate(parts)]
         both = parts[0].add(parts[1])
         with np.errstate(divide="ignore", invalid="ignore"):
-            for half, p in zip(halves, parts, strict=True):
-                half.append(p.total / p.n[:, None])
             means.append(both.total / both.n[:, None])
+            for half, p in zip(halves, parts, strict=True):  # a single event has no second half: it is shown as it is
+                half.append(np.where(p.n[:, None] > 0, p.total / p.n[:, None], means[-1]))
             size, n = both.size / both.n, both.n
             t = size / np.sqrt(np.maximum(both.square / n - size ** 2, 0) / (n - 1))
             small = (n >= 3) & (2 * special.stdtr(np.maximum(n - 1, 1), -np.abs(t)) < _P)
