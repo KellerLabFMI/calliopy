@@ -89,7 +89,7 @@ uv run --all-extras python -m calliopy.responses FILE
 - **One cell:** a click on a row, or the arrow keys, show its average, each single event, its recording with the behavior, and where it is.
 - **Choices:** site, time point, session, running or sitting, and the signal (activity, activity without neuropil, spikes).
 
-The file is only read. Datasets without cells or ROIs (EEG) are not shown.
+"Help" (F1) lists what the keys and the mouse do. The file is only read. Datasets without cells or ROIs (EEG) are not shown.
 
 ## Develop
 

@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 import pytest
+from PySide6.QtGui import QShortcut
+from PySide6.QtWidgets import QLabel
 from qt_helpers import process
 from responses_data import RESPONDS_TO, make_dataset, make_record
 
@@ -277,6 +279,47 @@ def test_window_sorts_by_an_event_and_shows_a_cell(opened, tmp_path):
     win._clicked_event("AirPuff", 3.2)
     low, high = win.raw.viewRange()[0]
     assert low < win.one.events["AirPuff"][3] < high < low + 50
+
+
+def test_cells_with_one_or_two_events_are_in_the_heat_map(tmp_path):
+    data = Dataset(_saved(tmp_path, sites=1, layers=1, n=3000))  # AirPuff: one in each session
+    s = data.read(data.recordings[0])
+    both = responses([s], "AirPuff")
+    assert both.n_events == 2 and np.isfinite(both.second).all() and not np.allclose(both.first, both.second)
+    one = responses([s], "AirPuff", "gratings")
+    assert one.n_events == 1 and np.array_equal(one.second, one.mean) and np.array_equal(one.first, one.mean)
+
+
+def test_the_chosen_cell_is_marked_however_thin_its_row_is(opened, tmp_path):
+    win = opened(_saved(tmp_path, sites=12, layers=2, n=3000))
+    win.step(50)
+    row = win._row_of(win.cell)
+    column = win.columns[0]
+    height = column.heat.getViewBox().height() / len(win.rows)
+    top, bottom = (line.value() for line in column.marks)
+    assert top < row + 0.5 < bottom and (bottom - top) * height >= 6
+    assert column.arrows.isVisible() and set(column.arrows.getData()[1]) == {row + 0.5}
+    (x,), (y,) = win.place.ring.getData()
+    assert win.place.labels[int(y), int(x)] == win.read[win.cell.recording].cells.index(win.cell)
+
+
+def test_help_says_what_the_keys_do(opened, tmp_path):
+    win = opened(_saved(tmp_path))
+    win.help_button.click()
+    texts = [w.text() for w in win.help.findChildren(QLabel)]
+    assert {"Keys", "Mouse", "↓ or →", "Next cell, in the order of the heat maps"} <= set(texts)
+    first = win.help
+    win.show_help()
+    assert win.help is first  # not a second one
+    first.close()
+    win.show_help()
+    assert win.help is not first and win.help.exists()
+    keys = {s.key().toString(): s for s in win.findChildren(QShortcut) if s.parent() is win}
+    assert set(keys) == {"Down", "Right", "Up", "Left", "PgDown", "PgUp", "F1"}
+    row = win._row_of(win.cell)
+    keys["PgDown"].activated.emit()
+    keys["Left"].activated.emit()
+    assert win._row_of(win.cell) == row + 9
 
 
 def test_window_choices(opened, tmp_path):
