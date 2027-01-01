@@ -2,8 +2,8 @@
 
 A job is one step (Register data, Calculate activity, ...) on some experiments. :class:`JobList` runs the
 jobs in one thread, one experiment after the other, and estimates how long they take: from the size of
-the raw files and the speed that was measured on the last experiments of the same kind. Nothing here
-uses Qt.
+the raw files and the speed that was measured on the last experiments of the same kind, and from what a
+running step says about how far it is (:mod:`calliopy._progress`). Nothing here uses Qt.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .._progress import following
 from ..dataviewer import follow_opening
 from ..io._guard import is_writing, stop_writing
 from ._dispatch import ExpResult
@@ -34,6 +35,11 @@ SAVES_NOTHING = {"new registration"}
 """Kinds of jobs that change no file: they count for the speed if they have a result."""
 OTHER_SPEED = 2.0
 """Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""
+
+ENOUGH = 0.02
+"""Share of an experiment that has to be done before the time left is calculated from it."""
+STILL = 60.0
+"""Seconds without any progress after which the list says so."""
 
 
 def duration_text(seconds: float | None) -> str:
@@ -69,6 +75,10 @@ class Job:
     n_done: int = 0
     began: float = 0.0
     """When the present experiment began (``time.monotonic``)."""
+    share: float | None = None
+    """How much of the present experiment is done, 0 to 1; None if the step does not say."""
+    moved: float = 0.0
+    """When ``share`` was last told (``time.monotonic``)."""
     ended: datetime.datetime | None = None
     size_of: Mapping[int, int] = field(default_factory=dict)
 
@@ -81,6 +91,10 @@ class Job:
     def left(self) -> list[int]:
         """Experiments that are not finished, the present one first."""
         return self.exp_ids[self.n_done:] if self.active else []
+
+    def is_at(self, share: float) -> None:
+        """This share of the present experiment is done."""
+        self.moved, self.share = time.monotonic(), share
 
 
 class ViewerOpening:
@@ -214,9 +228,11 @@ class JobList:
             for exp_id in job.exp_ids:  # an error of one does not keep the others from being done
                 if job.stopping:
                     break
+                job.share = None
                 job.began, before = time.monotonic(), self._stamp(job, exp_id)
                 try:
-                    results = list(job.run(exp_id) or [])
+                    with following(job.is_at):
+                        results = list(job.run(exp_id) or [])
                 except Exception as err:  # noqa: BLE001 - shown in the window
                     results = [ExpResult(exp_id, (), None, err)]
                 error = next((r.error for r in results if r.error is not None), None)
@@ -245,23 +261,50 @@ class JobList:
             similar = old / OTHER_SPEED <= new <= old * OTHER_SPEED
             self.speeds[job.kind] = (old + new) / 2 if similar else new
 
-    def _expected(self, job: Job, exp_id: int) -> float | None:
-        size, speed = job.size_of.get(exp_id), self.speeds.get(job.kind, FIRST_SPEED.get(job.kind))
+    def _expected(self, job: Job, exp_id: int, speed: float | None = None) -> float | None:
+        size, speed = job.size_of.get(exp_id), speed or self.speeds.get(job.kind, FIRST_SPEED.get(job.kind))
         if size == 0:
             return 0.0
         return None if size is None or speed is None else size * speed
+
+    def late(self, job: Job) -> str:
+        """What is wrong with the time of a running job, empty if nothing is: it does not go on, or takes longer than expected."""
+        if job.state != RUNNING or not job.left:
+            return ""
+        now = time.monotonic()
+        if job.share is not None:
+            still = now - job.moved
+            return f"no progress for {duration_text(still)}" if still > STILL else ""
+        expected = self._expected(job, job.left[0])
+        return "longer than expected" if expected is not None and now - job.began > 1.2 * expected + 30 else ""
+
+    def _running(self, job: Job) -> tuple[float | None, float | None]:
+        """Seconds left for the present experiment of a running job, and the seconds per byte of this experiment.
+
+        None: not known, or not known yet."""
+        if self.late(job):
+            return None, None
+        now, exp_id, share = time.monotonic(), job.left[0], job.share
+        if share is None or share < ENOUGH:
+            expected = self._expected(job, exp_id)
+            return None if expected is None else max(0.0, expected - (now - job.began)), None
+        whole = (job.moved - job.began) / share
+        size = job.size_of.get(exp_id, 0)
+        return max(0.0, whole - (now - job.began)), whole / size if size else None
 
     def time_left(self, job: Job) -> float | None:
         """Seconds until ``job`` is done, with all that run before it; None if that is not known."""
         total = 0.0
         for j in self.active():
             exp_ids = j.left[:1] if j.stopping else j.left
+            speed = None
             for i, e in enumerate(exp_ids):
-                expected = self._expected(j, e)
+                if i == 0 and j.state == RUNNING:
+                    expected, speed = self._running(j)
+                else:  # the others of this job are as fast as the present one
+                    expected = self._expected(j, e, speed)
                 if expected is None:
                     return None
-                if i == 0 and j.state == RUNNING:
-                    expected = max(0.0, expected - (time.monotonic() - j.began))
                 total += expected
             if j is job:
                 break

@@ -16,6 +16,7 @@ from test_app_window import choose, open_window, state  # noqa: F401  (fixture)
 from unprotected import raw_data_open
 
 import calliopy.app as kpkg
+from calliopy._progress import following, part, report
 from calliopy.app import _twophoton
 from calliopy.app._dispatch import ExpResult
 from calliopy.app._jobs import Job, JobList, duration_text
@@ -118,7 +119,60 @@ def test_estimated_time(tmp_path, monkeypatch):
     jobs.jobs.append(unknown)
     assert jobs.time_left(waiting) == pytest.approx(150) and jobs.time_left(unknown) is None
     waiting.state, waiting.began = "running", now[0] - 400
-    assert jobs.time_left(waiting) == 0  # takes longer than expected
+    assert jobs.time_left(waiting) is None and jobs.late(waiting) == "longer than expected"
+
+
+def test_time_from_the_progress_of_a_step(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("calliopy.app._jobs.time.monotonic", lambda: now[0])
+    seen = []
+
+    def run(exp_id):
+        for share in (0.01, 0.25, 0.5):
+            now[0] += 1000 * share
+            report(share)
+            seen.append(jobs.time_left(job))
+        now[0] += 59
+        seen.append((jobs.late(job), jobs.time_left(job)))
+        now[0] += 121
+        seen.append((jobs.late(job), jobs.time_left(job)))
+        return []
+
+    jobs = JobList(lambda job: None, {"a": 0.1}, threaded=False)  # as if it took 100 s
+    job = Job("A", "a", [1, 2], run, sizes=lambda ids: {1: 1000, 2: 2000})
+    jobs.add(job)
+    first = seen[:5]
+    assert first[0] == pytest.approx(90 + 200)  # too early to tell from the progress
+    assert first[1] == pytest.approx(260 * 3 + 260 * 4 * 2)  # the second one is as fast as the first
+    assert first[2] == pytest.approx(760 + 760 * 2 * 2)
+    assert first[3] == ("", pytest.approx(760 - 59 + 760 * 2 * 2))
+    assert first[4] == ("no progress for 3 min", None)
+    assert seen[5] == pytest.approx(190)  # the second one begins anew
+    report(0.5)  # nobody listens
+
+
+def test_parts_of_a_progress():
+    seen = []
+    with following(seen.append):
+        with part(0, 0.5), part(0.5, 1):
+            report(0.5)
+        report(1)
+    assert seen == [0.375, 1]
+
+
+def test_what_the_window_says_about_a_running_job(open_window):  # noqa: F811
+    win = open_window()
+    job = Job("Calculate activity", "activity", [340007], lambda e: [], whose="340007", state="running", share=0.43)
+    job.began, job.moved = time.monotonic() - 440, time.monotonic()
+    win.jobs.jobs.append(job)
+    win._show_jobs()
+    assert win._job_line(job) == ("Calculate activity: 340007", ("43 %, 10 min", "active"))
+    assert win.jobs_text.text().startswith("All done in about 10 min")
+    job.moved -= 300
+    win._show_jobs()
+    assert win._job_line(job)[1] == ("no progress", "warning")
+    assert win.jobs_text.text() == "Calculate activity: no progress for 5 min. When it is done is not known."
+    win.jobs.jobs.clear()
 
 
 def test_time_of_a_job_that_saves_nothing(monkeypatch):

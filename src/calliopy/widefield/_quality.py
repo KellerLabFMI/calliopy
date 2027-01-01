@@ -15,8 +15,9 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from .._matlab import normxcorr2
-from ..io import MatStruct, load_wid_data
-from ._activity import _roi_means, _struct_list
+from .._progress import part
+from ..io import MatStruct
+from ._activity import _roi_means, _struct_list, _wid_roi_means
 from ._transform import warp_image
 
 __all__ = [
@@ -235,10 +236,13 @@ def wid_mean_roi_trace(data: Any, indices: Sequence[Any], *,
     to 1 is not NaN here: it contributes pixel 1, as in MATLAB. Empty ROIs are NaN and
     ignored. Differences from MATLAB: sums are exact (float64) before rounding to float32.
     """
-    means = _roi_means(data, indices, chunk_frames=chunk_frames).astype(np.float64)
+    return _mean_over_rois(_roi_means(data, indices, chunk_frames=chunk_frames))
+
+
+def _mean_over_rois(means: np.ndarray) -> np.ndarray:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN frames give NaN
-        return np.nanmean(means, axis=0).astype(np.float32)
+        return np.nanmean(means.astype(np.float64), axis=0).astype(np.float32)
 
 
 def activity_similarity(activities: Sequence[Any], wid_mean_trace: Any) -> float:
@@ -312,11 +316,7 @@ def _channel_act_similarity(items: list, wid_fnames: Any, index_field: str, act_
     if not all(act_field in s for s in items):
         raise ValueError(f"Activity not calculated yet (no ROIs field {act_field!r})")
     indices = [s.get(index_field, np.empty((0, 0))) for s in items]
-    traces = []
-    for path in _paths(wid_fnames):
-        data = load_wid_data(path).wid_data
-        traces.append(wid_mean_roi_trace(data, indices, chunk_frames=chunk_frames))
-        del data
+    traces = [_mean_over_rois(means) for means in _wid_roi_means(_paths(wid_fnames), indices, chunk_frames=chunk_frames)]
     trace = np.concatenate(traces) if traces else np.zeros(0, dtype=np.float32)
     return activity_similarity([s[act_field] for s in items], trace)
 
@@ -390,9 +390,11 @@ def wid_adata_check(rois: Any, wid_fnames: Any, *, first_frame: Any = None, tfor
     if act_similarity is not None:
         act = act_similarity
     elif two_ch:
-        act = min(_channel_act_similarity(items, wid_fnames[ch], f"indices_{ch}",
-                                          f"activity_{ch}", chunk_frames)
-                  for ch in ("ch525", "ch610"))
+        per_channel = []
+        for k, ch in enumerate(("ch525", "ch610")):
+            with part(k / 2, (k + 1) / 2):
+                per_channel.append(_channel_act_similarity(items, wid_fnames[ch], f"indices_{ch}", f"activity_{ch}", chunk_frames))
+        act = min(per_channel)
     else:
         act = _channel_act_similarity(items, wid_fnames, "indices", "activity", chunk_frames)
 

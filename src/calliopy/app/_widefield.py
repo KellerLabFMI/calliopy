@@ -653,7 +653,7 @@ def calc_widefield_act_exp(
         four corner ROIs that an earlier run appended are removed first. MATLAB has no such
         option (it always returns).
     chunk_frames : int, optional
-        Frames read at a time from a ``.wid`` file (default about 256 MB).
+        Frames read at a time from a ``.wid`` file (default about 32 MB).
 
     Returns
     -------
