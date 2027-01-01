@@ -24,15 +24,16 @@ import math
 import os
 import warnings
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import scipy.ndimage
 
-from calliopy._matlab import corr2, filter2, mround
+from calliopy._matlab import corr2, mround
 from calliopy.io import MatStruct, load_roi_data, load_wid_data, load_wii_data
-from calliopy.widefield._frames import register_frames
+from calliopy.widefield._frames import n_threads, register_frames
 from calliopy.widefield._transform import fit_similarity, warp_image
 
 __all__ = [
@@ -113,24 +114,68 @@ class _MattesLevel:
     binned with a zero-order (box) window, moving intensities with a cubic B-spline Parzen
     window (Mattes et al. 2003); samples that map outside the moving image or are not finite
     are left out. Coordinates are 0-based (x = column, y = row) of the full-resolution image.
+
+    This is calculated hundreds of times for each pair of images, so the pixels are taken in blocks of rows that fit
+    into the processor's cache, in the threads of ``pool``. The blocks do not depend on the number of threads, so the
+    result is the same on every computer. The four weights of a pixel are polynomials of its place ``u`` in its bin:
+    the sums of 1, u, u^2 and u^3 in each bin are enough to get the histogram.
     """
 
-    def __init__(self, fixed, moving, factor, centre, length, n_bins):
+    _BLOCK = 1 << 17  # pixels
+
+    def __init__(self, fixed, moving, factor, centre, length, n_bins, pool=None):
         self.n_bins = n_bins
-        self.moving = moving
+        self.moving = np.ascontiguousarray(moving)
         self.factor = factor
         self.centre = centre
         self.length = length
+        self.pool = pool
         flo, fsize = _bin_range(fixed, n_bins)
         self.mlo, self.msize = _bin_range(moving, n_bins)
-        fvals = fixed.ravel()
-        good = np.isfinite(fvals)
-        fbin = np.floor((np.where(good, fvals, flo) - flo) / fsize + _PARZEN_PAD)
-        fbin = np.clip(fbin, _PARZEN_PAD, n_bins - _PARZEN_PAD - 1).astype(np.int64)
-        gy, gx = np.mgrid[0 : fixed.shape[0], 0 : fixed.shape[1]]
-        self.fbase = (fbin * n_bins)[good]
-        self.gx = (gx.ravel()[good] * factor).astype(np.float64)
-        self.gy = (gy.ravel()[good] * factor).astype(np.float64)
+        self.all_finite = bool(np.isfinite(moving).all())
+        good = np.isfinite(fixed)
+        fbin = np.floor((np.where(good, fixed, flo) - flo) / fsize + _PARZEN_PAD)
+        fbin = np.clip(fbin, _PARZEN_PAD, n_bins - _PARZEN_PAD - 1).astype(np.intp)
+        # rows of the histogram: bins of the fixed image, and one more for its pixels that are not finite
+        self.fbase = np.where(good, fbin, n_bins) * n_bins
+        rows = max(1, self._BLOCK // fixed.shape[1])
+        self.blocks = [slice(r, min(r + rows, fixed.shape[0])) for r in range(0, fixed.shape[0], rows)]
+
+    def _sums(self, rows: slice, ax, bx, cx, ay, by, cy) -> np.ndarray:
+        """Sums of 1, u, u^2, u^3 per bin of the rows, which map to ``x = ax col + bx row + cx`` (``y`` likewise)."""
+        h, w = self.moving.shape
+        size = (self.n_bins + 1) * self.n_bins
+        col = np.arange(self.fbase.shape[1], dtype=np.float64)
+        row = np.arange(rows.start, rows.stop, dtype=np.float64)[:, None]
+        x = (ax * col + (bx * row + cx)).ravel()
+        y = (ay * col + (by * row + cy)).ravel()
+        fbase = self.fbase[rows].ravel()
+        ok = (x >= 0) & (x <= w - 1) & (y >= 0) & (y <= h - 1)
+        if not ok.all():
+            x, y, fbase = x[ok], y[ok], fbase[ok]
+        # linear interpolation in the moving image
+        x0 = np.minimum(x.astype(np.intp), w - 2)
+        y0 = np.minimum(y.astype(np.intp), h - 2)
+        x -= x0
+        y -= y0
+        at = y0 * w + x0
+        pixels = self.moving.ravel()
+        with np.errstate(invalid="ignore"):
+            upper, right = pixels.take(at), pixels[1:].take(at)
+            upper += (right - upper) * x
+            lower, right = pixels[w:].take(at), pixels[w + 1 :].take(at)
+            lower += (right - lower) * x
+            value = upper + (lower - upper) * y
+        if not self.all_finite:
+            fin = np.isfinite(value)
+            value, fbase = value[fin], fbase[fin]
+        value = (value - self.mlo) / self.msize + _PARZEN_PAD
+        k = np.minimum(value.astype(np.intp), self.n_bins - _PARZEN_PAD)
+        u = value - k
+        k += fbase
+        u2 = u * u
+        return np.stack([np.bincount(k, minlength=size), np.bincount(k, u, size), np.bincount(k, u2, size),
+                         np.bincount(k, u2 * u, size)])
 
     def __call__(self, p: np.ndarray) -> float:
         """Negative mutual information (nats) for parameters ``p`` (see _params_to_a0)."""
@@ -138,39 +183,25 @@ class _MattesLevel:
         s = 1.0 + dscale
         if s <= 0:
             return 0.0
-        co, si = math.cos(theta), math.sin(theta)
+        co, si = math.cos(theta) / s, math.sin(theta) / s
         cx, cy = self.centre
-        dx = self.gx - cx - tx * self.length
-        dy = self.gy - cy - ty * self.length
-        xm = (cx + (co * dx + si * dy) / s) / self.factor
-        ym = (cy + (-si * dx + co * dy) / s) / self.factor
-        h, w = self.moving.shape
-        ok = (xm >= 0) & (xm <= w - 1) & (ym >= 0) & (ym <= h - 1)
-        if np.count_nonzero(ok) < 16:
-            return 0.0
-        vm = scipy.ndimage.map_coordinates(
-            self.moving, [ym[ok], xm[ok]], order=1, prefilter=False
-        )
-        fin = np.isfinite(vm)
-        vm = vm[fin]
-        fbase = self.fbase[ok][fin]
+        dx = -cx - tx * self.length
+        dy = -cy - ty * self.length
+        place = (co, si, (cx + co * dx + si * dy) / self.factor,
+                 -si, co, (cy - si * dx + co * dy) / self.factor)
+        run = map if self.pool is None or len(self.blocks) < 2 else self.pool.map
         nb = self.n_bins
-        cm = (vm - self.mlo) / self.msize + _PARZEN_PAD
-        k0 = np.floor(cm).astype(np.int64)
-        u = cm - k0
-        u2 = u * u
-        u3 = u2 * u
-        weights = ((1 - u) ** 3 / 6, (3 * u3 - 6 * u2 + 4) / 6, (-3 * u3 + 3 * u2 + 3 * u + 1) / 6,
-                   u3 / 6)
-        idx = np.concatenate([fbase + np.clip(k0 + j, 0, nb - 1) for j in (-1, 0, 1, 2)])
-        joint = np.bincount(idx, weights=np.concatenate(weights), minlength=nb * nb)
-        total = joint.sum()
-        if total <= 0:
+        m0, m1, m2, m3 = sum(run(lambda rows: self._sums(rows, *place), self.blocks)).reshape(4, nb + 1, nb)[:, :nb]
+        if m0.sum() < 16:
             return 0.0
-        pj = joint.reshape(nb, nb) / total
+        joint = np.zeros((nb, nb + 1))  # the last column only gets weights of 0: no value is above the last bin
+        weights = (m0 - 3 * m1 + 3 * m2 - m3, 3 * m3 - 6 * m2 + 4 * m0, -3 * m3 + 3 * m2 + 3 * m1 + m0, m3)
+        for j, weight in zip((-1, 0, 1, 2), weights):
+            joint[:, 1 + j : nb - 1 + j] += weight[:, 1 : nb - 1] / 6
+        pj = joint / joint.sum()
         pf = pj.sum(axis=1, keepdims=True)
         pm = pj.sum(axis=0, keepdims=True)
-        nz = pj > 0
+        nz = pj > 1e-15  # what rounding leaves in an empty bin is not counted
         return -float(np.sum(pj[nz] * np.log(pj[nz] / (pf * pm)[nz])))
 
 
@@ -314,11 +345,12 @@ maximum_iterations
     if initialize_translation and mov.shape == fix.shape:
         dr, dc = _phase_correlation(mov, fix)
         p[2], p[3] = -dc / length, -dr / length
-    for level in range(len(pyramid) - 1, -1, -1):
-        f_l, m_l = pyramid[level]
-        metric = _MattesLevel(f_l, m_l, 2**level, centre, length, int(number_of_histogram_bins))
-        p = _one_plus_one(metric, p, rng, growth_factor, initial_radius, epsilon,
-                          maximum_iterations)
+    with ThreadPoolExecutor(n_threads(), "registration") as pool:
+        for level in range(len(pyramid) - 1, -1, -1):
+            f_l, m_l = pyramid[level]
+            metric = _MattesLevel(f_l, m_l, 2**level, centre, length, int(number_of_histogram_bins), pool)
+            p = _one_plus_one(metric, p, rng, growth_factor, initial_radius, epsilon,
+                              maximum_iterations)
     return _params_to_matrix(p, centre, length)
 
 
@@ -418,9 +450,13 @@ def registration_similarity(moving, fixed, tform, frac_boundary: float) -> float
 
 def _local_normalise(img: np.ndarray, win_size: int) -> np.ndarray:
     """``double(img) ./ filter2(ones(win)/win^2, img)`` (zero-padded local mean)."""
-    kernel = np.ones((win_size, win_size)) / win_size**2
+    img = np.asarray(img, dtype=np.float64)
+    total = img
+    for axis in (0, 1):  # the sum over a square is a sum over its rows of sums over its columns
+        # filter2 puts an even window one pixel further than scipy does
+        total = scipy.ndimage.correlate1d(total, np.ones(win_size), axis, mode="constant", origin=win_size % 2 - 1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.asarray(img, dtype=np.float64) / filter2(kernel, img)
+        return img / (total / win_size**2)
 
 
 def compute_tform(
