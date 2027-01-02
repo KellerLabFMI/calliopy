@@ -11,6 +11,7 @@ import pyqtgraph
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import (
+    QGraphicsItem,
     QHBoxLayout,
     QHeaderView,
     QPushButton,
@@ -38,6 +39,12 @@ def color_tables() -> dict[str, np.ndarray]:
     tables = {name: np.repeat(np.round(255 * y).astype(np.uint8)[:, None], 3, axis=1) for name, y in grey.items()}
     tables["Magma"] = pyqtgraph.colormap.get("magma").getLookupTable(nPts=256, alpha=False).astype(np.uint8)
     return {**tables, **{f"{name}, inverted": lut[::-1] for name, lut in tables.items()}}
+
+
+def _draw_once(curve: pyqtgraph.PlotDataItem) -> None:
+    """Keep the picture of a curve while only the time cursor moves over it: drawing the lines takes longer than all
+    else in the window."""
+    curve.curve.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
 
 class _ImageBox(pyqtgraph.ViewBox):
@@ -350,6 +357,7 @@ class TracePanel(Panel):
         panel.view.addItem(roi)
         curve = self.area_plot.plot(pen=pen, connect="finite")
         curve.setDownsampling(auto=True, method="peak")
+        _draw_once(curve)
         series = panel.series
         x = series.times if series.linked else np.arange(1.0, series.n_frames + 1)
         area = Area(f"Area {self._numbers}", self._numbers, panel, roi, curve, x,
@@ -439,6 +447,7 @@ class TracePanel(Panel):
             ticks.append((base + 0.45, self.rec.aux_names[k]))
             if k in self.loaded:
                 self.curves.append((self.plot.plot(pen=plot_pen(k)), self.loaded[k], base))
+                _draw_once(self.curves[-1][0])
         self.plot.getAxis("left").setTicks([ticks])
         self.plot.setYRange(-0.05, max(len(chosen), 1), padding=0)
         self.draw_range()

@@ -41,15 +41,18 @@ from ._engine import (
     good_levels,
     group_files,
     load_traces,
-    mean_image,
 )
 from ._export import save_areas, save_video
 from ._panels import Area, ImagePanel, TracePanel, color_tables
+from ._playback import ReadAhead
 
 log = logging.getLogger(__name__)
 
 _SPEEDS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
 _TICK_MS = 33
+_TICK_PLAYING_MS = 16
+_FILL = 0.5  # seconds of playback that are read before it begins
+_FILL_MOST = 1.5  # seconds that it waits for them
 _TEXT_LIMIT = 2_000_000  # characters of a text file
 
 
@@ -71,10 +74,12 @@ class ViewerWindow(QMainWindow):
         self.traces: TracePanel | None = None
         self._opening: tuple[Progress, Future] | None = None
         self._drawn = None
-        self._images_pool = ThreadPoolExecutor(1, "images")
+        self._images_pool = ThreadPoolExecutor(4, "images")
         self._traces_pool = ThreadPoolExecutor(1, "traces")
         self._areas_pool = ThreadPoolExecutor(4, "areas")  # a new area does not wait for the one before
         self._jobs_pool = ThreadPoolExecutor(1, "jobs")
+        self.ahead: ReadAhead | None = None
+        self._filling: float | None = None  # since when playback waits for its first images
         self._job: tuple[str, Progress, Future, object] | None = None  # what, how far, result, what to do with it
 
         self.status = StatusDot("idle", "No recording")
@@ -127,6 +132,7 @@ class ViewerWindow(QMainWindow):
         self.recordings.currentIndexChanged.connect(self.open_group)
         self._last_tick = time.monotonic()
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.timer.start(_TICK_MS)
         if self.groups:
@@ -279,6 +285,7 @@ class ViewerWindow(QMainWindow):
         self.remove_areas()
         self.problems.clear()
         self.position, self._drawn = None, None
+        self._close_ahead()
         for panel in self.images:
             panel.setParent(None)
             panel.deleteLater()
@@ -310,6 +317,7 @@ class ViewerWindow(QMainWindow):
 
     def _opened(self, rec: Recording, levels: dict[str, tuple[float, float]]) -> None:
         self.position = Position(rec)
+        self.ahead = ReadAhead(self.position)
         for line in rec.problems:
             self.problems.add(line)
         for series in rec.series.values():
@@ -356,6 +364,13 @@ class ViewerWindow(QMainWindow):
     def go_to_time(self, at: float) -> None:
         if self.position is not None:
             self.position.go_to_time(at)
+            self._jumped()
+
+    def _jumped(self) -> None:
+        """What was read ahead is of no use: playback waits a moment until there is enough again."""
+        self._filling = time.monotonic()
+        if self.ahead is not None:
+            self.ahead.start(self._filling)
 
     def step(self, n: int) -> None:
         self.play_button.setChecked(False)
@@ -368,6 +383,32 @@ class ViewerWindow(QMainWindow):
     def _show_playing(self, playing: bool) -> None:
         self.play_button.setText("Pause" if playing else "Play")
         self.play_button.setIcon(icon("pause" if playing else "play", "on_accent"))
+        self.timer.start(_TICK_PLAYING_MS if playing else _TICK_MS)
+        if playing:
+            self._jumped()
+            self._played = {p.series.name: [] for p in self.images}
+        elif self.ahead is not None:
+            self._report_playback()
+
+    def _report_playback(self) -> None:
+        """How smooth it was, in the log and when the mouse rests on the button."""
+        shown = []
+        for name, times in self._played.items():
+            if len(times) > 2:
+                gaps = np.diff(times)
+                shown.append(f"{name}: {1 / np.mean(gaps):.1f} images/s, longest gap {1000 * np.max(gaps):.0f} ms")
+        if shown:
+            reading = list(self.ahead.read_times)
+            took = f"{1000 * np.median(reading):.0f} ms, longest {1000 * max(reading):.0f} ms" if reading else "not known"
+            text = "\n".join([f"Last playback, {self.speed.currentText()}", *shown, f"Reading an image: {took}",
+                              *([f"Too slow: 1 of {self.ahead.sparse} images is shown"] if self.ahead.sparse > 1 else [])])
+            self.play_button.setToolTip(text)
+            log.info("%s", text.replace("\n", "; "))
+
+    def _close_ahead(self) -> None:
+        if self.ahead is not None:
+            self.ahead.close()
+            self.ahead = None
 
     def _slider_moved(self, value: int) -> None:
         if self.position is None:
@@ -376,10 +417,12 @@ class ViewerWindow(QMainWindow):
             self.position.go_to_time(value / 1000)
         else:
             self.position.go_to_loose(value)
+        self._jumped()
 
     def _frame_typed(self, name: str, frame: int) -> None:
         if self.position is not None:
             self.position.go_to_frame(name, frame)
+            self._jumped()
 
     def _cursor_moved(self, to: float) -> None:
         if self.position is None:
@@ -388,6 +431,7 @@ class ViewerWindow(QMainWindow):
             self.position.go_to_time(to)
         else:
             self.position.go_to_loose(round(to) - 1)
+        self._jumped()
 
     # ------------------------------------------------------------------ areas, averages, export
     @property
@@ -586,9 +630,10 @@ class ViewerWindow(QMainWindow):
         if self.position is None:
             return
         if self.play_button.isChecked():
-            self.position.play(min(passed, 0.25) * _SPEEDS[self.speed.currentIndex()])
-        frames = self.position.frames()
-        self._read_images(frames)
+            frames = self._play(now, passed)
+        else:
+            frames = self.position.frames()
+            self._read_images(frames)
         self._read_traces()
         for area in self.traces.areas:
             if not area.reported and area.future.done() and area.future.exception() is not None:
@@ -612,21 +657,45 @@ class ViewerWindow(QMainWindow):
             self.slider.setValue(self.position.loose_frame)
         self.slider.blockSignals(False)
 
+    def _play(self, now: float, passed: float) -> dict[str, int | None]:
+        """One step of the playback, with images from those read ahead. The time goes on if they are late."""
+        speed = _SPEEDS[self.speed.currentIndex()]
+        kind = self.average.value(), self.registered
+        if self._filling is not None:
+            self.ahead.aim(speed, *kind)
+            if self.ahead.filled(_FILL, speed) or now - self._filling > _FILL_MOST:
+                self._filling = None
+                self.ahead.begin(now, speed)
+        else:
+            self.position.play(min(passed, 0.25) * speed)
+            self.ahead.aim(speed, *kind, late=False)
+            self.ahead.adapt(now, speed)
+        frames = self.position.frames()
+        for panel in self.images:
+            panel.pending = None  # an image from before the playback
+            taken = None if frames[panel.series.name] is None else self.ahead.take(panel.series.name)
+            if taken is not None and taken[0] != panel.shown:
+                self._show_image(panel, *taken)
+                self._played.setdefault(panel.series.name, []).append(now)
+        return frames
+
+    def _show_image(self, panel: ImagePanel, what: tuple, future: Future) -> None:
+        try:
+            panel.set_image(future.result(), what)
+        except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
+            panel.shown = what
+            self.problems.add(f"{panel.series.name}, frame {what[0] + 1} cannot be read: {err}")
+
     def _read_images(self, frames: dict[str, int | None]) -> None:
         """At most one image per panel is under way, so a slow disk leaves frames out but never lags."""
         for panel in self.images:
             if panel.pending is not None and panel.pending[1].done():
                 (what, future), panel.pending = panel.pending, None
-                try:
-                    panel.set_image(future.result(), what)
-                except Exception as err:  # noqa: BLE001 - whatever it is, the user has to see it
-                    panel.shown = what
-                    self.problems.add(f"{panel.series.name}, frame {what[0] + 1} cannot be read: {err}")
+                self._show_image(panel, what, future)
             frame = frames[panel.series.name]
             what = (frame, self.average.value(), self.registered)
             if frame is not None and panel.pending is None and panel.shown != what:
-                panel.pending = what, self._images_pool.submit(
-                    mean_image, panel.series, *what[:2], registered=what[2])
+                panel.pending = what, self._images_pool.submit(self.ahead.image, panel.series.name, *what)
 
     def _read_traces(self) -> None:
         traces = self.traces
@@ -645,6 +714,7 @@ class ViewerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.timer.stop()
+        self._close_ahead()
         self._stop_opening()
         self._stop_job()
         for area in self.traces.areas if self.traces is not None else []:

@@ -103,6 +103,11 @@ class FrameSeries:
             return None
         return int(self._known[k])
 
+    def frames_between(self, start: float, stop: float) -> np.ndarray:
+        """0-based frames that were being taken at some time from ``start`` to ``stop`` (seconds)."""
+        first = int(np.searchsorted(self._sorted, start, side="right")) - 1
+        return self._known[max(first, 0) : int(np.searchsorted(self._sorted, stop, side="right"))]
+
     def image(self, frame: int, *, registered: bool = False) -> np.ndarray:
         """A copy of the 0-based ``frame``; only this one is read from the file. ``registered``: moved
         as in the registration, if there is one."""
@@ -115,9 +120,14 @@ class FrameSeries:
     def images(self, first: int, last: int, *, registered: bool = False) -> np.ndarray:
         """A copy of the frames from ``first`` up to, without, ``last`` (0-based), ``(rows, columns, frames)``."""
         block = np.array(self.data[:, :, first:last])
-        if not registered or self.shifts is None or not block.size:
+        return self.move(block, first) if registered else block
+
+    def move(self, block: np.ndarray, first: int) -> np.ndarray:
+        """The images ``block`` ``(rows, columns, frames)``, which begin with the 0-based frame ``first``, moved as in the
+        registration, if there is one."""
+        if self.shifts is None or not block.size:
             return block
-        by = np.nan_to_num(self.shifts[first:last])
+        by = np.nan_to_num(self.shifts[first : first + block.shape[2]])
         block = shift_data(block, by[:, 0], by[:, 1])
         if self.line_shift:
             block[0::2] = np.roll(block[0::2], self.line_shift, axis=1)
