@@ -39,10 +39,14 @@ only location that is written down: where a working copy sits on a machine is ne
 4. **The existing public API does not change.** Add names; do not rename, move or change the
    behaviour of what `calliopy.io` (or any released subpackage) already exports.
 5. **Do not translate code the lab does not own.** Check the header of every `.m` file. Copies of
-   MathWorks functions, File Exchange code, code under a non-commercial or share-alike licence
-   and bundled third-party packages are not ported line by line into this MIT repository.
+   MathWorks functions, File Exchange code, code under a non-commercial licence or without one,
+   and bundled third-party packages are not ported line by line.
    Use the numpy/scipy equivalent, or implement the published algorithm from its paper, and
    record that in `docs/matlab_map.csv`. If neither is possible, ask.
+   calliopy is under the GPL, version 3 only; files need no note about it. Only code whose licence
+   fits the GPL-3.0 may be taken over. Such a file names the project,
+   its copyright and its licence at its top, and keeps the notice that the licence asks for
+   (`LICENSE-<project>.txt` beside it, as for `calliopy/analysis/_ampd.py`).
 6. **Never write "verified" for something that was not compared with MATLAB output.** An agent
    cannot run MATLAB. The user runs `tests/matlab/make_reference.m`; until a reference test
    passes, the function is `ported` with an empty `verified_against_r2003`.

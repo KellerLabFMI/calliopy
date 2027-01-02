@@ -4,6 +4,9 @@ AMPD is the algorithm of Scholkmann, Boss & Wolf (2012), Algorithms 5(4):588-603
 'extended' and 'adaptive' (ASS-AMPD) modes follow the variants of ampdLib (L. Cerina) that
 calliope's ``ampd.m`` was translated from. This module implements the algorithm as
 ``ampd.m`` defines it.
+
+ampdLib: Copyright 2017 Luca Cerina, https://github.com/LucaCerina/ampdLib, Apache License 2.0 (``LICENSE-ampdLib.txt``
+in this folder). Changed here: translated from the MATLAB version of calliope and rewritten for numpy.
 """
 
 from __future__ import annotations
