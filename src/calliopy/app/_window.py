@@ -61,7 +61,7 @@ from ..io import set_person
 from ..io._guard import is_writing, stop_writing
 from ..labstyle import SIZE, Panel, ProblemStrip, StatusDot, set_kind
 from ..protect import ProtectedError, check_write, save_records
-from . import _chain, _stage
+from . import _chain, _recordings, _stage
 from . import _report as report
 from ._channels import says
 from ._check_tab import CheckTab
@@ -69,7 +69,17 @@ from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._crash import FROZE, RESTARTED, Crash, Watch, left_over, on_console_closed
 from ._dispatch import ExpResult, inspect_adata
 from ._images_tab import ImagesTab
-from ._jobs import MERGED, RUNNING, Job, JobList, JobStoppedError, ViewerOpening, duration_text
+from ._jobs import (
+    COMPARE,
+    COPY,
+    MERGED,
+    RUNNING,
+    Job,
+    JobList,
+    JobStoppedError,
+    ViewerOpening,
+    duration_text,
+)
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._pages import Pages
@@ -81,6 +91,7 @@ from ._session import (
     DATA_FUNCTIONS,
     SAVE,
     TAB_FUNCTIONS,
+    TODAY,
     CalliopySession,
     ExpGroupCode,
     code_name,
@@ -104,11 +115,16 @@ STATES = {"red": (_stage.FAILED, "error"), "magenta": (_stage.CHECKED, "ok"), "g
           "blue": ("...", "text_secondary"), "black": ("", "")}
 """Word and role for MATLAB's colours of the experiments: raw data status 0, 1 and 2. Those without a status show the stage
 that their adata file has reached, as soon as it was read."""
-STAGE_ROLES = {_stage.FAILED: "error", _stage.CHECKED: "ok", _stage.NOTHING: "idle"}
+STAGE_ROLES = {_stage.FAILED: "error", _stage.CHECKED: "ok", _stage.NOTHING: "idle", _stage.NOT_BACKED_UP: "warning"}
+NEEDS_RAW = ("load", "register", "check_reg", "roi_data", "calc_act", "check_adata")
+"""Buttons that are gray while none of the selected experiments is in the raw data yet."""
 
 _MSG_REGISTER = "Which experiments do you want to register? How long it takes is shown in the list of jobs."
 _MSG_CALC = "For which experiments do you want to calculate activity?"
 _MSG_CHECK = "For which experiments do you want to check the adata?"
+_MSG_COPY = ("Which experiments do you want to copy into the raw data? Those that are there already are left out.\n\n"
+             "A recording that you miss here is not in the ExpLog yet: export your lab notes, then press Read ExpLog again.")
+_MSG_COMPARE = "Which experiments do you want to compare with their files on the recording computers?"
 _MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
 
 class _QueueHandler(logging.Handler):
@@ -378,6 +394,13 @@ class CalliopyWindow(qt.Window):
             self.buttons[name] = qt.button(text, command, kind)
             panel.body.addWidget(self.buttons[name])
 
+        raw = Panel("Primary backup")
+        button(raw, "backup", "Primary backup", self.on_backup)
+        self.buttons["backup"].setToolTip("Copy new recordings from the recording computers into the raw data and compare each copy")
+        button(raw, "check_backup", "Check backup", self.on_check_backup)
+        self.buttons["check_backup"].setToolTip("Compare the recordings that are still on the recording computers with their copies")
+        raw.setVisible(bool(session.site.recordings))
+
         reg = Panel("Registration")
         button(reg, "load", "Load", self.on_load, "primary")
         button(reg, "register", "Register data", self.on_register)
@@ -426,7 +449,7 @@ class CalliopyWindow(qt.Window):
         left.addLayout(filters)
         left.addWidget(columns, 1)
         layout.addLayout(left, 1)
-        for panels in ((reg, act, code), (adata, delete)):
+        for panels in ((raw, reg, act, code), (adata, delete)):
             column = QVBoxLayout()
             column.setSpacing(gap)
             for panel in panels:
@@ -496,10 +519,15 @@ class CalliopyWindow(qt.Window):
         root, folders = self.session.site.adata_dir, dict(self.session.exp_folders)
         running = [job.left[0] for job in self.jobs.active() if job.state == RUNNING and job.left and not job.whole]
 
+        site = self.session.site
+
         def work():
-            found, shown = {}, time.monotonic()
+            found, shown, listed = {}, time.monotonic(), {}
             try:
+                raw = bool(site.recordings) and site.raw_data_dir.is_dir()  # else nobody knows what is there
                 for exp_id, stage in self._stage_files.read(root, folders, running):
+                    if raw and stage == _stage.NOTHING and (site.not_backed_up(exp_id, listed) or _chain.copied_without(site, exp_id)):
+                        stage = _stage.NOT_BACKED_UP
                     found[exp_id] = stage
                     if time.monotonic() - shown > 0.5:  # a long list on a slow file server
                         self._queue.put(("stages", dict(found)))
@@ -559,6 +587,8 @@ class CalliopyWindow(qt.Window):
             return
         has_exp = self._has_exp()
         has_project = bool(self.session.project) and self.session.project != "none"
+        chosen = self.session.selected_exp_ids.tolist() if has_exp else []
+        no_raw = bool(chosen) and all(self.stages.get(e) == _stage.NOT_BACKED_UP for e in chosen)
         need_exp = {"load", "history", "check_reg", "roi_data", "set_code", "set_status", "reset_status", "mark_deletion"}
         for name, b in self.buttons.items():
             ok = has_exp if name in need_exp else has_project
@@ -568,6 +598,9 @@ class CalliopyWindow(qt.Window):
                 ok = ok and any(map(self.session.site.save_function, DATA_FUNCTIONS[name]))
             if name == "mark_deletion":
                 ok = ok and not self.session.site.testing
+            if name in NEEDS_RAW:
+                ok = ok and not no_raw
+                b.setToolTip("The primary backup of this recording comes first" if no_raw else "")
             b.setEnabled(ok)
 
     # ------------------------------------------------------------------ jobs
@@ -1042,6 +1075,7 @@ class CalliopyWindow(qt.Window):
                 elif kind == "stages":
                     self.stages.update(payload)
                     self.exp_list.say(self._states())
+                    self._update_buttons()
                 elif kind == "stages read":
                     self._stages_run = False
                     if self._stages_wanted:
@@ -1303,10 +1337,11 @@ class CalliopyWindow(qt.Window):
         self.session.files_changed(self.files_list.chosen())
 
     # ------------------------------------------------------------------ buttons
-    def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None) -> list[int] | None:
+    def _ask_batch(self, title: str, message: str, ids_of: Callable[[str], Sequence[int]] | None = None,
+                   choices: Sequence[str] = BATCH_CHOICES) -> list[int] | None:
         """Ask what a step runs on; each button says how many experiments that are. None: nothing."""
         s = self.session
-        found = self._guard(lambda: {c: [int(e) for e in (ids_of or s.batch_exp_ids)(c)] for c in BATCH_CHOICES}, title)
+        found = self._guard(lambda: {c: [int(e) for e in (ids_of or s.batch_exp_ids)(c)] for c in choices}, title)
         if found is None:
             return None
         buttons = {f"{c} ({len(ids)})": ids for c, ids in found.items() if ids}
@@ -1377,6 +1412,67 @@ class CalliopyWindow(qt.Window):
             return len(files)
 
         self.run_job("Load", view, lambda n: self.status.setText(f"Exp {exp[0]} opens in the viewer: {n} files"), exp_ids=exp)
+
+    def on_backup(self) -> None:
+        """Copy recordings from the recording computers into the raw data (``primary_backup.m``)."""
+        self._ask_backup("Primary backup", COPY, _MSG_COPY, _recordings.copy)
+
+    def on_check_backup(self) -> None:
+        """Compare recordings that are still on the recording computers with the raw data (``check_backup.m``)."""
+        self._ask_backup("Check backup", COMPARE, _MSG_COMPARE, _recordings.check)
+
+    def _ask_backup(self, title: str, kind: str, message: str, step: Callable[..., list[ExpResult]]) -> None:
+        """Look on all recording computers, then ask before anything is read there: copying and comparing read as much as the disks
+        can give, which a recording that runs there would not bear."""
+        site = self.session.site
+        ids = self._ask_batch(title, message, choices=(BATCH_CHOICES[0], TODAY, *BATCH_CHOICES[1:]))
+        if ids is None:
+            return
+        held = self.jobs.held(ids, kind)
+        ids = [e for e in ids if e not in held]
+        if not ids:
+            self.dialogs.msgbox(title, "These experiments are in the list of jobs already.", "warn")
+            return
+        self.run_job("Look for the recordings", lambda: _recordings.find(site, ids, everything=kind == COMPARE),
+                     lambda got: self._found(title, kind, step, got), note=False)
+
+    def _found(self, title: str, kind: str, step: Callable[..., list[ExpResult]], got: _recordings.Found) -> None:
+        """Say what was found on the recording computers, and begin after a yes."""
+        self.status.setText("")
+        site, files = self.session.site, got.files
+        listed = lambda ids: ", ".join(map(str, ids[:20])) + (" ..." if len(ids) > 20 else "")
+        notes = []
+        if got.away:
+            notes.append(f"Not reachable: {', '.join(got.away)}. Files there are missing in the copies, so the experiments stay "
+                         f"\"{_stage.NOT_BACKED_UP}\" until you start again with all computers on.")
+        if got.nowhere:
+            notes.append(f"No files were found for some stacks of these experiments, also not in the raw data: {listed(got.nowhere)}.")
+        if got.unusual:
+            notes.append("The last recordings of the mouse had files that are missing now: " +
+                         "; ".join(f"exp {e}: {', '.join(kinds)}" for e, kinds in list(got.unusual.items())[:10]) + ".")
+        if got.there:
+            notes.append(f"In the raw data already: {len(got.there)} experiments.")
+        for line in notes:
+            self.session.update_info(f"{title}: {line}")
+        self._show_info()
+        if not files:
+            text = "\n\n".join([f"{title}: there is nothing to do.", *notes])
+            self.dialogs.msgbox(title, text, "warn" if got.away or got.nowhere else "info")
+            return
+        computers = "\n".join(c for c in site.recordings if any(c in got.computers[e] for e in files))
+        yes = "Nobody is recording"
+        text = (f"{len(files)} experiments, {sum(got.sizes[e] for e in files) / 1e9:,.1f} GB.\n\nPlease confirm that nobody is currently "
+                f"acquiring data on\n\n{computers}\n\nA recording that is not finished would be disturbed, and could be copied before it "
+                "is complete.")
+        if self.dialogs.questdlg(f"{title}: confirm", "\n\n".join([text, *notes]), [yes, CANCEL], CANCEL) != yes:
+            return
+        whose = self.session.mouse if set(files) <= set(self.session.exp_ids.tolist()) else self.session.project
+        self._start_job(Job(title, kind, list(files), lambda e: step(site, e, files[e], tuple(got.away)), whose, lambda _: got.sizes, done=self._backed_up))
+
+    def _backed_up(self, results) -> None:
+        failed = sum(r.error is not None for r in results)
+        self.session.update_info(f"{len(results) - failed} of {len(results)} experiments are completely in the raw data")
+        self._batch_done(results)
 
     def on_register(self) -> None:
         """MATLAB ``RegisterdataButtonPushed``."""

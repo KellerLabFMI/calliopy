@@ -26,7 +26,7 @@ import numpy as np
 
 from ..explog import exp_log_rows
 from ._channels import DEFAULT, Channel, channel_details, channel_labels, channels_of_row
-from ._site import Site
+from ._site import Site, recorded_on
 
 __all__ = [
     "BATCH_CHOICES",
@@ -49,6 +49,9 @@ SAVE, CANCEL = "Save", "Cancel"
 
 BATCH_CHOICES = ("Only selected", "Only this animal", "All project experiments")
 """What Register data, Calc act, check adata and Inspect failed can run on."""
+
+TODAY = "Recorded today"
+"""One more for Primary backup and Check backup: all of today's experiments of the project."""
 
 CHECK_REG_CHOICES = ("Entire SiteID", "Just seletected ExpIDs")
 """Answers of Check reg for widefield data (MATLAB's spelling kept)."""
@@ -678,7 +681,7 @@ class CalliopySession:
         return [self.file_types[i] for i in self.file_selection if self.file_types[i] != "no data"]
 
     def batch_exp_ids(self, answer: str) -> np.ndarray:
-        """ExpIDs of one of :data:`BATCH_CHOICES`.
+        """ExpIDs of one of :data:`BATCH_CHOICES`, or those of the project that were recorded :data:`TODAY`.
 
         ``'Only selected'``: those selected in the list; ``'Only this animal'``: ExpIDs whose
         project and mouse contain the selected ones; ``'All project experiments'``: the same
@@ -696,6 +699,12 @@ class CalliopySession:
         """
         if answer == BATCH_CHOICES[0]:
             return np.unique(self.selected_exp_ids).astype(np.int64)
+        if answer == TODAY:
+            rows = np.flatnonzero(self._sel("project", self.project))
+            today = self.clock().date()
+            dates = np.asarray(self._col("stackdate"), dtype=object)[rows]
+            new = [recorded_on(v) == today for v in dates]
+            return np.unique(self._col("expid")[rows[new]]).astype(np.int64)
         if answer not in BATCH_CHOICES:
             raise ValueError(f"unknown answer {answer!r}")
         rows = self._sel("project", self.project)
