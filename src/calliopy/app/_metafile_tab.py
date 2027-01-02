@@ -223,7 +223,7 @@ class MetafileTab(QWidget):
         self.project_box = qt.Choice()
         self.project_box.picked.connect(lambda _: self.on_project())
         left = Panel("Merged datasets and metafiles")
-        self.list = qt.TextList()
+        self.list = qt.TextList(columns=("Name", "Code", "Mice", "Exp.", "Purpose", "Status"))
         self.list.changed.connect(self.on_select)
         self.new_button = qt.button("New merged dataset", self.on_new)
         self.delete_button = qt.button("Delete", self.on_delete, "danger")
@@ -265,8 +265,8 @@ class MetafileTab(QWidget):
         top, below = QHBoxLayout(), QHBoxLayout()
         top.addLayout(qt.field("Project", self.project_box), 2)
         top.addStretch(3)
-        below.addWidget(left, 2)
-        below.addWidget(form, 3)
+        below.addWidget(left, 1)
+        below.addWidget(form, 1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(top)
@@ -353,12 +353,12 @@ class MetafileTab(QWidget):
 
     def _fill(self) -> None:
         def state(f: Metafile) -> tuple[str, str]:
-            if f.locked and f.state == DESCRIBED and not f.new:
-                return "locked", "text_secondary"
-            return (f"{f.new} new experiment{'s' * (f.new != 1)}", "text_secondary") if f.new and f.state == DESCRIBED else _STATES[f.state]
+            if f.state != DESCRIBED:
+                return _STATES[f.state]
+            return ", ".join(["locked"] * f.locked + [f"{f.new} new experiment{'s' * (f.new != 1)}"] * bool(f.new)), "text_secondary"
 
         files = self._listed = self.shown
-        self.list.fill([f.text for f in files], [state(f) for f in files])
+        self.list.fill([f.cells for f in files], [state(f) for f in files])
 
     def _look_for_new(self) -> None:
         """Read which metafiles are locked, and the project if it is not known yet, to say which merged datasets have new

@@ -148,7 +148,7 @@ def test_the_list_shows_what_is_not_described_and_what_is_gone(open_tab, site, c
     assert [(f.name, f.state) for f in tab.found.files] == [
         ("PRA_1_meta.mat", "described"), ("PRA_9_meta.mat", "no file"), ("PRB_1_meta.mat", "not described")]
     assert tab.project_box.items() == ["PRA", "PRB"] and tab.project == "PRA"  # the one of the Data tab
-    assert tab.list.words() == ["", "no file"] and tab.selected.name == "PRA_1_meta.mat"
+    assert tab.list.texts()[0] == ("PRA_1_meta.mat", "", "", "", "Known") and tab.list.words() == ["", "no file"] and tab.selected.name == "PRA_1_meta.mat"
     assert any("not described: 1 (PRB: 1)" in line for line in caplog.messages)
     choose_project(tab, "PRB")
     assert tab.list.words() == ["not described"]
@@ -279,7 +279,8 @@ def test_new_merged_dataset(open_tab, raw_site):
     assert "Lick" in made[0, 0].rd[0, 0] and "Shutter" not in made[0, 0].rd[0, 0] and "ExpLog" not in made[0, 0]
     assert (folder / "pm_info" / "PRA_M0001.txt").is_file()
     assert (tab.selected.name, tab.selected.state) == ("PRA_M0001.h5", "described")
-    assert tab.selected.text == "PRA_M0001.h5 - code PRA-003, 1 mouse, 2 experiments - Do they run?" and tab.selected.text in tab.list.texts()
+    assert tab.selected.text == "PRA_M0001.h5 - code PRA-003, 1 mouse, 2 experiments - Do they run?"
+    assert ("PRA_M0001.h5", "PRA-003", "1", "2", "Do they run?") in tab.list.texts()
     text = tab.description.toPlainText()
     assert tab.purpose.text() == "Do they run?" and tab.description.isReadOnly() and not tab.by_hand.isVisibleTo(tab)
     assert text.startswith("Behavior recordings of 1 mouse\nProject PRA, 1 site, 2 experiments\n\nExp group codes: PRA-003\n")
@@ -630,6 +631,9 @@ def test_what_cannot_be_deleted(open_tab, deleting):
     pick(tab, "PRB_2_meta.mat")
     assert not tab.delete_button.isEnabled() and "cannot be changed or deleted" in tab.history.text()
     assert tab.list.words()[tab.list.chosen()[0]] == "locked"
+    tab.selected.new = 2
+    tab._fill()
+    assert "locked, 2 new experiments" in tab.list.words()
     pick(tab, "PRA_1_meta.mat")
     site.saves.error = "only userb, who made it, can delete it"
     tab.on_delete()
