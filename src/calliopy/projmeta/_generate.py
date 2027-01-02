@@ -50,9 +50,11 @@ from ..io import (
     load_ach_chans,
     load_heeg,
     load_heyetracking,
+    load_wid_data,
     parse_vrd,
     read_ini,
 )
+from ..widefield import match_cameras
 from ._aux import (
     assign_aux_method,
     assign_load_ftypes,
@@ -438,6 +440,64 @@ def _nbr_frames_widefield(meta_info_wid) -> np.ndarray:
     return np.array([[int(np.sum(ids == i)) for i in u]])
 
 
+def _second_camera(orig, folder: Path, stacks, counts: np.ndarray):
+    """``meta_info`` of the second camera: from the adata file, or for one without it from the raw files. None: there is none,
+    or the cameras have the same numbers of images."""
+    if "meta_info_ch610" in orig:
+        return orig["meta_info_ch610"]
+    files = [folder / f"S1-T{int(s)}_ch610.wid" for s in stacks]
+    if len(files) != counts.size or not all(f.is_file() for f in files) or [load_wid_data(f).wid_data.shape[2] for f in files] == counts.tolist():
+        return None
+    try:
+        return load_wid_data(files, "meta").wid_meta_info
+    except ValueError as err:
+        log.warning("The image times of ch610 cannot be read: %s", err)
+        return None
+
+
+def _line_up_cameras(orig, folder: Path, stacks, e: int):
+    """The ROIs (one struct array for each layer) with ``activity_ch610`` at the images of the first camera, and the images
+    (1-based) that the second camera does not have, or None for one camera and if the times of the second one are not known.
+
+    The cameras do not always take the same number of images. Without this, one image less in a stack moves the activity of
+    all later stacks."""
+    layers = orig.get("ROIs", [])
+    sizes = {np.size(r["activity_ch610"]) for layer in layers for r in elements(layer) if not is_empty(r.get("activity_ch610"))}
+    if not sizes:
+        return layers, None
+    first = elements(orig["meta_info"])
+    counts = np.ravel(_nbr_frames_widefield(first))
+    second = _second_camera(orig, folder, stacks, counts)
+    if second is None:
+        if sizes != {int(counts.sum())}:
+            log.warning("ExpID %d: ch525 has %d images and ch610 %s, and the times of ch610 are not known. In a recording of several stacks the "
+                        "activity of ch610 can be shifted from the second one on", e, counts.sum(), " or ".join(map(str, sorted(sizes))))
+        return layers, None
+    second = elements(second)
+    counts_b = np.ravel(_nbr_frames_widefield(second))
+    if sizes != {len(second)} or counts_b.size != counts.size:
+        raise ValueError(f"ExpID {e}: the activity of ch610 does not fit to its images ({sorted(sizes)} and {len(second)}). Calculate the activity again")
+    at, filled, start, start_b = [], [], 0, 0
+    for k, (n, n_b) in enumerate(zip(counts, counts_b, strict=True), 1):
+        m = match_cameras(first[start : start + n], second[start_b : start_b + n_b])
+        if m.filled.any() or m.left_out:
+            log.warning("ExpID %d, stack %d: ch525 has %d images and ch610 %d. %s: %d of ch610 left out, and %d missing, which have the values of "
+                        "the image before", e, k, n, n_b,
+                        "Matched by their times" if m.sure else "Their times do not say which ones belong together, so matched from the first image on",
+                        m.left_out, m.filled.sum())
+        at.append(m.images + start_b)
+        filled.append(np.flatnonzero(m.filled) + start + 1)
+        start, start_b = start + n, start_b + n_b
+    at, filled = np.concatenate(at), np.concatenate(filled).astype(np.float64).reshape(1, -1)
+    if np.array_equal(at, np.arange(len(second))):
+        return layers, filled
+
+    def lined_up(r):
+        return r if is_empty(r.get("activity_ch610")) else MatStruct({**r, "activity_ch610": np.ravel(r["activity_ch610"])[at].reshape(-1, 1)})
+
+    return [struct_array([lined_up(r) for r in elements(layer)]) for layer in layers], filled
+
+
 NO_NOTES = "No lab notes found"
 """What ``lab_notes`` holds for a mouse without a page, as in MATLAB."""
 
@@ -531,7 +591,7 @@ def generate_meta_info(proj_id: str, exp_log, existing=None):
 
 DATASET_FIELDS = frozenset((
     "act", "act_fissa", "act_map", "act_raw", "aux_rate_hz", "blink", "blinkR", "channel_types", "channels", "comments", "dendrite", "dendrite_length", "dx", "dy",
-    "facial_mov", "facial_movR", "fnames", "frame_rate_hz", "frame_times", "lick", "lickTimes", "nbr_frames", "owl", "piezo_layer",
+    "facial_mov", "facial_movR", "filled_frames_ch610", "fnames", "frame_rate_hz", "frame_times", "lick", "lickTimes", "nbr_frames", "owl", "piezo_layer",
     "pupil_diam", "pupil_diamR", "pupil_pos", "pupil_posR", "rTMS_stim", "ROIinfo", "session", "spine_tracking", "spines",
     "spiny_region", "spks", "template", "template_sec", "trace_rate_hz", "velM", "velM_smoothed", "vrd", "VRypos",
     "whisker_pos", "whisker_posR", "y_resets"))
@@ -936,7 +996,8 @@ def generate_proj_meta(
         (``frame_times`` and ``lickTimes`` count these samples), ``frame_rate_hz`` (images per layer,
         ``act``; only with image data) and ``trace_rate_hz`` (the traces of the aux channels: the
         frame rate with image data, else the rate of the auxiliary recording, a tenth of it with
-        ``downsample_behavior``).
+        ``downsample_behavior``). Two-channel widefield also has ``filled_frames_ch610``: the images (1-based) that the
+        second camera does not have; there ``act_ch610`` has the value of the image before.
 
     Raises
     ------
@@ -951,6 +1012,9 @@ def generate_proj_meta(
 
     Differences from MATLAB
     -----------------------
+    - Two-channel widefield (an error corrected): if the cameras took different numbers of images, MATLAB moved the activity of
+      ch610 against that of ch525 from the second stack on. Here the images are matched in each stack
+      (:func:`calliopy.widefield.match_cameras`), and the log says so.
     - The sampling rates are stored (new fields), and a recording without one is an error. MATLAB stores
       none, and took the rate of the first stack for all stacks of an experiment.
     - A pulse (rewards, air puffs, stimulation, triggers) covers at least one sample of its trace. MATLAB takes the
@@ -1080,7 +1144,7 @@ def generate_proj_meta(
                 path, mouse_id, _ = _adata_path(e, adata_dir, el)
                 ad = Adata(path)
                 with steps.step("adata", 0.3, 0.3):
-                    for k in ("ROIs", "template", "act_map", "dx", "dy", "nbr_frames", "fnames", "meta_info"):
+                    for k in ("ROIs", "template", "act_map", "dx", "dy", "nbr_frames", "fnames", "meta_info", "meta_info_ch610"):
                         if k in ad.variables:
                             orig[k] = ws["ROIs"] if k == "ROIs" and k in ws else ad[k]  # load_exp has read them: not twice
                 sec_template = ad["template_sec"] if (has_secondary_2p and "template_sec" in ad.variables) else None
@@ -1107,6 +1171,9 @@ def generate_proj_meta(
                     for k in ("ROIs", "template", "act_map", "dx", "dy"):
                         if k in orig:
                             orig[k] = [orig[k]]
+                filled = None
+                if exp_type == 4:
+                    orig["ROIs"], filled = _line_up_cameras(orig, folder, sel.stack_ids[stack_sel, 2], e)
                 rois_l = orig.get("ROIs", [])
                 no_rois = [0] * nbr_piezo_layers
                 if rois_l and all(_n_cols(r) == 1 and is_empty(elements(r)[0].get("activity")) for r in rois_l):
@@ -1212,6 +1279,8 @@ def generate_proj_meta(
                         if any(f is None for f in frs):
                             raise ValueError(f"no frame rate in the .wii file(s) of ExpID {e}")
                         r.update(widefield_rois_for_proj_meta(layer, frs, raw_act=raw_act, exp_id=e))
+                        if filled is not None:
+                            r["filled_frames_ch610"] = filled
                     r["frame_times"] = ft_index.reshape(1, -1)
                     if aux_rate is not None:
                         stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_{main}.ini")

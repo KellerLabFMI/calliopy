@@ -33,6 +33,7 @@ import scipy.ndimage
 
 from calliopy._matlab import corr2, mround
 from calliopy.io import MatStruct, load_roi_data, load_wid_data, load_wii_data
+from calliopy.widefield._activity import _without_dimension
 from calliopy.widefield._frames import n_threads, register_frames
 from calliopy.widefield._transform import fit_similarity, warp_image
 
@@ -815,17 +816,6 @@ def _as_path_list(paths) -> list[Path]:
     out = [Path(p) for p in paths]
     if not out:
         raise ValueError("no files given")
-    return out
-
-
-def _without_dimension(meta) -> np.ndarray:
-    """MATLAB ``rmfield(meta_info, 'dimension')`` on a struct array."""
-    arr = np.asarray(meta, dtype=object)
-    out = np.empty(arr.shape, dtype=object)
-    for idx in np.ndindex(arr.shape):
-        s = MatStruct(arr[idx])
-        s.pop("dimension", None)
-        out[idx] = s
     return out
 
 

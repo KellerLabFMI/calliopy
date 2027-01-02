@@ -56,7 +56,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-_CALC_ACT_VARIABLES = ("ROIs", "ROIs_wid", "meta_info", "registration_parameters",
+_CALC_ACT_VARIABLES = ("ROIs", "ROIs_wid", "meta_info", "meta_info_ch610", "registration_parameters",
                        "registration_parameters_ch525", "registration_parameters_ch610")
 
 
@@ -211,7 +211,7 @@ def save_calc_widefield_act_results(adata_path: str | PathLike, result: Mapping[
     -----
     Difference from MATLAB: for two-channel data ``registration_parameters_ch525`` and
     ``_ch610`` are saved, not a new ``registration_parameters`` (see
-    :func:`calliopy.widefield.calc_widefield_act`).
+    :func:`calliopy.widefield.calc_widefield_act`). ``meta_info_ch610``, the image times of the second camera, is new.
     """
     path = _existing_v73(adata_path)
     extra = [k for k in result if k not in _CALC_ACT_VARIABLES]
@@ -219,8 +219,9 @@ def save_calc_widefield_act_results(adata_path: str | PathLike, result: Mapping[
         raise ValueError(f"calc_widefield_act does not save {extra}")
     variables = {k: _as_cell(result[k]) if k in ("ROIs", "ROIs_wid") else result[k]
                  for k in _CALC_ACT_VARIABLES if k in result}
-    if "meta_info" in variables:
-        variables["meta_info"] = _meta_info_value(variables["meta_info"])
+    for name in ("meta_info", "meta_info_ch610"):
+        if name in variables:
+            variables[name] = _meta_info_value(variables[name])
     write_adata(path, variables, "Calculate activity")
     return path
 

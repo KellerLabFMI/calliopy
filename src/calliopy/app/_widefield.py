@@ -745,8 +745,9 @@ def calc_widefield_act_exp(
             kwargs["wid_fnames" + e] = [lists[e][i] for i in kept]
     result = calc_widefield_act(rois, frame_size, frame_size_ch610=frame_size_ch610,
                                 chunk_frames=chunk_frames, **regp, **kwargs)
-    if "meta_info" in result:
-        result["meta_info"] = _remap_file_id(result["meta_info"], kept)
+    for name in ("meta_info", "meta_info_ch610"):
+        if name in result:
+            result[name] = _remap_file_id(result[name], kept)
     check_unchanged(path, before)
     save_calc_widefield_act_results(path, result)
     log.info("ExpID %d: ROI activity saved (%s)", exp_id, path.name)

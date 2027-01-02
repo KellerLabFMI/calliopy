@@ -7,7 +7,7 @@ See docs/porting_guide.md for the conventions and docs/matlab_map.csv for the MA
 each name replaces, including what is deferred and what differs from MATLAB.
 
 - ROI activity and frame times: calc_widefield_act, roi_activity, corner_rois,
-  frame_times_widefield, median_divide_video
+  frame_times_widefield, median_divide_video, match_cameras (two cameras)
 - quality checks: wid_adata_check, image_similarity_snippets, quality_check
 - saving into adata files: save_register_wid_results, save_propagate_tform_results,
   save_calc_widefield_act_results, save_wid_adata_check_results, save_check_raw_passed
@@ -46,6 +46,7 @@ from ._adata_save import (
     save_register_wid_results,
     save_wid_adata_check_results,
 )
+from ._cameras import CameraMatch, match_cameras
 from ._drift import (
     compare_wid_frames,
     plot_stack_drift,
@@ -211,6 +212,7 @@ __all__ = [
     "ONSET_TYPES",
     "RAW_FRAMERATE",
     "SIMILARITY_THRESHOLD",
+    "CameraMatch",
     "CornerRois",
     "CorrChangePairs",
     "CorrContour",
@@ -277,6 +279,7 @@ __all__ = [
     "load_plotting_grid_template",
     "load_roi_template",
     "make_plotting_grid_rois_template",
+    "match_cameras",
     "match_rois_to_img_indices",
     "median_divide_video",
     "online_retinotopy",

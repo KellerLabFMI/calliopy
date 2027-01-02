@@ -33,7 +33,8 @@ _P = 0.01
 _KEEP = 2e9
 """Bytes of one layer that may stay in the memory while its cells are looked at."""
 _NOT_TRACES = {"act", "act_raw", "act_fissa", "spks", "act_map", "template", "template_sec", "ROIinfo", "dx", "dy", "corners", "reference_points", "median_act",
-               "fnames", "comments", "session", "nbr_frames", "frame_times", "lickTimes", "lick", "vrd", "timepoint", "piezo_layer", "spines"}
+               "fnames", "comments", "session", "nbr_frames", "frame_times", "lickTimes", "lick", "vrd", "timepoint", "piezo_layer", "spines",
+               "filled_frames_ch610"}
 
 
 @dataclass(frozen=True)
