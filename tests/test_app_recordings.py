@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 import shutil
 import threading
 
@@ -19,7 +20,7 @@ from calliopy.app._site import Site
 from calliopy.app._window import run
 from calliopy.protect import ProtectedError, check_write
 
-YES = {"Primary backup: confirm": "Nobody is recording", "Check backup: confirm": "Nobody is recording"}
+YES = {"Primary backup: confirm": "Nobody is recording"}
 
 
 @pytest.fixture
@@ -39,7 +40,7 @@ def rec(site, tmp_path):  # noqa: F811
     table["stackdate"] = np.array([f"{datetime.datetime.now():%d.%m.%Y}" if e in (30, 32) else "01.02.2020" for e in table["expid"]], dtype=object)
     if site.connection is not None:
         connection, source = type(site.connection)(table), None
-        connection.stacks = lambda ids: [{"stackid": r["stackid"], "expid": r["expid"]} for r in connection.rows if r["stackid"] in ids]
+        connection.stacks = lambda ids: [{k: r[k] for k in ("stackid", "expid", "animalid")} for r in connection.rows if r["stackid"] in ids]
     else:
         from calliopy.explog import exp_log_to_sqlite
 
@@ -87,12 +88,6 @@ def test_from_the_recording_computers_to_registration(window, rec):
 
     win.on_backup()
     assert "In the raw data already: 1" in win.dialogs.kinds("msgbox")[-1][2] and len(win.job_list.texts()) == 1
-    win.on_check_backup()
-    assert not errors(win) and "1 of 1 experiments are completely in the raw data" in info_text(win)
-    with raw_data_open():
-        (folder / "S1-T30.lvd").write_bytes(b"AUX" * 50)
-    win.on_check_backup()
-    assert "S1-T30.lvd" in errors(win)[-1] and "another content" in errors(win)[-1]
 
 
 def test_nothing_without_a_yes(window, rec):
@@ -111,27 +106,107 @@ def test_recorded_today_and_no_files_anywhere(window, monkeypatch):
     assert "also not in the raw data: 32." in texts[-1]
 
 
-def test_a_computer_is_away(window, rec):
+def test_a_computer_that_is_away_holds_up_nothing(window, rec):
+    rec.recordings["PC three"][0] = rec.adata_dir / "away"
+    win = window()
+    win.on_backup()
+    assert not errors(win) and "Not reachable: PC three." in info_text(win)
+    assert word(win, 30) == "not registered" and state(win, "register") == "normal"
+    assert _chain.copied_from(rec, 30) == ["PC one", "PC two"]
+
+
+def test_files_on_a_computer_that_is_away(window, rec):
     win, aux = window(), rec.recordings["PC two"][0]
     rec.recordings["PC two"][0] = rec.adata_dir / "away"
     win.on_backup()
-    assert "Not reachable: PC two." in info_text(win) and "PC two could not be reached and may have more" in errors(win)[-1]
+    assert "Stack 30 has no .lvd file. Not reachable: PC two." in errors(win)[-1]
     assert len(list((rec.raw_data_dir / "usera" / "AA_1").iterdir())) == 4  # the images
-    assert word(win, 30) == "not backed up" and state(win, "register") == "disabled"
     rec.recordings["PC two"][0] = aux
     win.on_backup()
     assert word(win, 30) == "not registered" and len(errors(win)) == 1
 
 
-def test_a_computer_was_away_that_has_nothing(window, rec):
-    """Nothing is left to copy afterwards, but now it is known that nothing is missing."""
-    win, other = window(), rec.recordings["PC three"][0]
+def test_names_a_computer_that_is_away_only_if_the_mouse_had_files_there(rec):
+    with raw_data_open():
+        (folder := rec.raw_data_dir / "usera" / "AA_1").mkdir()
+        (folder / "S1-T12.lvd").write_bytes(b"x")
     rec.recordings["PC three"][0] = rec.adata_dir / "away"
-    win.on_backup()
-    assert word(win, 30) == "not backed up"
-    rec.recordings["PC three"][0] = other
-    win.on_backup()
-    assert word(win, 30) == "not registered"
+    assert _recordings.find(rec, [30]).expected == {}
+    _chain.note_copied(rec, 12, {"S1-T12.lvd": 1}, ["PC one", "PC three"])
+    got = _recordings.find(rec, [30])
+    assert got.expected == {30: ["PC three"]} and list(got.away) == ["PC three"]
+    for stack in (30, 31):
+        _chain.note_copied(rec, stack, {}, ["PC three"])  # its files there were copied before
+    assert _recordings.find(rec, [30]).expected == {}
+
+
+def test_check_goes_through_all_recordings(window, rec):
+    """Whatever is selected, and although a computer is away."""
+    rec.recordings["PC three"][0] = rec.adata_dir / "away"
+    win = window({"Check backup": "Copy what is missing"})
+    choose(win, exp=20)
+    win.on_check_backup()
+    title, parts, yes, notes = win.dialogs.kinds("confirm")[-1][1:]
+    parts = dict(parts)
+    assert title == "Check backup" and yes == "Copy what is missing" and notes == ("Not checked, because they cannot be reached: PC three.",)
+    assert parts["Not in the raw data: 1 experiments, 0.0 GB"] == [
+        ("Exp 30, usera, AA_1", "all 6 files on PC one, PC two")]
+    assert list(parts.values())[1] == [("1 recordings on PC one", "999")]  # not in the ExpLog
+    assert not errors(win) and word(win, 30) == "not registered"  # copied after the second yes
+
+    with raw_data_open():
+        (rec.recordings["PC one"][0] / "S1-T999_ch525.bin").unlink()
+    win.on_check_backup()
+    text = win.dialogs.kinds("msgbox")[-1][2]
+    assert text == [("Everything on the recording computers is in the raw data. 2 recordings (6 files) on PC one, PC two were compared with the "
+                    "raw data."), "Not checked, because they cannot be reached: PC three."]
+
+
+def test_check_compares_the_files(rec):
+    aux, folder = rec.recordings["PC two"][0], rec.raw_data_dir / "usera" / "AA_1"
+    _recordings.copy(rec, 30, _recordings.find(rec, [30]).files[30])
+    assert not _recordings.check(rec).lacks
+    later = (folder / "S1-T30.lvd").stat().st_mtime + 3600
+    with raw_data_open():
+        (aux / "S1-T31.lvd").write_bytes(b"longer" * 50)
+        os.utime(folder / "S1-T30.lvd", (later, later))
+        (folder / "S1-T31_ch525.bin").rename(folder / "S1-T31_ch525.bin-DELETE")
+    (lack,) = _recordings.check(rec).lacks  # another time alone, or the mark for deletion, makes no difference
+    assert (lack.exp_id, lack.missing, lack.differ, lack.computers) == (30, [], ["S1-T31.lvd"], ["PC two"])
+    with raw_data_open():
+        (folder / "S1-T30.lvd").write_bytes(b"AUX" * 50)
+        os.utime(folder / "S1-T30.lvd", (later, later))
+        (folder / "S1-T30_ch525.ini").unlink()
+    (lack,) = _recordings.check(rec).lacks
+    assert (lack.missing, lack.differ, lack.size) == (["S1-T30_ch525.ini"], ["S1-T30.lvd", "S1-T31.lvd"], 6)
+
+
+@pytest.mark.parametrize(("column", "value", "missing"), [
+    ("datadeleted", "1", None), ("rawdatastatus", 2, ["S1-T30.lvd", "S1-T30_ch525.ini", "S1-T31.lvd", "S1-T31_ch525.ini"])])
+def test_deleted_data_is_not_missing(rec, monkeypatch, column, value, missing):
+    real = _recordings._in_exp_log
+    field = {"datadeleted": "deleted", "rawdatastatus": "images_deleted"}[column]
+    monkeypatch.setattr(_recordings, "_in_exp_log", lambda *a: {s: r._replace(**{field: True}) for s, r in real(*a).items()})
+    lacks = _recordings.check(rec).lacks
+    assert [x.missing for x in lacks] == ([missing] if missing else [])
+
+
+def test_old_recordings_can_be_in_an_archive(window, rec, monkeypatch):
+    real = _recordings._in_exp_log
+    monkeypatch.setattr(_recordings, "_in_exp_log",
+                        lambda *a: {s: r._replace(day=datetime.date(2020, 2, 1)) for s, r in real(*a).items()})
+    win = window()
+    win.on_check_backup()
+    parts, yes = win.dialogs.kinds("confirm")[-1][2:4]
+    assert parts[0][0].startswith("Older than 90 days") and yes is None and not win.job_list.texts()
+
+
+def test_check_with_all_computers_away(window, rec):
+    for folders in rec.recordings.values():
+        folders[0] = rec.adata_dir / "away"
+    win = window()
+    win.on_check_backup()
+    assert "nothing was checked" in win.dialogs.kinds("msgbox")[-1][2][0] and not errors(win)
 
 
 def test_a_computer_that_does_not_answer_holds_up_nothing(rec, monkeypatch):

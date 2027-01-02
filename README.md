@@ -56,8 +56,12 @@ beside the clone. `calliopy.bat` then only calls that file, with the same argume
 With `Site(recordings=...)`, the folders of the recording computers, the Data tab begins with Primary backup and Check backup. New
 recordings then have the stage "not backed up", and the steps after it are gray until their files are copied. A person starts it.
 calliopy looks on all recording computers, names those that it would copy from, and the person says first that nobody is recording there.
-Files are only added, each copy is compared, and nothing is replaced. If a computer cannot be reached, calliopy names it, and what is
-copied without it stays "not backed up".
+Files are only added, each copy is compared, and nothing is replaced. A computer that cannot be reached
+is named and holds up nothing.
+
+Check backup answers whether everything on the recording computers is in the raw data. It goes through all recordings there, of all
+users, whatever is selected, and lists what is missing or differs, with a button to copy what is missing. Computers that cannot be
+reached are named as not checked.
 
 ## Look at a recording
 
