@@ -74,6 +74,7 @@ from ._jobs import (
     COPY,
     MERGED,
     RUNNING,
+    STOPPED,
     Job,
     JobList,
     JobStoppedError,
@@ -682,7 +683,8 @@ class CalliopyWindow(qt.Window):
                 error = err
                 raise
             finally:
-                error = error or next((r.error for r in results if r.error is not None), None)
+                stopped = stopped or job.state == STOPPED  # what comes after that does not matter
+                error = None if stopped else error or next((r.error for r in results if r.error is not None), None)
                 self.note_action(title, job.exp_ids if job.whole else [exp_id],
                                  state="stopped" if stopped else "failed" if error else "done", error=error, used=used)
                 self._queue.put(("exp done", exp_id))
@@ -709,8 +711,7 @@ class CalliopyWindow(qt.Window):
             if self.jobs.late(job):
                 return text, ("takes longer" if share is None else "no progress", "warning")
             at = "" if share is None else f"{int(100 * share)} %, "
-            stops = "stops" if job.whole else "stops after this one"
-            return text, (at + (stops if job.stopping else duration_text(self.jobs.time_left(job))), "active")
+            return text, (at + ("stops after this one" if job.stopping else duration_text(self.jobs.time_left(job))), "active")
         text = whole or f"{job.title}: {n}, {job.whose}" if whole or n > 1 else f"{job.title}: {job.whose}"
         if job.active:
             return text, (duration_text(self.jobs.time_left(job)), "text_secondary")

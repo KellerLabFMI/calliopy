@@ -1179,7 +1179,7 @@ def generate_proj_meta(
                 if rois_l and all(_n_cols(r) == 1 and is_empty(elements(r)[0].get("activity")) for r in rois_l):
                     log.info("No ROIs selected")
                     no_rois = [1] * nbr_piezo_layers
-                else:
+                elif exp_type == 0:  # the activity of widefield ROIs has the name of its channel
                     for z in range(nbr_piezo_layers):
                         try:
                             if "activity" not in elements(rois_l[z])[0]:
