@@ -204,7 +204,8 @@ def ask_definition(parent: QWidget, project: str, codes: Sequence[ExpGroupCode],
         return None
     form = {"projectid": project, "code": typed(), "description": words.toPlainText().strip()}
     if channels():
-        form["channels"] = [{"channel": c.name, "type": c.type} for c in channels()]
+        details = (old.details if old else None) or {}  # the ExpLog replaces the channels as a whole
+        form["channels"] = [{"channel": c.name, "type": c.type, **details.get(c.name, {})} for c in channels()]
     return form
 
 

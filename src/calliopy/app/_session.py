@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ..explog import exp_log_rows
-from ._channels import DEFAULT, Channel, channel_labels, channels_of_row
+from ._channels import DEFAULT, Channel, channel_details, channel_labels, channels_of_row
 from ._site import Site
 
 __all__ = [
@@ -95,7 +95,8 @@ DATA_FUNCTIONS = {
 ``set_exp_group_code``: form ``projectid``, ``exp_ids`` and ``code`` (text, empty for none). A code has to be defined
 first, with ``define_exp_group_code``: form ``projectid``, ``code`` and ``description``; ``reword_exp_group_code`` changes
 the description of a defined one, with the same form. For experiments with more than one imaging channel both forms also have
-``channels``, a list of ``{"channel": "ch525", "type": "activity" | "structural"}``, the primary one first. ``set_raw_data_status``: form
+``channels``, a list of ``{"channel": "ch525", "type": "activity" | "structural"}``, the primary one first. They replace
+those of the code as a whole, so each also has everything else that the ExpLog keeps about it. ``set_raw_data_status``: form
 ``status``, ``{exp_id: 0 | 1 | None}`` (not passed, passed, not checked). ``mark_for_deletion``: form
 ``exp_ids``; it adds ``-DELETE`` to the names of the raw files (:func:`calliopy.protect.mark_for_deletion`)
 of experiments with status 1 and sets status 2 where every file has it. "Check adata" saves its result with
@@ -120,7 +121,8 @@ class ExpGroupCode(NamedTuple):
     """An exp group code of a project (MATLAB: analysis code). Experiments with the same code are analyzed together,
     including their controls. ``defined``: somebody has said what it stands for, so that it can be given to experiments.
     ``channels``: what its imaging channels are, the primary one first; empty if nobody has said it, None if the ExpLog does not
-    keep it. ``labels``: what else is known about its channels, such as the indicator and the labeled cells, by channel."""
+    keep it. ``labels``: what else is known about its channels, such as the indicator and the labeled cells, by channel, for
+    people; ``details`` is the same as the ExpLog has it, to be sent back when the channels are saved."""
 
     code: str
     description: str
@@ -128,6 +130,7 @@ class ExpGroupCode(NamedTuple):
     experiments: int
     channels: tuple[Channel, ...] | None = None
     labels: Mapping[str, str] | None = None
+    details: Mapping[str, Mapping[str, Any]] | None = None
 
 
 def code_name(project: str, code: str) -> str:
@@ -154,7 +157,7 @@ def exp_group_codes(site: Site, project: str) -> list[ExpGroupCode]:
         rows = list(read(project))
         site.keep_codes(project, rows)
         codes = [ExpGroupCode(str(r["code"]), str(r["description"]) if r["defined"] else "", bool(r["defined"]), int(r["experiments"]),
-                              channels_of_row(r), channel_labels(r)) for r in rows]
+                              channels_of_row(r), channel_labels(r), channel_details(r)) for r in rows]
     else:
         table = site.exp_log_of_project(project)
         used: dict[str, set[int]] = {}

@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-__all__ = ["ACTIVITY", "STRUCTURAL", "Channel", "channel_choices", "channel_labels", "channels_of_row", "channels_text", "recorded"]
+__all__ = ["ACTIVITY", "STRUCTURAL", "Channel", "channel_choices", "channel_details", "channel_labels", "channels_of_row", "channels_text", "recorded"]
 
 ACTIVITY, STRUCTURAL = "activity", "structural"
 DEFAULT = "ch525"
@@ -47,6 +47,11 @@ def channels_of_row(row: Mapping[str, Any]) -> tuple[Channel, ...] | None:
     if "channels" not in row:
         return None
     return tuple(Channel(str(c["channel"]), str(c["type"])) for c in row["channels"] or ())
+
+
+def channel_details(row: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Everything else that the ExpLog keeps about the channels of an exp group code, by channel, also what calliopy does not know."""
+    return {str(c["channel"]): {k: v for k, v in c.items() if k not in ("channel", "type")} for c in row.get("channels") or ()}
 
 
 def channel_labels(row: Mapping[str, Any]) -> dict[str, str]:
