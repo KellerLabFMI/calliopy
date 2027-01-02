@@ -330,6 +330,32 @@ def test_channels_in_the_definition(open_window):
     assert seen[-1] is None
 
 
+def test_changing_a_code_keeps_what_else_is_known_about_its_channels(open_window, site):
+    """The ExpLog replaces the channels of a code as a whole, so what calliopy does not ask for has to be sent back."""
+    from calliopy.app._code_dialogs import ask_definition
+    from calliopy.app._session import exp_group_codes
+
+    win = open_window()
+    more = {"ch525": {"indicator": "GCaMP8m", "celltype": "Cux2", "labeledby": "Cux2-Cre", "later": 1}, "ch610": {"indicator": "tdTomato"}}
+    site.connection.codes["2"]["channels"] = [{"channel": "ch525", "type": "activity", **more["ch525"]},
+                                              {"channel": "ch610", "type": "structural", **more["ch610"]}]
+    codes = exp_group_codes(site, "PRA")
+
+    def reword(top):
+        top.findChild(QPlainTextEdit).setPlainText("other words")
+        press(top, "Continue")
+
+    def swap(top):
+        next(c for c in top.findChildren(qt.Choice) if c.isVisibleTo(top)).set_text("ch610 activity (primary), ch525 structural")
+        press(top, "Continue")
+
+    in_dialog(reword)
+    assert ask_definition(win, "PRA", codes, "2")["channels"] == site.connection.codes["2"]["channels"]
+    in_dialog(swap)
+    assert ask_definition(win, "PRA", codes, "2")["channels"] == [{"channel": "ch610", "type": "activity", **more["ch610"]},
+                                                                  {"channel": "ch525", "type": "structural", **more["ch525"]}]
+
+
 def test_nothing_is_saved_without_a_yes(open_window, site):
     win = open_window()
     choose(win, exp=30)
