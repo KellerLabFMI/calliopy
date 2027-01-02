@@ -70,7 +70,6 @@ from ._crash import FROZE, RESTARTED, Crash, Watch, left_over, on_console_closed
 from ._dispatch import ExpResult, inspect_adata
 from ._images_tab import ImagesTab
 from ._jobs import (
-    COMPARE,
     COPY,
     MERGED,
     RUNNING,
@@ -97,7 +96,7 @@ from ._session import (
     code_name,
     exp_group_codes,
 )
-from ._site import SaveReport, Site
+from ._site import RECENT_DAYS, SaveReport, Site
 from ._twophoton import has_roi_activity
 from ._usage import Usage
 from ._userfiles import ACTION, LINE, UserFiles, add_left
@@ -122,10 +121,16 @@ NEEDS_RAW = ("load", "register", "check_reg", "roi_data", "calc_act", "check_ada
 _MSG_REGISTER = "Which experiments do you want to register? How long it takes is shown in the list of jobs."
 _MSG_CALC = "For which experiments do you want to calculate activity?"
 _MSG_CHECK = "For which experiments do you want to check the adata?"
+BACKUP_TITLE, CHECK_TITLE = "Primary backup", "Check backup"
 _MSG_COPY = ("Which experiments do you want to copy into the raw data? Those that are there already are left out.\n\n"
              "A recording that you miss here is not in the ExpLog yet: export your lab notes, then press Read ExpLog again.")
-_MSG_COMPARE = "Which experiments do you want to compare with their files on the recording computers?"
 _MSG_INSPECT = "Which experiments do you want to look at? Of the animal and the project: those that have not passed the check."
+
+def _some(items: Sequence, most: int) -> str:
+    """The first of a list in one line, and how many more there are."""
+    more = len(items) - most
+    return ", ".join(map(str, items[:most])) + (f" and {more} more" if more > 0 else "")
+
 
 class _QueueHandler(logging.Handler):
     """Puts formatted log records into a queue (any thread); the window shows them."""
@@ -398,7 +403,7 @@ class CalliopyWindow(qt.Window):
         button(raw, "backup", "Primary backup", self.on_backup)
         self.buttons["backup"].setToolTip("Copy new recordings from the recording computers into the raw data and compare each copy")
         button(raw, "check_backup", "Check backup", self.on_check_backup)
-        self.buttons["check_backup"].setToolTip("Compare the recordings that are still on the recording computers with their copies")
+        self.buttons["check_backup"].setToolTip("Is everything that is on the recording computers in the raw data? Of all users, whatever is selected")
         raw.setVisible(bool(session.site.recordings))
 
         reg = Panel("Registration")
@@ -526,7 +531,7 @@ class CalliopyWindow(qt.Window):
             try:
                 raw = bool(site.recordings) and site.raw_data_dir.is_dir()  # else nobody knows what is there
                 for exp_id, stage in self._stage_files.read(root, folders, running):
-                    if raw and stage == _stage.NOTHING and (site.not_backed_up(exp_id, listed) or _chain.copied_without(site, exp_id)):
+                    if raw and stage == _stage.NOTHING and site.not_backed_up(exp_id, listed):
                         stage = _stage.NOT_BACKED_UP
                     found[exp_id] = stage
                     if time.monotonic() - shown > 0.5:  # a long list on a slow file server
@@ -1415,49 +1420,88 @@ class CalliopyWindow(qt.Window):
 
     def on_backup(self) -> None:
         """Copy recordings from the recording computers into the raw data (``primary_backup.m``)."""
-        self._ask_backup("Primary backup", COPY, _MSG_COPY, _recordings.copy)
+        ids = self._ask_batch(BACKUP_TITLE, _MSG_COPY, choices=(BATCH_CHOICES[0], TODAY, *BATCH_CHOICES[1:]))
+        if ids is not None:
+            self._look_for(ids)
 
     def on_check_backup(self) -> None:
-        """Compare recordings that are still on the recording computers with the raw data (``check_backup.m``)."""
-        self._ask_backup("Check backup", COMPARE, _MSG_COMPARE, _recordings.check)
-
-    def _ask_backup(self, title: str, kind: str, message: str, step: Callable[..., list[ExpResult]]) -> None:
-        """Look on all recording computers, then ask before anything is read there: copying and comparing read as much as the disks
-        can give, which a recording that runs there would not bear."""
+        """Is everything that is on the recording computers in the raw data (``check_backup.m``)? Whatever is selected."""
         site = self.session.site
-        ids = self._ask_batch(title, message, choices=(BATCH_CHOICES[0], TODAY, *BATCH_CHOICES[1:]))
-        if ids is None:
+        self.run_job(CHECK_TITLE, lambda: _recordings.check(site), self._checked_backup)
+
+    def _checked_backup(self, got: _recordings.Checked) -> None:
+        """Say what is not in the raw data, and offer to copy it."""
+        self.status.setText("")
+        if got.away:
+            self.session.update_info(f"{CHECK_TITLE}: not checked, because they cannot be reached: {', '.join(got.away)}")
+        away = [f"Not checked, because they cannot be reached: {', '.join(got.away)}."] if got.away else []
+        if not got.computers:
+            self._show_info()
+            self.dialogs.msgbox(CHECK_TITLE, ["None of the recording computers can be reached, so nothing was checked.", *away], "warn")
             return
-        held = self.jobs.held(ids, kind)
+        looked = f"{got.stacks} recordings ({got.files} files) on {', '.join(got.computers)} were compared with the raw data."
+
+        def rows(lacks, names):
+            lacks = sorted(lacks, key=lambda x: x.user != self.session.user)  # the person's own first
+            out = [(f"Exp {x.exp_id}, {x.user}, {x.mouse}", f"{names(x)} on {', '.join(x.computers)}") for x in lacks[:200]]
+            return [*out, *([f"... and {len(lacks) - 200} more experiments"] if len(lacks) > 200 else [])]
+
+        lost = lambda x: f"all {len(x.missing)} files" if x.whole else _some(x.missing, 6)
+        new = [x for x in got.lacks if x.missing and not x.old]
+        old = [x for x in got.lacks if x.missing and x.old]
+        other = [x for x in got.lacks if x.differ]
+        parts = [(f"Not in the raw data: {len(new)} experiments, {sum(x.size for x in new) / 1e9:,.1f} GB", rows(new, lost)),
+                 ("In the raw data, but not the same. Nothing is replaced, so please look at these files", rows(other, lambda x: _some(x.differ, 6))),
+                 (f"Older than {RECENT_DAYS} days and not in the raw data. They can be in an archive", rows(old, lost)),
+                 ("Not in the ExpLog, so nobody knows where they belong. Export the lab notes, then check again",
+                  [(f"{sum(c in on for on in got.unknown.values())} recordings on {c}", _some([s for s, on in got.unknown.items() if c in on], 20))
+                   for c in got.computers if any(c in on for on in got.unknown.values())])]
+        parts = [p for p in parts if p[1]]
+        self.session.update_info(f"{CHECK_TITLE}: {looked} " + (
+            f"Experiments that are not completely there: {_some([x.exp_id for x in got.lacks], 20)}" if got.lacks else "All of them are there."))
+        self._show_info()
+        if not parts:
+            self.dialogs.msgbox(CHECK_TITLE, [f"Everything on the recording computers is in the raw data. {looked}", *away])
+            return
+        yes = "Copy what is missing" if new else None
+        said = self.dialogs.confirm(CHECK_TITLE, [*parts, ("Checked", [looked])], yes, notes=away)
+        if new and said:
+            self._look_for([x.exp_id for x in new])
+
+    def _look_for(self, ids: Sequence[int]) -> None:
+        """Look for the files of experiments on all recording computers, and then ask before anything is read there: copying reads as
+        much as the disks can give, which a recording that runs there would not bear."""
+        site = self.session.site
+        held = self.jobs.held(ids, COPY)
         ids = [e for e in ids if e not in held]
         if not ids:
-            self.dialogs.msgbox(title, "These experiments are in the list of jobs already.", "warn")
+            self.dialogs.msgbox(BACKUP_TITLE, "These experiments are in the list of jobs already.", "warn")
             return
-        self.run_job("Look for the recordings", lambda: _recordings.find(site, ids, everything=kind == COMPARE),
-                     lambda got: self._found(title, kind, step, got), note=False)
+        self.run_job("Look for the recordings", lambda: _recordings.find(site, ids), self._found, note=False)
 
-    def _found(self, title: str, kind: str, step: Callable[..., list[ExpResult]], got: _recordings.Found) -> None:
-        """Say what was found on the recording computers, and begin after a yes."""
+    def _found(self, got: _recordings.Found) -> None:
+        """Say what was found on the recording computers, and copy it after a yes."""
         self.status.setText("")
-        site, files = self.session.site, got.files
-        listed = lambda ids: ", ".join(map(str, ids[:20])) + (" ..." if len(ids) > 20 else "")
+        site, files, title = self.session.site, got.files, BACKUP_TITLE
         notes = []
-        if got.away:
-            notes.append(f"Not reachable: {', '.join(got.away)}. Files there are missing in the copies, so the experiments stay "
-                         f"\"{_stage.NOT_BACKED_UP}\" until you start again with all computers on.")
+        if got.expected:
+            notes.append("The last recordings of the mouse had files on a computer that cannot be reached now: " +
+                         "; ".join(f"exp {e}: {', '.join(c)}" for e, c in list(got.expected.items())[:10]) + ".")
         if got.nowhere:
-            notes.append(f"No files were found for some stacks of these experiments, also not in the raw data: {listed(got.nowhere)}.")
+            notes.append(f"No files were found for some stacks of these experiments, also not in the raw data: {_some(got.nowhere, 20)}.")
         if got.unusual:
             notes.append("The last recordings of the mouse had files that are missing now: " +
                          "; ".join(f"exp {e}: {', '.join(kinds)}" for e, kinds in list(got.unusual.items())[:10]) + ".")
+        warn = bool(notes)
         if got.there:
             notes.append(f"In the raw data already: {len(got.there)} experiments.")
+        if got.away:
+            notes.append(f"Not reachable: {', '.join(got.away)}.")
         for line in notes:
             self.session.update_info(f"{title}: {line}")
         self._show_info()
         if not files:
-            text = "\n\n".join([f"{title}: there is nothing to do.", *notes])
-            self.dialogs.msgbox(title, text, "warn" if got.away or got.nowhere else "info")
+            self.dialogs.msgbox(title, "\n\n".join([f"{title}: there is nothing to copy.", *notes]), "warn" if warn else "info")
             return
         computers = "\n".join(c for c in site.recordings if any(c in got.computers[e] for e in files))
         yes = "Nobody is recording"
@@ -1467,7 +1511,8 @@ class CalliopyWindow(qt.Window):
         if self.dialogs.questdlg(f"{title}: confirm", "\n\n".join([text, *notes]), [yes, CANCEL], CANCEL) != yes:
             return
         whose = self.session.mouse if set(files) <= set(self.session.exp_ids.tolist()) else self.session.project
-        self._start_job(Job(title, kind, list(files), lambda e: step(site, e, files[e], tuple(got.away)), whose, lambda _: got.sizes, done=self._backed_up))
+        self._start_job(Job(title, COPY, list(files), lambda e: _recordings.copy(site, e, files[e], got.computers[e], tuple(got.away)), whose,
+                            lambda _: got.sizes, done=self._backed_up))
 
     def _backed_up(self, results) -> None:
         failed = sum(r.error is not None for r in results)

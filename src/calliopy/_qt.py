@@ -515,9 +515,9 @@ class Dialogs:
         box.exec()
         return next((text for text, b in made.items() if b is box.clickedButton()), None)
 
-    def confirm(self, title: str, parts: Sequence[tuple[str, Sequence[str | tuple[str, str]]]], yes: str = "Save",
+    def confirm(self, title: str, parts: Sequence[tuple[str, Sequence[str | tuple[str, str]]]], yes: str | None = "Save",
                 notes: Sequence[str] = ()) -> bool:
-        """Show what is about to be done and ask; True after ``yes``. Enter and Esc cancel.
+        """Show what is about to be done and ask; True after ``yes``. Enter and Esc cancel. ``yes=None``: only show it.
 
         ``notes``: what the person should know, at the top. ``parts``: panels with their titles. A row is a pair (what, value), shown in two columns, or one text.
         """
@@ -559,11 +559,12 @@ class Dialogs:
         area.setFrameShape(QScrollArea.Shape.NoFrame)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setWidget(page)
-        cancel, go = button("Cancel", top.reject, "quiet"), button(yes, top.accept, "primary")
+        cancel, go = button("Cancel" if yes else "Close", top.reject, "quiet"), button(yes or "", top.accept, "primary")
         line = QHBoxLayout()
         line.addStretch(1)
         line.addWidget(cancel)
         line.addWidget(go)
+        go.setVisible(yes is not None)
         layout = QVBoxLayout(top)
         layout.setContentsMargins(*[SIZE["padding"]] * 4)
         layout.setSpacing(SIZE["padding"])

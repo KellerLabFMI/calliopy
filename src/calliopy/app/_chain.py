@@ -270,23 +270,19 @@ def raw_problem(site: Site, exp_id: int, files: Mapping[str, int] | None = None)
     return ""
 
 
-def note_copied(site: Site, stack_id: int, files: Mapping[str, int]) -> None:
+def note_copied(site: Site, stack_id: int, files: Mapping[str, int], computers: Sequence[str] = ()) -> None:
     """Say that all raw files of a stack were copied and compared with the originals: nobody has to wait whether more come.
 
     For the program that copies recordings to the raw data folder, after its last file. ``files``: name and size of each.
+    ``computers``: the recording computers that they came from; those of an earlier copy are kept.
     """
-    _write(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json", {"files": dict(files)})
+    _write(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json",
+           {"files": dict(files), "computers": sorted({*copied_from(site, stack_id), *computers})})
 
 
-def note_without(site: Site, stack_id: int, computers: Sequence[str]) -> None:
-    """Say that a stack is being copied although these recording computers could not be read, so that files of it can be missing."""
-    _write(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json", {"without": list(computers)})
-
-
-def copied_without(site: Site, exp_id: int) -> list[str]:
-    """The recording computers that could not be read when an experiment was copied, and were not read since."""
-    folder = site.adata_dir / FOLDER / "copied"
-    return sorted({c for s in site.stack_ids(exp_id).tolist() for c in _read(folder / f"{s}.json").get("without", ())})
+def copied_from(site: Site, stack_id: int) -> list[str]:
+    """The recording computers that the raw files of a stack were copied from; empty if that is not known."""
+    return _read(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json").get("computers", [])
 
 
 def _copied(site: Site, exp_id: int, files: Mapping[str, int]) -> bool:
