@@ -110,4 +110,5 @@ def test_from_the_raw_files_to_the_merged_dataset(recorded, open_tab, stored, ca
     assert np.corrcoef(rd.act_ch610[400], truth)[0, 1] > 0.99
     if recorded.lost or stored:
         assert np.ravel(rd.filled_frames_ch610).tolist() == [k + 1 for k in lost]
+    assert "Activity has not been calculated" not in caplog.text
     assert ("ch525 has 150 images and ch610" in caplog.text) == bool(recorded.lost)

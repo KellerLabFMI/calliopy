@@ -808,7 +808,11 @@ def test_stopping_it_saves_nothing(while_made, raw_site):
     win._show_jobs()
     assert win.remove_button.text() == "Stop"
     win.on_remove_job()
-    assert win._job_line(job)[1][0].endswith("stops")
+    assert win._job_line(job)[1][0].startswith("stopped ") and not go.is_set()  # at once, in the middle of a step
+    win.drain()
+    assert not win.jobs.active() and not tab.making.isVisibleTo(tab)
+    assert any("stopped, nothing was saved" in line for line in win.session.info_lines)
+    assert win.jobs.works and win.in_jobs("ROI data", [10])  # its step still reads the files
     go.set()
     wait(lambda: not win.jobs.works and win._queue.empty() and not win._ended)
     assert job.state == "stopped" and not errors(win) and not win.dialogs.kinds("questdlg")

@@ -42,6 +42,8 @@ ENOUGH = 0.02
 """Share of an experiment that has to be done before the time left is calculated from it."""
 STILL = 60.0
 """Seconds without any progress after which the list says so."""
+LAST_STOP = 0.95
+"""From this share on, a job that is done as a whole saves its result and is not stopped any more."""
 
 
 def duration_text(seconds: float | None) -> str:
@@ -67,7 +69,8 @@ class Job:
     the step changes: only an experiment that changed it counts for the speed, see also ``SAVES_NOTHING``. ``done(results)`` is for the window.
 
     ``whole``: all experiments are one piece of work, such as a merged dataset: ``run`` is called once, with the first of them,
-    ``sizes`` gives the bytes of all under it, and the step can be stopped wherever it says how far it is.
+    ``sizes`` gives the bytes of all under it. It can be stopped until it has done ``LAST_STOP``, and must not save anything before
+    that. It counts as stopped at once. The step itself ends where it next says how far it is, and what it makes until then is not used.
     """
 
     title: str
@@ -91,6 +94,8 @@ class Job:
     """When ``share`` was last told (``time.monotonic``)."""
     ended: datetime.datetime | None = None
     size_of: Mapping[int, int] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    """Held while it is decided whether the job is stopped or goes on."""
 
     @property
     def active(self) -> bool:
@@ -109,9 +114,21 @@ class Job:
 
     def is_at(self, share: float) -> None:
         """This share of the present experiment is done."""
-        if self.whole and self.stopping:
-            raise JobStoppedError(f"{self.title} was stopped")
-        self.moved, self.share = time.monotonic(), share
+        with self.lock:
+            if self.state == STOPPED:
+                raise JobStoppedError(f"{self.title} was stopped")
+            self.moved, self.share = time.monotonic(), share
+
+    def stop(self) -> bool:
+        """Stop a running job. True if it counts as stopped from now on, which is so only if it is done as a whole."""
+        with self.lock:
+            if self.state != RUNNING:
+                return False
+            self.stopping = True
+            if not self.whole or (self.share or 0) >= LAST_STOP:
+                return False
+            self.state, self.ended = STOPPED, datetime.datetime.now()
+            return True
 
 
 class ViewerOpening:
@@ -163,6 +180,7 @@ class JobList:
         self.jobs: list[Job] = []  # in the order in which they were added
         self._lock = threading.Lock()
         self._works = False
+        self._present: Job | None = None  # the one that is being done, also if it was stopped and its step has not ended yet
         self._thread: threading.Thread | None = None  # in which the jobs run
 
     # ------------------------------------------------------------------ list
@@ -173,13 +191,18 @@ class JobList:
 
     @property
     def works(self) -> bool:
-        """Some job runs or waits, or ``tell`` was not called yet for one that has ended."""
+        """Some job runs or waits, the step of a stopped one has not ended, or ``tell`` was not called yet for one that has ended."""
         with self._lock:
             return self._works
 
     def held(self, exp_ids: Iterable[int], kind: str | None = None, besides: str | None = None) -> dict[int, str]:
-        """Those of ``exp_ids`` that a running or waiting job (of this ``kind``, or not of the kind ``besides``) still has, with its title."""
-        left = {e: j.title for j in self.active() if kind in (None, j.kind) and j.kind != besides for e in j.left}
+        """Those of ``exp_ids`` that a running or waiting job (of this ``kind``, or not of the kind ``besides``) still has, with its title. So has a stopped
+        job whose step has not ended: it may still read their files."""
+        present = self._present
+        jobs = [(j.title, j.kind, j.left) for j in self.active()]
+        if present is not None and present.whole and present.state == STOPPED:
+            jobs.append((f"{present.title} (is stopping)", present.kind, present.exp_ids))
+        left = {e: title for title, of, ids in jobs if kind in (None, of) and of != besides for e in ids}
         return {int(e): left[int(e)] for e in exp_ids if int(e) in left}
 
     def add(self, job: Job) -> None:
@@ -197,13 +220,14 @@ class JobList:
             self._thread.start()
 
     def remove(self, job: Job) -> None:
-        """Take a job off the list. One that runs stops after the present experiment, or as soon as it
-        can if it is done as a whole, and stays in the list."""
+        """Take a job off the list. One that runs stops after the present experiment, or at once if it
+        is done as a whole, and stays in the list. The next job begins when its step has ended."""
         with self._lock:
-            if job.state == RUNNING:
-                job.stopping = True
-            elif job in self.jobs:
+            if job.state == WAITING and job in self.jobs:
                 self.jobs.remove(job)
+                return
+        if job.stop():
+            self.tell(job)
 
     def stop(self) -> None:
         """Take all jobs off the list, before calliopy ends. A file that is being saved is finished (:meth:`saving`);
@@ -238,7 +262,7 @@ class JobList:
 
     def _next(self) -> Job | None:
         with self._lock:
-            job = next((j for j in self.jobs if j.state == WAITING), None)
+            self._present = job = next((j for j in self.jobs if j.state == WAITING), None)
             if job is None:
                 self._works = False
             else:
@@ -262,11 +286,17 @@ class JobList:
                 error = next((r.error for r in results if r.error is not None), None)
                 if error is None and (bool(results) if job.kind in SAVES_NOTHING else self._stamp(job, exp_id) != before):
                     self._learn(job, exp_id, time.monotonic() - job.began)
-                job.results += results
-                job.n_done += len(job.exp_ids) if job.whole else 1
-            job.ended = datetime.datetime.now()
-            job.state = (STOPPED if job.n_done < len(job.exp_ids) and job.stopping else
-                         FAILED if any(r.error is not None for r in job.results) else DONE)
+                with job.lock:
+                    if job.state == STOPPED:  # the step has ended without having noticed it
+                        break
+                    job.results += results
+                    job.n_done += len(job.exp_ids) if job.whole else 1
+            with job.lock:
+                if job.state == STOPPED:  # told already
+                    continue
+                job.ended = datetime.datetime.now()
+                job.state = (STOPPED if job.n_done < len(job.exp_ids) and job.stopping else
+                             FAILED if any(r.error is not None for r in job.results) else DONE)
             self.tell(job)
 
     @staticmethod
@@ -292,7 +322,11 @@ class JobList:
         return None if size is None or speed is None else size * speed
 
     def late(self, job: Job) -> str:
-        """What is wrong with the time of a running job, empty if nothing is: it does not go on, or takes longer than expected."""
+        """What is wrong with the time of a running job, empty if nothing is: it does not go on, or takes longer than expected.
+        Nothing is said about one that was told to stop."""
+        return "" if job.stopping else self._late(job)
+
+    def _late(self, job: Job) -> str:
         if job.state != RUNNING or not job.left or self.saves_whole(job):
             return ""
         now = time.monotonic()
@@ -306,7 +340,7 @@ class JobList:
         """Seconds left for the present experiment of a running job, and the seconds per byte of this experiment.
 
         None: not known, or not known yet."""
-        if self.late(job):
+        if self._late(job):
             return None, None
         now, exp_id, share = time.monotonic(), job.left[0], job.share
         if share is None or share < ENOUGH:

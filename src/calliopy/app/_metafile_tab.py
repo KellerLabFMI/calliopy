@@ -51,7 +51,7 @@ from ..labstyle import SIZE, Panel, set_kind
 from ..responses import launch_responses
 from ._code_dialogs import ask_experiments
 from ._describe import split_description
-from ._jobs import MERGED, RUNNING
+from ._jobs import LAST_STOP, MERGED, RUNNING
 from ._metafiles import (
     DELETED,
     DELETED_BUT_THERE,
@@ -607,9 +607,9 @@ class MetafileTab(QWidget):
 
         def make():
             if not made:
-                with part_of_all(0, 0.95):
+                with part_of_all(0, LAST_STOP):
                     made.append(generate())
-            report_share(0.95)  # the last place where it can be stopped
+            report_share(LAST_STOP)  # the last place where it can be stopped
             with changing():  # a name in the ExpLog without its file would be left if calliopy closed in between
                 if not new.name:  # kept when only the file could not be written
                     report = new.register(purpose, made[0])

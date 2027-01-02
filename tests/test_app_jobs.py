@@ -19,7 +19,7 @@ import calliopy.app as kpkg
 from calliopy._progress import following, part, report
 from calliopy.app import _twophoton
 from calliopy.app._dispatch import ExpResult
-from calliopy.app._jobs import Job, JobList, duration_text
+from calliopy.app._jobs import LAST_STOP, Job, JobList, duration_text
 from calliopy.app._site import check_unchanged, file_state
 from calliopy.explog import exp_log_to_sqlite
 from calliopy.io import load_mat, save_h5, save_mat
@@ -449,6 +449,66 @@ def test_a_job_that_is_done_as_a_whole():
     jobs.jobs.append(waiting)
     assert waiting.left == [1, 2] and jobs.time_left(waiting) == pytest.approx(100 * jobs.speeds["merged dataset"])
     assert jobs.held([2]) == {2: "B"} and jobs.held([2], besides="merged dataset") == {}
+
+
+@pytest.mark.parametrize("ending", ["says how far it is", "ends", "fails"])
+def test_a_whole_job_is_stopped_in_the_middle_of_a_step(ending, monkeypatch):
+    began, go, ended, after = threading.Event(), threading.Event(), [], Steps()
+
+    def run(exp_id):
+        report(0.3)
+        began.set()
+        assert go.wait(20)
+        if ending == "says how far it is":
+            report(0.4)
+        if ending == "fails":
+            raise OSError("no file")
+        return [ExpResult(exp_id, (), None, None)]
+
+    monkeypatch.setattr("calliopy.app._jobs.STILL", -1)
+    jobs = JobList(ended.append)
+    job, other = Job("A", "merged dataset", [1, 2], run, whole=True), Job("B", "b", [1], after)
+    jobs.add(job)
+    wait_for(began.is_set)
+    assert jobs.late(job)
+    jobs.add(other)
+    jobs.remove(job)
+    assert job.state == "stopped" and job.ended and ended == [job] and not jobs.late(job)
+    assert jobs.active() == [other] and not after.started and jobs.held([2]) == {2: "A (is stopping)"}
+    go.set()
+    wait_for(lambda: after.started)  # only now may another job change the files
+    assert jobs.held([2]) == {}
+    after.go.release()
+    wait_for(lambda: not jobs.works)
+    assert ended == [job, other] and job.results == [] and job.n_done == 0 and other.state == "done"
+
+
+def test_a_job_that_stops_after_this_experiment_is_not_called_late(open_window, steps, monkeypatch):  # noqa: F811
+    win = open_window(q={"Register data": "Only this animal (6)"}, threaded=True)
+    choose(win, exp=30)
+    win.on_register()
+    wait_for(lambda: win.drain() or steps.started == [20])
+    monkeypatch.setattr("calliopy.app._jobs.STILL", -1)
+    job = win.jobs.active()[0]
+    job.is_at(0.3)
+    assert win._job_line(job)[1] == ("no progress", "warning")
+    win.jobs.remove(job)
+    assert win._job_line(job)[1] == ("30 %, stops after this one", "active") and win.jobs.time_left(job) is None
+    steps.go.release()
+    win.wait()
+    assert job.state == "stopped"
+
+
+def test_a_whole_job_that_saves_is_not_stopped():
+    def run(exp_id):
+        report(LAST_STOP)
+        jobs.remove(job)
+        report(0.99)
+        return [ExpResult(exp_id, (), None, None)]
+
+    jobs, job = JobList(lambda job: None, threaded=False), Job("A", "merged dataset", [1, 2], run, whole=True)
+    jobs.add(job)
+    assert job.state == "done" and job.n_done == 2
 
 
 def test_a_whole_job_that_saves_makes_progress(open_window, monkeypatch):  # noqa: F811
