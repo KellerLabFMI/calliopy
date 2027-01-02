@@ -73,7 +73,7 @@ class ViewerWindow(QMainWindow):
         self._drawn = None
         self._images_pool = ThreadPoolExecutor(1, "images")
         self._traces_pool = ThreadPoolExecutor(1, "traces")
-        self._areas_pool = ThreadPoolExecutor(1, "areas")
+        self._areas_pool = ThreadPoolExecutor(4, "areas")  # a new area does not wait for the one before
         self._jobs_pool = ThreadPoolExecutor(1, "jobs")
         self._job: tuple[str, Progress, Future, object] | None = None  # what, how far, result, what to do with it
 
@@ -423,10 +423,11 @@ class ViewerWindow(QMainWindow):
     def _compute_area(self, area: Area) -> None:
         if area.progress is not None:
             area.progress.stop = True
-        area.progress, area.drawn, area.reported = Progress(), -1, False
-        area.values = np.full(area.panel.series.n_frames, np.nan, np.float32)
+        area.progress, area.drawn, area.reported = Progress(), None, False
+        area.values, area.rough = np.full((2, area.panel.series.n_frames), np.nan, np.float32)
         area.future = self._areas_pool.submit(area_activity, area.panel.series, *area.pixels(),
-                                              registered=self.registered, out=area.values, progress=area.progress)
+                                              registered=self.registered, out=area.values, rough=area.rough,
+                                              progress=area.progress)
 
     def _start_job(self, what: str, done, function, *args, **kwargs) -> None:
         """Run ``function(..., progress=)`` in a thread; ``done(result)`` in the window when it has ended."""

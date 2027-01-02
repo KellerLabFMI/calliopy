@@ -33,7 +33,7 @@ from calliopy.dataviewer import (
     save_tiff,
     save_video,
 )
-from calliopy.dataviewer._analysis import Stopped
+from calliopy.dataviewer._analysis import Stopped, so_far
 from calliopy.dataviewer._engine import contrast
 from calliopy.dataviewer._export import proportioned
 
@@ -160,7 +160,7 @@ def _registered(tmp_path, line_shift=2):
 
 @pytest.mark.parametrize("line_shift", [0, 2, -3])
 def test_the_activity_of_an_area(tmp_path, monkeypatch, line_shift):
-    monkeypatch.setattr("calliopy.dataviewer._analysis._BLOCK_BYTES", 24 * 32 * 2 * 7)  # 7 frames at a time
+    monkeypatch.setattr("calliopy.dataviewer._analysis._PASS", 15)
     truth, s = _registered(tmp_path, line_shift)
     assert s.line_shift == line_shift
     for rows, columns in (((8, 13), (9, 20)), ((9, 10), (12, 13))):
@@ -178,6 +178,65 @@ def test_the_activity_of_an_area(tmp_path, monkeypatch, line_shift):
     progress.stop = True
     with pytest.raises(Stopped):
         area_activity(s, (0, 4), (0, 4), progress=progress)
+
+
+def test_the_activity_of_an_area_spans_the_recording_at_once(tmp_path, monkeypatch):
+    """A few lines of a large area in frames from the first to the last, then all pixels of these frames, then the others."""
+    monkeypatch.setattr("calliopy.dataviewer._analysis._PASS", 20)
+    monkeypatch.setattr("calliopy.dataviewer._analysis._LARGE", 100)
+    monkeypatch.setattr("calliopy.dataviewer._analysis._TOGETHER", 1)
+    monkeypatch.setattr("calliopy.dataviewer._analysis._READERS", 1)
+    monkeypatch.setattr("calliopy.dataviewer._analysis._READERS_LARGE", 1)
+    _, s = _registered(tmp_path)
+    out, rough = np.full((2, 80), np.nan, np.float32)
+    seen = []
+
+    class Watched(Progress):
+        def step(self, n=1):
+            super().step(n)
+            seen.append((np.isfinite(out), np.isfinite(rough)))
+
+    area_activity(s, (6, 18), (8, 26), registered=True, out=out, rough=rough, progress=Watched())
+    first = np.arange(80) % 4 == 0
+    exact, lines = seen[18]
+    assert not exact.any() and not (lines & ~first).any() and lines.sum() >= 19
+    exact, lines = seen[38]
+    np.testing.assert_array_equal(lines, first)
+    assert exact[first].sum() >= 19 and not exact[~first].any()
+    np.testing.assert_array_equal(np.flatnonzero(seen[58][0] & ~first)[:5], [2, 6, 10, 14, 18])
+    assert np.isfinite(out).all() and len(seen) == 100
+    assert out == pytest.approx(s.images(0, 80, registered=True)[6:18, 8:26].mean(axis=(0, 1)), rel=1e-6)
+    small = np.full(80, np.nan, np.float32)
+    area_activity(s, (2, 3), (3, 4), rough=small)
+    assert np.isnan(small).all()
+
+
+def test_few_lines_are_moved_to_the_mean_of_all():
+    out = np.array([5, np.nan, 7, np.nan, np.nan], np.float32)
+    rough = np.array([3, 4, 5, np.nan, 6], np.float32)
+    np.testing.assert_array_equal(so_far(out, rough), [5, 6, 7, np.nan, 8])
+    np.testing.assert_array_equal(so_far(np.full(5, np.nan, np.float32), rough), rough)
+
+
+def test_areas_of_files_in_any_layout(tmp_path):
+    """Layers, lines along the rows, a header in each frame, and values that are not in a file."""
+    values = np.random.default_rng(3).integers(0, 9999, (12, 6, 8), np.uint16)
+    records = np.zeros(12, [("head", "<u2", (3,)), ("image", "<u2", (6, 8))])
+    records["image"] = values
+    records.tofile(tmp_path / "a")
+    file = np.memmap(tmp_path / "a", records.dtype, "r")["image"]
+    for data in (file.transpose(1, 2, 0), file.transpose(2, 1, 0)[:, :, 1::3], values.transpose(1, 2, 0)):
+        s = FrameSeries("a", "eye", data, np.arange(data.shape[2]))
+        rough = np.full(data.shape[2], np.nan, np.float32)
+        got = area_activity(s, (1, 5), (2, 6), rough=rough)
+        assert got == pytest.approx(data[1:5, 2:6].mean(axis=(0, 1)), rel=1e-6)
+    with open(tmp_path / "a", "r+b") as fh:
+        try:
+            fh.truncate(500)
+        except OSError:
+            return  # Windows: not while it is mapped
+    with pytest.raises(OSError, match="cannot be read"):
+        area_activity(FrameSeries("a", "eye", file.transpose(1, 2, 0), np.arange(12)), (0, 2), (0, 2))
 
 
 def test_the_average_of_a_recording(tmp_path):

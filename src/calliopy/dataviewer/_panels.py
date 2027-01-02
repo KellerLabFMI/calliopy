@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..data import FrameSeries, Recording
 from ..labstyle import COLOR, SIZE, Panel, StatusDot, icon, plot_pen, set_kind
-from ._analysis import Progress
+from ._analysis import Progress, so_far
 from ._engine import Trace, good_levels
 from ._export import Strip
 
@@ -221,10 +221,15 @@ class Area:
     curve: pyqtgraph.PlotDataItem
     x: np.ndarray
     values: np.ndarray
+    rough: np.ndarray  # from a few lines of a large area, until ``values`` has the frame
     progress: Progress | None = None
     future: Future | None = None
-    drawn: int = -1  # frames that are in the curve
+    drawn: tuple[int, bool] | None = None  # frames that are in the curve, and whether others were still to come
     reported: bool = False  # an error is among the problems
+
+    @property
+    def computing(self) -> bool:
+        return self.future is not None and not self.future.done()
 
     def pixels(self) -> tuple[tuple[int, int], tuple[int, int]]:
         """Rows and columns, first and last + 1 (0-based), at least one pixel within the image."""
@@ -270,6 +275,7 @@ class TracePanel(Panel):
             self.plots.addWidget(part)
 
         self.area_table = self._table(["Area", "Mean", ""], 0)
+        self.area_table.setColumnWidth(1, 72)
         self.area_table.setColumnWidth(2, 36)
         self.table = self._table(["Channel", "Value (V)"], len(rec.aux_names))
         for k, name in enumerate(rec.aux_names):
@@ -347,7 +353,7 @@ class TracePanel(Panel):
         series = panel.series
         x = series.times if series.linked else np.arange(1.0, series.n_frames + 1)
         area = Area(f"Area {self._numbers}", self._numbers, panel, roi, curve, x,
-                    np.full(series.n_frames, np.nan, np.float32))
+                    *np.full((2, series.n_frames), np.nan, np.float32))
         self.areas.append(area)
         roi.sigRegionChangeFinished.connect(lambda *_: self.area_changed.emit(area))
         self._show_areas()
@@ -391,13 +397,17 @@ class TracePanel(Panel):
         soon = now - self._looked < 0.5
         for area in self.areas:
             done = area.progress.done if area.progress is not None else 0
-            finished = area.future is not None and area.future.done()
-            if done == area.drawn or (soon and not finished):
+            computing = area.computing
+            if (done, computing) == area.drawn or (soon and computing):
                 continue
             self._looked = now
-            area.drawn = done
-            if np.isfinite(area.values).any():
-                area.curve.setData(area.x, area.values)
+            area.drawn = done, computing
+            x, y = area.x, so_far(area.values, area.rough) if computing else area.values
+            known = np.isfinite(y)
+            if computing:  # a line through the frames that are known, from the first to the last
+                x, y = x[known], y[known]
+            if known.any():
+                area.curve.setData(x, y)
             else:
                 area.curve.clear()
 
@@ -406,11 +416,11 @@ class TracePanel(Panel):
         for row, area in enumerate(self.areas):
             frame = frames.get(area.panel.series.name)
             value = np.nan if frame is None else area.values[frame]
-            computing = area.future is not None and not area.future.done()
-            text = f"{area.progress.percent} %" if computing and np.isnan(value) else (
-                "" if np.isnan(value) else f"{value:.1f}")
-            if self.area_table.item(row, 1).text() != text:
-                self.area_table.item(row, 1).setText(text)
+            computing = area.computing
+            name = f"{area.name}, rough {area.progress.percent} %" if computing else area.name
+            for column, text in enumerate((name, "" if np.isnan(value) else f"{value:.1f}")):
+                if self.area_table.item(row, column).text() != text:
+                    self.area_table.item(row, column).setText(text)
 
     # ------------------------------------------------------------------ aux channels
     def chosen(self) -> list[int]:
