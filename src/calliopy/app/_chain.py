@@ -278,6 +278,17 @@ def note_copied(site: Site, stack_id: int, files: Mapping[str, int]) -> None:
     _write(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json", {"files": dict(files)})
 
 
+def note_without(site: Site, stack_id: int, computers: Sequence[str]) -> None:
+    """Say that a stack is being copied although these recording computers could not be read, so that files of it can be missing."""
+    _write(site.adata_dir / FOLDER / "copied" / f"{int(stack_id)}.json", {"without": list(computers)})
+
+
+def copied_without(site: Site, exp_id: int) -> list[str]:
+    """The recording computers that could not be read when an experiment was copied, and were not read since."""
+    folder = site.adata_dir / FOLDER / "copied"
+    return sorted({c for s in site.stack_ids(exp_id).tolist() for c in _read(folder / f"{s}.json").get("without", ())})
+
+
 def _copied(site: Site, exp_id: int, files: Mapping[str, int]) -> bool:
     """Whether all stacks of an experiment were noted as copied, with the files that are there now."""
     noted: dict[str, int] = {}

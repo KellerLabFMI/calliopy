@@ -32,7 +32,8 @@ FIRST_SPEED = {"register": 5e-9, "new registration": 1.3e-8}
 """Seconds per byte before anything was measured on this computer: a two-photon recording of 24 GB on a file server took 111 s.
 A new registration of as much was estimated from made-up data."""
 MERGED = "merged dataset"
-SAVES_NOTHING = {"new registration", MERGED}
+COPY, COMPARE = "primary backup", "check backup"
+SAVES_NOTHING = {"new registration", MERGED, COPY, COMPARE}
 """Kinds of jobs that change no adata file: they count for the speed if they have a result."""
 OTHER_SPEED = 2.0
 """Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""

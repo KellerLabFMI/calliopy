@@ -22,11 +22,13 @@ import numpy as np
 from ..io._history import HISTORY_VARIABLE, _stored
 from ..io._mat import _attr_flag, _h5_format, _H5Reader, _Reader
 
-__all__ = ["ACTIVITY", "CHECKED", "FAILED", "NOTHING", "OTHER", "REGISTERED", "ROIS", "Z_STACK", "Stages", "stage_of"]
+__all__ = ["ACTIVITY", "CHECKED", "FAILED", "NOTHING", "NOT_BACKED_UP", "OTHER", "REGISTERED", "ROIS", "Z_STACK", "Stages", "stage_of"]
 
 log = logging.getLogger(__name__)
 
 NOTHING, OTHER, Z_STACK = "not registered", "has adata", "z stack"
+NOT_BACKED_UP = "not backed up"
+"""The raw files are still only on the recording computer. Not read from the adata file, but found by the window."""
 REGISTERED, ROIS, ACTIVITY = "registered", "ROIs selected", "activity calculated"
 CHECKED, FAILED = "check passed", "check failed"
 

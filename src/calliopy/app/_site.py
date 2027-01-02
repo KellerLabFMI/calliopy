@@ -9,6 +9,7 @@ variables. No location is stored in the package.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -30,6 +31,7 @@ from ..explog import (
     read_info_from_exp_log,
 )
 from ..explog._client import EXPLOG_FIELDS, client_table, is_client
+from ..explog._query import _to_datetime
 from ..io import Adata, MatStruct, adata_file_path
 from ..projmeta._struct import as_cell_list
 from ..protect import lock_files, protect_existing, protect_raw_data
@@ -89,8 +91,19 @@ class SaveReport:
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
+RECENT_DAYS = 90
+"""For so long after the recording "not backed up" is shown if there are no raw files."""
 FILE_TIME_S = 2.0
 """File servers round the time of a change, and show it a little later."""
+
+
+def recorded_on(value: Any) -> datetime.date | None:
+    """The day of a date in the ExpLog, None if there is none or it cannot be read."""
+    try:
+        found = _to_datetime(value)
+    except ValueError:
+        return None
+    return None if found is None else found.date()
 
 
 def file_state(path: Path) -> tuple[int, float] | None:
@@ -176,6 +189,10 @@ class Site:
     definitions : callable, optional
         ``definitions()`` returns ``{term: name}``, the terms that the installation has defined, such as a drug or a field of
         the merged datasets, and what the definition is called. The description of a new merged dataset names them.
+    recordings : mapping, optional
+        ``{computer: [folder, ...]}``: where the recordings are before they are copied into ``raw_data_dir``, for "Primary backup"
+        and "Check backup" in the Data tab. ``computer`` is a name for people. They are only read, also by this process. Without it
+        these buttons are not shown.
     user_dir : path, optional
         Folder with the settings and the log of each person who uses the calliopy window, for all
         computers of the installation (``calliopy.app._userfiles``). Without it nothing is kept.
@@ -203,6 +220,7 @@ class Site:
     user_dir: Path | None = None
     lab_notes: Callable[[Sequence[str]], Mapping[str, Sequence[str]]] | None = None
     definitions: Callable[[], Mapping[str, str]] | None = None
+    recordings: Mapping[str, Sequence[str | os.PathLike]] = field(default_factory=dict)
     _exp_log: MatStruct | None = field(default=None, repr=False, compare=False)
     _parts: dict[Any, MatStruct] = field(default_factory=dict, repr=False, compare=False)
     _codes: dict[str, dict[str, tuple[Channel, ...]] | None] = field(default_factory=dict, repr=False, compare=False)
@@ -215,7 +233,7 @@ class Site:
             self.user_dir = Path(self.user_dir)
         if self.explog is not None:
             self.explog = Path(self.explog)
-        protect_raw_data(self.raw_data_dir)
+        protect_raw_data(self.raw_data_dir, *(f for folders in self.recordings.values() for f in folders))
         if self.testing:
             protect_existing(self.adata_dir)
             if not self.mouse_dir.is_relative_to(self.adata_dir):
@@ -507,6 +525,20 @@ class Site:
         wide = {".wid", *(f"_{c}.wid" for c in images)} & found or {".roi"}
         needed = sorted((planes | wide | {".lvd"}) & found)
         return [f"S1-T{s}{e}" for s, have in ends.items() for e in needed if e not in have]
+
+    def not_backed_up(self, exp_id: int, listed: dict | None = None) -> bool:
+        """Whether a recording of the last ``RECENT_DAYS`` days has a stack without any file in the raw data.
+
+        Only known with ``recordings``. Older recordings without files can be in an archive, which calliopy does not know.
+        ``listed``: keeps what was read of each folder, for the next experiment.
+        """
+        if not self.recordings or all(any(not e.endswith(".part") for e in have) for have in self._raw_ends(exp_id, listed).values()):
+            return False
+        table, rows = self.exp_log_of(exp_id), self._rows(exp_id)
+        if any(str(v).strip().lower() in ("1", "1.0", "true") for v in np.asarray(table["datadeleted"], dtype=object)[rows]):
+            return False
+        days = [d for v in np.asarray(table["stackdate"], dtype=object)[rows] if (d := recorded_on(v)) is not None]
+        return bool(days) and (datetime.date.today() - max(days)).days <= RECENT_DAYS
 
     def check_raw_files(self, exp_id: int) -> None:
         """Raise ``FileNotFoundError`` with the names if :meth:`missing_files` finds any."""

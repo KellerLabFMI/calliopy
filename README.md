@@ -51,6 +51,14 @@ folders, people, mice and experiments. Nothing is sent before the person sends i
 A lab with its own settings, or with one installation for many accounts, puts a folder `.calliopy` with a file `start.cmd`
 beside the clone. `calliopy.bat` then only calls that file, with the same arguments.
 
+## Copy new recordings into the raw data
+
+With `Site(recordings=...)`, the folders of the recording computers, the Data tab begins with Primary backup and Check backup. New
+recordings then have the stage "not backed up", and the steps after it are gray until their files are copied. A person starts it.
+calliopy looks on all recording computers, names those that it would copy from, and the person says first that nobody is recording there.
+Files are only added, each copy is compared, and nothing is replaced. If a computer cannot be reached, calliopy names it, and what is
+copied without it stays "not backed up".
+
 ## Look at a recording
 
 Load on the Data tab opens the files of the selected types in the data viewer: the images and the aux traces move together,
