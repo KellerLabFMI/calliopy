@@ -671,6 +671,8 @@ class CalliopyWindow(qt.Window):
         if job.state == RUNNING:
             text = whole or f"{job.title}: " + (f"{min(job.n_done + 1, n)} of {n}, {job.whose}" if n > 1 else job.whose)
             share = job.share
+            if self.jobs.saves_whole(job):
+                return text, ("saving", "active")
             if self.jobs.late(job):
                 return text, ("takes longer" if share is None else "no progress", "warning")
             at = "" if share is None else f"{int(100 * share)} %, "

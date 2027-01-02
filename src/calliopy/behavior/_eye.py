@@ -14,6 +14,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .._matlab import mround
+from .._progress import report
 from ..io import load_eye_monitor_data
 
 __all__ = [
@@ -195,6 +196,8 @@ def find_saccades(idata) -> FindSaccadesResult:
 
     nothing_yet = True
     for ind in range(4, t - 1):  # MATLAB ind = 4 : T-2 (1-based)
+        if ind % 500 == 0:
+            report(0.8 * ind / t)
         tmp = st[:, :, ind - 1]
         if nothing_yet:
             cr, cc = int(mround(h / 2)), int(mround(w / 2))
@@ -261,8 +264,14 @@ def find_saccades(idata) -> FindSaccadesResult:
         st[h - 50 :, w - 50 :, :],
     )
     step = 1000  # images at a time: the corners of a long video as float64 are several GB
-    fm = np.stack([np.concatenate([_saturating_frame_diff(c[:, :, k : k + step + 1]).sum(axis=0).sum(axis=0)
-                                   for k in range(0, max(t - 1, 1), step)]) for c in corners], axis=1)
+    fm = []
+    for i, c in enumerate(corners):
+        sums = []
+        for k in range(0, max(t - 1, 1), step):
+            report(0.8 + 0.05 * (i + k / t))
+            sums.append(_saturating_frame_diff(c[:, :, k : k + step + 1]).sum(axis=0).sum(axis=0))
+        fm.append(np.concatenate(sums))
+    fm = np.stack(fm, axis=1)
     facial = np.concatenate([fm.mean(axis=1), [0.0]]).reshape(-1, 1)
     return FindSaccadesResult(
         sacc, pupil_diam.reshape(-1, 1), pupil_pos, blink.reshape(-1, 1), facial

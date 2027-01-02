@@ -52,8 +52,8 @@ def duration_text(seconds: float | None) -> str:
     return " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min")) if n)
 
 
-class JobStoppedError(Exception):
-    """A job that is done as a whole was stopped: nothing was saved."""
+class JobStoppedError(BaseException):
+    """A job that is done as a whole was stopped: nothing was saved. Not an ``Exception``, so that no step goes on after it."""
 
 
 @dataclass(eq=False)
@@ -216,6 +216,10 @@ class JobList:
         """The running job is changing a file now."""
         return self._thread is not None and is_writing(self._thread)
 
+    def saves_whole(self, job: Job) -> bool:
+        """A job that is done as a whole is at its end, writing its file, and cannot say how far that is."""
+        return job.whole and job.state == RUNNING and self.saving()
+
     def forget_ended(self, keep: int) -> None:
         """Leave only the last ``keep`` jobs that have ended."""
         with self._lock:
@@ -288,7 +292,7 @@ class JobList:
 
     def late(self, job: Job) -> str:
         """What is wrong with the time of a running job, empty if nothing is: it does not go on, or takes longer than expected."""
-        if job.state != RUNNING or not job.left:
+        if job.state != RUNNING or not job.left or self.saves_whole(job):
             return ""
         now = time.monotonic()
         if job.share is not None:

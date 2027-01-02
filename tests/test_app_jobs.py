@@ -449,3 +449,23 @@ def test_a_job_that_is_done_as_a_whole():
     jobs.jobs.append(waiting)
     assert waiting.left == [1, 2] and jobs.time_left(waiting) == pytest.approx(100 * jobs.speeds["merged dataset"])
     assert jobs.held([2]) == {2: "B"} and jobs.held([2], besides="merged dataset") == {}
+
+
+def test_a_whole_job_that_saves_makes_progress(open_window, monkeypatch):  # noqa: F811
+    win = open_window(threaded=True)
+    saving, go = threading.Event(), threading.Event()
+
+    def make():
+        report(0.95)
+        with changing():
+            saving.set()
+            assert go.wait(20)
+
+    win.add_merging("Merged dataset", "PRA", [20], make, lambda error: None)
+    wait_for(saving.is_set)
+    monkeypatch.setattr("calliopy.app._jobs.STILL", -1)
+    job = win.jobs.active()[0]
+    assert win.jobs.late(job) == "" and win._job_line(job)[1] == ("saving", "active")
+    go.set()
+    win.wait()
+    assert job.state == "done"

@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .._progress import report
 from ..io import MatStruct
 from ..twophoton._activity import is_present
 from ._struct import analysis, elements, empty, is_empty, mround, struct_array
@@ -99,6 +100,7 @@ def get_smoothed_rois(rois, par=None) -> GetSmoothedRoisResult:
     act_fissa = np.zeros((n, n_frames)) if has_fissa else empty()
     here = [is_present(r) for r in items]
     for g, r in enumerate(items):
+        report(g / n)
         if not here[g]:
             act[g] = np.nan
             continue

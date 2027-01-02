@@ -20,6 +20,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from .._progress import report
+
 __all__ = ["SPIKE_RATE_HZ", "act2spks", "get_spike_networks"]
 
 log = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ def get_spike_networks(folder: str | os.PathLike) -> dict[str, np.ndarray]:
             content = _download(f"Model_NoiseLevel_{level}_Ensemble_{member}.h5")
             checksum.update(content)
             networks[f"{level}/{member}"] = content
+            report(len(networks) / (len(_LEVELS) * _ENSEMBLE))
     if checksum.hexdigest() != _SHA256:
         raise ValueError("The downloaded networks for spike estimation are not the expected ones")
     networks = {f"{name}/{k}": w for name, content in networks.items() for k, w in _weights(content).items()}
@@ -139,6 +142,7 @@ def act2spks(act, networks: Mapping[str, np.ndarray]) -> np.ndarray:
     if frames < _WINDOW:
         return spks
     for cell, trace in enumerate(act):
+        report(cell / len(act))
         steps = np.abs(np.diff(trace))
         steps = steps[~np.isnan(steps)]
         if not steps.size:
