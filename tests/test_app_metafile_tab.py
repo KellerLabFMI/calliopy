@@ -11,7 +11,7 @@ from explog_client import FakeClient
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QRadioButton
-from qt_helpers import FakeDialogs, errors, process, qt
+from qt_helpers import FakeDialogs, errors, info_text, process, qt
 from test_app_session import _exp_log
 from test_projmeta_generate import fakes, write_ach, write_lvd  # noqa: F401  (fixture)
 from unprotected import raw_data_open
@@ -835,4 +835,6 @@ def test_a_calculation_that_fails(open_tab, raw_site, monkeypatch):
     answer_all(tab)
     tab.on_new()
     assert errors(tab.win) == ["Merged dataset: failed: ValueError: no frame rate"]
+    process()
+    assert info_text(tab.win).count("no frame rate") == 1
     assert not tab.win.dialogs.kinds("questdlg") and raw_site.saves.names == {}

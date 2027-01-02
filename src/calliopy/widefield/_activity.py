@@ -11,7 +11,7 @@ import os
 import warnings
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -589,12 +589,18 @@ class FrameTimesWidefield(NamedTuple):
     frame_times_timestamp: np.ndarray
 
 
+_MICROSECONDS_FROM = datetime(1970, 1, 1)  # how adata files count them, see _adata_save
+
+
 def _timestamp(m: Any) -> datetime:
+    """The time of a frame: of a struct with it, of a raw file (datetime), or of an adata file (microseconds since 1970)."""
+    if isinstance(m, dict):
+        m = m["timestamp"]
+    elif hasattr(m, "timestamp") and not isinstance(m, datetime):
+        m = m.timestamp
     if isinstance(m, datetime):
         return m
-    if isinstance(m, dict):
-        return m["timestamp"]
-    return m.timestamp
+    return _MICROSECONDS_FROM + timedelta(microseconds=int(np.ravel(m)[0]))
 
 
 def frame_times_widefield(trig_ch: Any, shutter_ch: Any, meta_info: Any,

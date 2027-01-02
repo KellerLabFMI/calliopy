@@ -1086,17 +1086,14 @@ class CalliopyWindow(qt.Window):
     def _error(self, label: str, err: BaseException) -> None:
         self.last_problem = report.Problem(label, err)
         msg = str(self.last_problem)
-        log.error(msg)
-        self.session.update_info(msg)
-        self._show_info()
+        log.error(msg)  # this brings it into the info area too
         self.problems.add(msg)
 
     def _show_failed(self, job: Job, errors: Sequence[ExpResult]) -> None:
         """Say which experiments of a job failed and why, until it is acknowledged; all of them are in the info area."""
         lines = [("" if job.whole else f"exp {r.exp_id} ") + f"failed: {type(r.error).__name__}: {r.error}" for r in errors]
         for line in lines:
-            log.error("%s: %s", job.title, line)
-            self.session.update_info(line)
+            log.error("%s: %s", job.title, line)  # this brings it into the info area too
         self.last_problem = report.Problem(job.title, errors[-1].error)
         more = [f"... and {len(lines) - 10} more, see the info area"] if len(lines) > 10 else []
         head = f"{job.title}: {len(lines)} of {job.n_done} experiments failed"
