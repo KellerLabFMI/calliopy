@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import calliopy.analysis
+from calliopy._progress import following
 from calliopy.behavior import (
     find_saccades,
     get_lick_times,
@@ -77,8 +78,11 @@ def test_behaviour_only(tmp_path, fakes):
     write_lvd(folder / "S1-T700.lvd", np.vstack((running, lick)))
     write_ach(folder / "S1-T700.ach", ["Running", "Lick"])
     el = exp_log([700], [700], comments=["ori omission"])
-    pm = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".ach"],
-                            chans_to_include=["Running", "Lick"], uuid="u1")
+    shares = []
+    with following(shares.append):
+        pm = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".ach"],
+                                chans_to_include=["Running", "Lick"], uuid="u1")
+    assert shares == [0]
     assert pm.shape == (1, 1)
     site = pm[0, 0]
     assert (site.projID, site.uuid, site.Acode, site.animal, site.animalNbr, site.siteNbr) == \

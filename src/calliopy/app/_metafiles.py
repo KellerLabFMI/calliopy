@@ -178,9 +178,21 @@ class Metafile:
         codes = ", ".join(code_name(self.values["projectid"], code) for code in c.codes)
         what = [f"{'codes' if len(c.codes) > 1 else 'code'} {codes}", f"{c.mice} {'mice' if c.mice != 1 else 'mouse'}",
                 f"{c.experiments} experiment{'s' * (c.experiments != 1)}"]
+        return " - ".join(filter(None, [self.name, ", ".join(what), self.purpose]))
+
+    @property
+    def purpose(self) -> str:
+        """What it is for in one line, else its treatments; for a file that people described, the first line of that."""
         purpose, rest = split_description(self.values["description"])
-        last = purpose.split("\n", 1)[0].strip() or rest.split("\n", 1)[0].partition(": ")[2]  # else the treatments
-        return " - ".join([self.name, ", ".join(what), *([last] if last else [])])
+        return purpose.strip().split("\n", 1)[0].strip() or rest.split("\n", 1)[0].partition(": ")[2]
+
+    @property
+    def cells(self) -> tuple[str, str, str, str, str]:
+        """Its line in the table: name, codes, number of mice and of experiments, and what it is for."""
+        c = self.contents
+        if c is None:
+            return self.name, "", "", "", self.purpose if self.state != NOT_DESCRIBED else ""
+        return self.name, ", ".join(code_name(self.values["projectid"], code) for code in c.codes), str(c.mice), str(c.experiments), self.purpose
 
 
 def _on(day: str) -> str:

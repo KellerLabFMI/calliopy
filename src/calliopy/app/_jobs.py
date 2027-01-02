@@ -31,8 +31,9 @@ WAITING, RUNNING, DONE, STOPPED, FAILED = "waiting", "running", "done", "stopped
 FIRST_SPEED = {"register": 5e-9, "new registration": 1.3e-8}
 """Seconds per byte before anything was measured on this computer: a two-photon recording of 24 GB on a file server took 111 s.
 A new registration of as much was estimated from made-up data."""
-SAVES_NOTHING = {"new registration"}
-"""Kinds of jobs that change no file: they count for the speed if they have a result."""
+MERGED = "merged dataset"
+SAVES_NOTHING = {"new registration", MERGED}
+"""Kinds of jobs that change no adata file: they count for the speed if they have a result."""
 OTHER_SPEED = 2.0
 """Factor between two speeds above which the new one counts alone: the code, the file server or the recordings have changed."""
 
@@ -51,6 +52,10 @@ def duration_text(seconds: float | None) -> str:
     return " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min")) if n)
 
 
+class JobStoppedError(Exception):
+    """A job that is done as a whole was stopped: nothing was saved."""
+
+
 @dataclass(eq=False)
 class Job:
     """One step on some experiments.
@@ -59,16 +64,20 @@ class Job:
     the same kind have the same speed. ``whose``: animal or project, for the list. ``sizes(exp_ids)`` gives
     the bytes to read per experiment, 0 where nothing is left to do. ``path_of(exp_id)`` is the file that
     the step changes: only an experiment that changed it counts for the speed, see also ``SAVES_NOTHING``. ``done(results)`` is for the window.
+
+    ``whole``: all experiments are one piece of work, such as a merged dataset: ``run`` is called once, with the first of them,
+    ``sizes`` gives the bytes of all under it, and the step can be stopped wherever it says how far it is.
     """
 
     title: str
     kind: str
     exp_ids: list[int]
-    run: Callable[[int], Sequence[ExpResult]]
+    run: Callable[[int], Sequence[ExpResult]] | None
     whose: str = ""
     sizes: Callable[[Sequence[int]], Mapping[int, int]] | None = None
     path_of: Callable[[int], Path] | None = None
     done: Callable[[list[ExpResult]], None] | None = None
+    whole: bool = False
     state: str = WAITING
     stopping: bool = False
     results: list[ExpResult] = field(default_factory=list)
@@ -92,8 +101,15 @@ class Job:
         """Experiments that are not finished, the present one first."""
         return self.exp_ids[self.n_done:] if self.active else []
 
+    @property
+    def steps_left(self) -> list[int]:
+        """Those of ``left`` that ``run`` is called with."""
+        return self.left[:1] if self.whole else self.left
+
     def is_at(self, share: float) -> None:
         """This share of the present experiment is done."""
+        if self.whole and self.stopping:
+            raise JobStoppedError(f"{self.title} was stopped")
         self.moved, self.share = time.monotonic(), share
 
 
@@ -160,9 +176,9 @@ class JobList:
         with self._lock:
             return self._works
 
-    def held(self, exp_ids: Iterable[int], kind: str | None = None) -> dict[int, str]:
-        """Those of ``exp_ids`` that a running or waiting job (of this ``kind``) still has, with its title."""
-        left = {e: j.title for j in self.active() if kind in (None, j.kind) for e in j.left}
+    def held(self, exp_ids: Iterable[int], kind: str | None = None, besides: str | None = None) -> dict[int, str]:
+        """Those of ``exp_ids`` that a running or waiting job (of this ``kind``, or not of the kind ``besides``) still has, with its title."""
+        left = {e: j.title for j in self.active() if kind in (None, j.kind) and j.kind != besides for e in j.left}
         return {int(e): left[int(e)] for e in exp_ids if int(e) in left}
 
     def add(self, job: Job) -> None:
@@ -180,7 +196,8 @@ class JobList:
             self._thread.start()
 
     def remove(self, job: Job) -> None:
-        """Take a job off the list. One that runs stops after the present experiment and stays in the list."""
+        """Take a job off the list. One that runs stops after the present experiment, or as soon as it
+        can if it is done as a whole, and stays in the list."""
         with self._lock:
             if job.state == RUNNING:
                 job.stopping = True
@@ -225,7 +242,7 @@ class JobList:
 
     def _work(self) -> None:
         while (job := self._next()) is not None:
-            for exp_id in job.exp_ids:  # an error of one does not keep the others from being done
+            for exp_id in job.steps_left:  # an error of one does not keep the others from being done
                 if job.stopping:
                     break
                 job.share = None
@@ -233,13 +250,15 @@ class JobList:
                 try:
                     with following(job.is_at):
                         results = list(job.run(exp_id) or [])
+                except JobStoppedError:
+                    break
                 except Exception as err:  # noqa: BLE001 - shown in the window
                     results = [ExpResult(exp_id, (), None, err)]
                 error = next((r.error for r in results if r.error is not None), None)
                 if error is None and (bool(results) if job.kind in SAVES_NOTHING else self._stamp(job, exp_id) != before):
                     self._learn(job, exp_id, time.monotonic() - job.began)
                 job.results += results
-                job.n_done += 1
+                job.n_done += len(job.exp_ids) if job.whole else 1
             job.ended = datetime.datetime.now()
             job.state = (STOPPED if job.n_done < len(job.exp_ids) and job.stopping else
                          FAILED if any(r.error is not None for r in job.results) else DONE)
@@ -296,7 +315,7 @@ class JobList:
         """Seconds until ``job`` is done, with all that run before it; None if that is not known."""
         total = 0.0
         for j in self.active():
-            exp_ids = j.left[:1] if j.stopping else j.left
+            exp_ids = j.left[:1] if j.stopping else j.steps_left
             speed = None
             for i, e in enumerate(exp_ids):
                 if i == 0 and j.state == RUNNING:
