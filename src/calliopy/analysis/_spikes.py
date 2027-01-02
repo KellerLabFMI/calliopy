@@ -1,7 +1,8 @@
 """Spike rates from two-photon activity with the networks of CASCADE, calculated with numpy only.
 
 CASCADE is described in Rupprecht et al. 2021, Nat. Neurosci. 24, 1324 (https://doi.org/10.1038/s41593-021-00895-5). The code here is
-written from that description. The trained networks are not part of calliopy, because their licence (GPL-3.0) is not that of calliopy:
+new; the details that the paper leaves open (limits of the noise levels, position of the window) follow the CASCADE program.
+The trained networks are not part of calliopy, because their licence (GPL-3.0) is not that of calliopy:
 :func:`get_spike_networks` downloads them once from the public calliope repository.
 """
 
