@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
@@ -593,7 +594,8 @@ class MetafileTab(QWidget):
 
             def add(_):
                 self.win.status.setText("")
-                self._add(new, purpose, lambda: new.generate(files, rest[0] if rest else [], downsample))
+                networks = Path(qt.settings("users").fileName()).with_name("spike_networks")
+                self._add(new, purpose, lambda: new.generate(files, rest[0] if rest else [], downsample, spike_networks_dir=networks))
 
             self.win.run_job(f"{title}: check", check, add, note=False)
 

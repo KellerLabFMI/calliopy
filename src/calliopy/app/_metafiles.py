@@ -681,7 +681,8 @@ class NewMetafile:
             log.warning("The lab notes could not be read: %s", self.no_notes)
             return {mouse: [NOTES_NOT_READ] for mouse in mice}
 
-    def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False) -> np.ndarray:
+    def generate(self, file_types: Sequence[str], channels: Sequence[str], downsample: bool = False,
+                 spike_networks_dir: str | os.PathLike | None = None) -> np.ndarray:
         """The ``proj_meta`` (:func:`calliopy.projmeta.generate_proj_meta`)."""
         self.chosen_types = list(file_types)
         return generate_proj_meta(
@@ -689,7 +690,7 @@ class NewMetafile:
             file_types=list(file_types), chans_to_include=[self.channels.index(c) for c in channels],
             channel_resolution=self._answers, downsample_behavior=downsample, uuid=self.uuid, channels=self.imaging,
             lab_notes=self._lab_notes(),
-            exp_fields=for_dataset(self.fields, self.values, self.exp_ids),
+            exp_fields=for_dataset(self.fields, self.values, self.exp_ids), spike_networks_dir=spike_networks_dir,
             filtered_exp_log=bool(self.left_out))
 
     def save(self, proj_meta: np.ndarray, purpose: str = "") -> None:

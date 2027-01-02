@@ -17,6 +17,7 @@ Nothing is saved: the proj_meta struct array is returned.
 
 from __future__ import annotations
 
+import http.client
 import logging
 import math
 import os
@@ -776,6 +777,26 @@ def _frame_rate(frame_times: np.ndarray, nbr_frames, aux_rate: float, stated: fl
     return rate
 
 
+def _spike_estimation(folder) -> Callable[[np.ndarray], np.ndarray] | None:
+    """:func:`calliopy.analysis.act2spks` with its networks, or None without them: a merged dataset is also of use without spikes."""
+    if folder is None:
+        return None
+    try:
+        networks = analysis("get_spike_networks")(folder)
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        log.warning("The networks for spike estimation could not be had, so this dataset has no spikes (spks): %s", err)
+        return None
+    return lambda act: analysis("act2spks")(act, networks)
+
+
+def _check_spike_rate(rate, what: str) -> None:
+    """Say so if the networks for spike estimation were trained for another frame rate."""
+    trained = analysis("SPIKE_RATE_HZ")
+    if np.size(rate) and abs(float(rate) - trained) > 0.1 * trained:
+        log.warning("%s has %.3g frames/s per layer; spikes are estimated as if it were %g, so their size and times are less reliable",
+                    what, float(rate), trained)
+
+
 def generate_proj_meta(
     proj_id: str,
     acodes,
@@ -797,6 +818,7 @@ def generate_proj_meta(
     lab_books_dir: str | os.PathLike | None = None,
     lab_notes: Mapping[str, Sequence[str]] | None = None,
     exp_fields: Mapping[int, Mapping[str, float | str]] | None = None,
+    spike_networks_dir: str | os.PathLike | None = None,
     heeg: bool = False,
     filtered_exp_log: bool = False,
 ) -> np.ndarray:
@@ -864,6 +886,9 @@ def generate_proj_meta(
         ``{ExpID: {name: value}}``, more fields of the experiments, such as the drug, for every ``rd`` entry. A value is a
         number or a text; where an experiment has none, the field is NaN, or an empty text. ``timepoint`` replaces the
         count of the experiments of the site, unless no experiment has a value. Not in the human EEG variant.
+    spike_networks_dir : path, optional
+        Folder for the networks that estimate spikes from two-photon activity; they are downloaded once if they are not there
+        (:func:`calliopy.analysis.get_spike_networks`). Without it, ``spks`` is left out.
     heeg : bool, default False
         Build the human EEG variant (:func:`heeg_proj_meta`).
     filtered_exp_log : bool, default False
@@ -914,8 +939,7 @@ def generate_proj_meta(
     - Two-photon ``act``, ``act_raw``, ``act_fissa`` and ``spks`` are in single precision, as widefield
       activity is in MATLAB too (MATLAB: double, more than twice the space). They are calculated in
       double precision and rounded at the end, by at most 6e-8 of the value.
-    - ``act2spks`` (spike estimation) is used when :mod:`calliopy.analysis` provides it;
-      otherwise ``spks`` is left out with a log message, as MATLAB does when it fails.
+    - ``spks`` is left out with one warning if the networks for it cannot be had (MATLAB: a message for each layer).
     - Without an adata file for the first experiment the project is not treated as spine
       imaging (MATLAB fails on the missing file).
     - An experiment without an eye or tongue video, or with one that cannot be read, gets empty
@@ -1004,6 +1028,7 @@ def generate_proj_meta(
     nan_paradigm = paradigms is None or all(
         (x is None) or (isinstance(x, str) and x == "") or (isinstance(x, float) and np.isnan(x))
         for x in np.ravel(paradigms))
+    spikes = _spike_estimation(spike_networks_dir) if has_image_data and exp_type == 0 else None
     sites, n_read = [], 0
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
@@ -1131,10 +1156,8 @@ def generate_proj_meta(
                                 r["act_fissa"] = res.act_fissa.astype(np.float32)
                             if raw_act:
                                 r["act_raw"] = np.vstack([np.ravel(x["activity"]) for x in elements(orig["ROIs"][zl])]).astype(np.float32)
-                            try:
-                                r["spks"] = np.asarray(analysis("act2spks")(res.act - 1)).astype(np.float32)
-                            except Exception as err:  # noqa: BLE001 - MATLAB: try/catch with a message
-                                log.info("Spike estimation failed - see act2spks for documentation (%s)", err)
+                            if spikes is not None:
+                                r["spks"] = spikes(res.act - 1).astype(np.float32)
                         r["dx"] = orig["dx"][zl]
                         r["dy"] = orig["dy"][zl]
                         r["nbr_frames"] = np.asarray(orig["nbr_frames"], dtype=np.float64) / nbr_piezo_layers
@@ -1155,6 +1178,8 @@ def generate_proj_meta(
                     if aux_rate is not None:
                         stated = frs[0] if exp_type == 4 else stated_layer_rate(folder / f"S1-T{e}_{main}.ini")
                         r["frame_rate_hz"] = r["trace_rate_hz"] = _frame_rate(ft_index, r.get("nbr_frames", 0), aux_rate, stated, f"ExpID {e}")
+                        if "spks" in r and zl == 0:
+                            _check_spike_rate(r["frame_rate_hz"], f"ExpID {e}")
                     if sec_template is not None and not is_empty(sec_template):
                         r["template_sec"] = as_cell_list(sec_template)[zl] if _is_cell(sec_template) else sec_template
                     idx = ft_index.astype(np.int64) - 1

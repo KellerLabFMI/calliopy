@@ -96,8 +96,7 @@ def ntzo(x) -> np.ndarray:
 def analysis(name: str):
     """A function of :mod:`calliopy.analysis`, imported when first needed.
 
-    psmooth, ftfil, smooth2 and act2spks are ported by the
-    analysis track; this keeps calliopy.projmeta importable while they are missing.
+    Looked up at each call, so that tests can put something else in its place.
     """
     mod = importlib.import_module("calliopy.analysis")
     try:

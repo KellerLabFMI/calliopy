@@ -32,10 +32,10 @@ def fakes(monkeypatch):
     monkeypatch.setattr(calliopy.analysis, "smooth2", lambda d, w, axis=None: np.asarray(d, float) * 2,
                         raising=False)
 
-    def no_spikes(act):
-        raise RuntimeError("no cascade here")
+    def no_networks(folder):
+        raise OSError("no network here")
 
-    monkeypatch.setattr(calliopy.analysis, "act2spks", no_spikes, raising=False)
+    monkeypatch.setattr(calliopy.analysis, "get_spike_networks", no_networks)
 
 
 def exp_log(stacks, exps, acode="1", comments=None):
@@ -214,9 +214,9 @@ def test_two_photon(tmp_path, fakes):
         generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, file_types=[".lvd"])
 
 
-def test_two_photon_activity_is_calculated_in_double_and_stored_in_single_precision(tmp_path, fakes, monkeypatch):
+def test_two_photon_activity_is_calculated_in_double_and_stored_in_single_precision(tmp_path, fakes, monkeypatch, caplog):
     seen = []
-    monkeypatch.setattr(calliopy.analysis, "act2spks", lambda act: seen.append(act.dtype) or act * 2, raising=False)
+    monkeypatch.setattr(calliopy.analysis, "act2spks", lambda act, nets: seen.append((act.dtype, nets)) or act * 2)
     raw, adir = tmp_path / "raw", tmp_path / "adata"
     for folder in (raw, adir):
         (folder / PI / MOUSE).mkdir(parents=True)
@@ -233,10 +233,16 @@ def test_two_photon_activity_is_calculated_in_double_and_stored_in_single_precis
               "dx": _cell(np.zeros((1, 6))), "dy": _cell(np.zeros((1, 6))), "nbr_frames": np.full((1, 1), 6.0),
               "fnames": _cell("S1-T800_ch525.bin")})
     pm = generate_proj_meta("PRJ", 1, exp_log=exp_log([800], [800]), adata_dir=adir, raw_data_dir=raw, raw_act=True,
-                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0])
+                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0], spike_networks_dir="spikes")
+    rd = pm[0, 0].rd[0, 0]
+    assert "spks" not in rd and "has no spikes (spks): no network here" in caplog.text
+    monkeypatch.setattr(calliopy.analysis, "get_spike_networks", lambda folder: f"networks of {folder}")
+    pm = generate_proj_meta("PRJ", 1, exp_log=exp_log([800], [800]), adata_dir=adir, raw_data_dir=raw, raw_act=True,
+                            file_types=["525.ini", ".lvd", ".ach"], chans_to_include=[0], spike_networks_dir="spikes")
     rd = pm[0, 0].rd[0, 0]
     assert [rd[k].dtype for k in ("act", "act_raw", "act_fissa", "spks")] == [np.float32] * 4
-    assert seen == [np.float64]
+    assert seen == [(np.float64, "networks of spikes")]
+    assert "spikes are estimated as if it were 15" in caplog.text  # the made-up recording is slower or faster
     np.testing.assert_allclose(rd.act_raw[0], trace[:, 0], rtol=6e-8)
     np.testing.assert_allclose(rd.spks, (rd.act.astype(float) - 1) * 2, atol=1e-6)
 

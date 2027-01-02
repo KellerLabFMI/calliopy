@@ -757,7 +757,7 @@ def while_made(open_tab, raw_site, monkeypatch):
     """A page on which a merged dataset is being made: its calculation waits for ``go``."""
     began, go, real = threading.Event(), threading.Event(), NewMetafile.generate
 
-    def generate(self, *args):
+    def generate(self, *args, **more):
         began.set()
         assert go.wait(20)
         report(0.5)
@@ -827,7 +827,7 @@ def test_closing_waits_for_the_merged_dataset(while_made, raw_site):
 
 
 def test_a_calculation_that_fails(open_tab, raw_site, monkeypatch):
-    def generate(*_):
+    def generate(*_, **more):
         raise ValueError("no frame rate")
 
     monkeypatch.setattr(NewMetafile, "generate", generate)

@@ -297,7 +297,7 @@ cb_plugin_VML,20_MetaData,,,not_ported,,key of the cell browser for one project;
 cell_browser,20_MetaData,open_responses; launch_responses; Dataset; responses,calliopy.responses,ported,,"another design (user decision 2027-01-01): average responses of all cells to every event, then the average, the single events, the trace and the place of one cell; no annotations, no plugins; good-cell core cell_browser_good_cells is in calliopy.projmeta"
 ginputc,20_MetaData,,,not_ported,,File Exchange code (custom ginput); not translated
 trig2snps,20_MetaData,trig2snps,calliopy.projmeta,ported,,site/tp and trigger frames 0-based
-act2spks,21_Analysis,,,not_ported,,wraps an external Python package that is not a calliopy dependency (user decision Nov 2026); call that package directly
+act2spks,21_Analysis,act2spks,calliopy.analysis,ported,,"the networks of CASCADE calculated with numpy, without that package; they are downloaded once (get_spike_networks); corrected: a cell with only NaN gets NaN, not 0; gives the spikes that MATLAB stored in three metafiles (up to 50 cells each, differences below 1e-6)"
 AvgPsdInRange,21_Analysis,avg_psd_in_range,calliopy.analysis,ported,,dim becomes 0-based axis; 1-D input returns a float; frequencies k*fs/N instead of MATLAB colon (last-bit differences at exact band edges)
 calc_act_map,21_Analysis,calc_act_map,calliopy.twophoton,ported,,fewer than step_size+1 frames raises
 check_registration,21_Analysis,plot_check_registration,calliopy.twophoton,ported,,ExpID lookup and registration-log click handler deferred; the window of calliopy is calliopy.app._registration_window
