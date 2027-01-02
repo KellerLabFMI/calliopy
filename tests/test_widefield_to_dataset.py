@@ -23,7 +23,7 @@ H, W, RATE, PERIOD = 110, 120, 1000, 20  # aux samples per second, and per image
 LEAD = 100  # samples before the first image
 IMAGES = {34: 150, 35: 130}  # of each stack
 START = datetime(2026, 12, 31, 23, 59, 58, 250_000)  # goes on after midnight, in another year
-NAMES = ["Shutter", "CamExp", "VisualFlow", "Running", "AirPuff", "470_LED", "565_LED"]
+NAMES = ["Shutter", "CamExp", "VisualFlow", "Running", "AirPuff", "470_LED", "565_LED", "Sync_LED"]
 
 
 def brightness(sid, n):
@@ -37,6 +37,8 @@ def write_stack(folder, sid, n, first, lost=()):
     for k in range(n):
         aux[1, LEAD + k * PERIOD : LEAD + k * PERIOD + 18] = 5
     aux[2:4] = np.linspace(-9, 9, aux.shape[1])
+    aux[5, LEAD - 20 :], aux[6, LEAD - 20 :] = 5, 2.7
+    aux[7, LEAD + 30 * PERIOD + 4 : LEAD + 30 * PERIOD + 9] = 5  # shorter than an image, after number 30
     write_lvd(folder / f"S1-T{sid}.lvd", aux, RATE)
     write_ach(folder / f"S1-T{sid}.ach", NAMES, RATE)
     for c, name in enumerate(("ch525", "ch610")):
@@ -99,6 +101,7 @@ def test_from_the_raw_files_to_the_merged_dataset(recorded, open_tab, stored, ca
     assert np.ravel(rd.frame_rate_hz) == 1000 / PERIOD
     assert rd.act_ch525.shape == (rd.ROIinfo.size, 280) and rd.Running.shape == (1, 280)
     assert rd.act_ch610.shape == rd.act_ch525.shape
+    assert np.allclose(rd.Z565_LED, 2.7) and np.flatnonzero(np.ravel(rd.Sync_LED) > 2).tolist() == [31, IMAGES[34] + 31]
     truth = np.concatenate([brightness(sid, n) for sid, n in IMAGES.items()])
     assert np.corrcoef(rd.act_ch525[400], truth)[0, 1] > 0.99
     lost = [k for k in recorded.lost if k >= 0]

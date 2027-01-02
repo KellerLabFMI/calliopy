@@ -76,6 +76,8 @@ def test_assign_aux_method():
     assert assign_aux_method("VRx", "X") == ["do_nothing", "VR_pos_to_vel_smoothed"]
     assert assign_aux_method("Lick", "X") == ["do_nothing", "get_lick_times"]
     assert assign_aux_method("Reward", "X") == ["do_nothing"]
+    for led in ("470_LED", "565_LED", "Sync_LED", "sync_led"):
+        assert assign_aux_method(led, "X") == ["do_nothing"] and pulse_threshold(led) == 0.5
     assert assign_aux_method("nose_x", "X") == ["do_nothing"]
     assert assign_aux_method("nose_y_vel", "X") == ["pos_to_vel", "pos_to_vel_smoothed"]
     assert assign_aux_method("TonotopyID", "X") == ["decodeFrequency", "decodeLevel"]
