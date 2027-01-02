@@ -231,6 +231,13 @@ def test_checked_frame_count_rules():
         _checked_frame_count(np.array([0.0, 10.0, 20.0, 500.0]), 10, 2)
 
 
+@pytest.mark.parametrize(("extra", "warned"), [(1, False), (6, False), (7, True)])
+def test_a_few_extra_scanner_frames_are_usual(caplog, extra, warned):
+    with caplog.at_level("INFO"):
+        assert _checked_frame_count(np.arange(20 + extra) * 10.0, 20, 2) == 20
+    assert ("too many" in caplog.text) == warned
+
+
 def test_rotate_layers_only_for_the_hard_coded_stack():
     assert _rotate_layers([1, 2, 3, 4], ["x/S1-T231419_ch525.bin"]) == [2, 3, 4, 1]
     assert _rotate_layers([1, 2, 3, 4], ["x/S1-T23141_ch525.bin"]) == [1, 2, 3, 4]

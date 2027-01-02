@@ -34,6 +34,7 @@ import numpy as np
 from .._progress import part
 from .._rates import adata_rates
 from ..data import correct_line_shift
+from ..data._files import EXTRA_FRAMES
 from ..explog import exp_log_rows
 from ..io import Adata, MatStruct, load_bin, load_lvd, read_history, write_adata
 from ..preprocessing import get_frame_times
@@ -221,8 +222,9 @@ def _checked_frame_count(frame_times: np.ndarray, n_frames: int, n_layers: int) 
     dt = np.diff(frame_times)
     regular = dt.size > 0 and np.max(dt) / np.median(dt) < 1.5
     if regular and n_aux > n_frames:
-        log.warning("NC WARNING! Probably scanning too fast for FPGA to stop in the same frame "
-                    "--- %d frame(s) too many ---", n_aux - n_frames)
+        if n_aux > n_frames + EXTRA_FRAMES:
+            log.warning("NC WARNING! Probably scanning too fast for FPGA to stop in the same frame "
+                        "--- %d frame(s) too many ---", n_aux - n_frames)
         return n_frames
     if regular and n_aux < n_frames:
         log.warning("CRITICAL WARNING! looks like a crashed stack where line galvo stopped running "
