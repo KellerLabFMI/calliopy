@@ -43,10 +43,14 @@ from PySide6.QtWidgets import (
 )
 
 from .. import _qt as qt
+from .._progress import part as part_of_all
+from .._progress import report as report_share
+from ..io._guard import changing
 from ..labstyle import SIZE, Panel, set_kind
 from ..responses import launch_responses
 from ._code_dialogs import ask_experiments
 from ._describe import split_description
+from ._jobs import MERGED, RUNNING
 from ._metafiles import (
     DELETED,
     DELETED_BUT_THERE,
@@ -210,6 +214,7 @@ class MetafileTab(QWidget):
         self._data_project = ""  # project of the Data tab when it was last taken over
         self._begun = ""  # description that a new entry began with
         self._written = ""  # the part of the description that calliopy wrote
+        self._read: tuple[str, ...] = ()  # the form before anything was typed
         self.ask: Callable[..., Any] = ask_choices
         self.ask_experiments: Callable[..., Any] = ask_experiments
         self.ask_reason: Callable[..., Any] = ask_reason
@@ -228,6 +233,9 @@ class MetafileTab(QWidget):
         left.body.addWidget(self.list, 1)
         left.body.addWidget(self.show_deleted)
         left.body.addLayout(qt.row(self.new_button, self.responses_button, self.delete_button))
+        self.making = qt.label("", wrap=True)
+        self.making.setVisible(False)
+        left.body.addWidget(self.making)
 
         form = Panel("Description")
         self.boxes = {"projectid": qt.Choice(), **{key: qt.Choice(free=True) for key in _TITLES}}
@@ -407,6 +415,7 @@ class MetafileTab(QWidget):
         self.purpose.set_text(purpose if self._written else "")
         self.description.setReadOnly(bool(self._written))
         self._write(self._written or text)
+        self._read = self._form()
         self.update_state()
 
     def _say_history(self) -> None:
@@ -539,7 +548,7 @@ class MetafileTab(QWidget):
 
         def check(new: NewMetafile, codes: list[float]):
             self.win.status.setText("")
-            if self.win.in_jobs(title, new.exp_ids):
+            if self.win.in_jobs(title, new.exp_ids, besides=MERGED):  # those only read the adata
                 return
             if new.blocked:
                 text = "These experiments cannot be in the merged dataset as they are now:\n\n" + "\n".join(new.blocked_text())
@@ -577,47 +586,89 @@ class MetafileTab(QWidget):
                 return
             (files, *rest), downsample, purpose = answer
 
-            def make():
-                report = new.register(purpose)  # a check, so that a long calculation does not end with a refusal
+            def check():  # before the long calculation, so that it does not end with a refusal
+                report = new.register(purpose)
                 if report.errors:
                     raise RuntimeError("; ".join(report.errors))
-                return new.generate(files, rest[0] if rest else [], downsample)
 
-            self.win.run_job(f"Make a merged dataset of {project}", make, lambda proj_meta: save(new, purpose, proj_meta))
+            def add(_):
+                self.win.status.setText("")
+                self._add(new, purpose, lambda: new.generate(files, rest[0] if rest else [], downsample))
 
-        def save(new, purpose, proj_meta):
-            def work():
+            self.win.run_job(f"{title}: check", check, add, note=False)
+
+        self.win.run_job(f"Read the experiments of {project}", lambda: NewMetafile(self.site, project), ask_codes, note=False)
+
+    def _add(self, new: NewMetafile, purpose: str, generate: Callable[[], Any], proj_meta: Any = None) -> None:
+        """Make and save a merged dataset in the list of jobs. ``proj_meta``: it was made already, and only has to be saved."""
+        title, user, made = "New merged dataset", self.user, [] if proj_meta is None else [proj_meta]
+
+        def make():
+            if not made:
+                with part_of_all(0, 0.95):
+                    made.append(generate())
+            report_share(0.95)  # the last place where it can be stopped
+            with changing():  # a name in the ExpLog without its file would be left if calliopy closed in between
                 if not new.name:  # kept when only the file could not be written
-                    report = new.register(purpose, proj_meta)
+                    report = new.register(purpose, made[0])
                     if report.errors or not report.saved:
                         raise RuntimeError("; ".join(report.errors) or "it got no name")
                     for line in report.warnings:
                         log.warning(line)
-                new.save(proj_meta, purpose)
+                new.save(made[0], purpose)
 
-            def saved(_):
-                self.win.status.setText("")
-                log.info("Saved merged dataset: %s", new.name)
-                self.reload(new.name)
-                if new.no_notes:
-                    text = f"{new.name} has no lab notes, because they could not be read: {new.no_notes}"
-                    self.win.dialogs.msgbox(title, text, "warn")
-                missing = without_video(proj_meta)
-                if missing:
-                    text = f"{new.name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
-                    self.win.dialogs.msgbox(title, "\n".join([text, *missing]), "warn")
+        def done(error: Exception | None):
+            if error is not None:
+                if made and not self.win.stopped:  # making it took long: do not lose it
+                    text = f"The merged dataset was not saved{f' as {new.name}' if new.name else ''}: {error}"
+                    if self.win.dialogs.questdlg(title, text, [_AGAIN, _CANCEL], _CANCEL) == _AGAIN:
+                        self._add(new, purpose, generate, made[0])
+                    else:
+                        log.warning(text)
+                return
+            log.info("Saved merged dataset: %s", new.name)
+            if self.user == user:
+                self._show_made(new)
+            if new.no_notes:
+                text = f"{new.name} has no lab notes, because they could not be read: {new.no_notes}"
+                self.win.dialogs.msgbox(title, text, "warn")
+            if missing := without_video(made[0]):
+                text = f"{new.name} has no values from these camera files. They are missing, cannot be read, or there are no image frames:"
+                self.win.dialogs.msgbox(title, "\n".join([text, *missing]), "warn")
 
-            def failed(err):  # making it took long: do not lose it
-                text = f"The merged dataset was not saved{f' as {new.name}' if new.name else ''}: {err}"
-                if self.win.dialogs.questdlg(title, text, [_AGAIN, _CANCEL], _CANCEL) == _AGAIN:
-                    save(new, purpose, proj_meta)
-                else:
-                    self.win.status.setText("")
-                    log.warning(text)
+        self.win.add_merging("Merged dataset", new.project, new.exp_ids, make, done, measured=proj_meta is None)
 
-            self.win.run_job(f"Save the merged dataset of {project}", work, saved, failed)
+    def _form(self) -> tuple[str, ...]:
+        """What is typed on the page."""
+        return (self.purpose.text(), self.description.toPlainText(), *(box.text() for box in self.boxes.values()))
 
-        self.win.run_job(f"Read the experiments of {project}", lambda: NewMetafile(self.site, project), ask_codes, note=False)
+    def _show_made(self, new: NewMetafile) -> None:
+        """Select a new merged dataset, unless the page shows another project or something is typed that is not saved."""
+        file, typed = self.selected, self._form()
+        if typed == self._read and new.project == self.project:
+            self.reload(new.name)
+            return
+        changed = typed != self._read
+        self.reload(file.name if file else "")
+        if changed and file and self.selected and self.selected.name == file.name:
+            purpose, description, *values = typed
+            self.purpose.set_text(purpose)
+            if description != self.description.toPlainText():
+                self._write(description)
+            for box, value in zip(self.boxes.values(), values, strict=True):
+                box.set_text(value)
+
+    def jobs_changed(self) -> None:
+        """Say that merged datasets are being made: the list of jobs is in the Data tab."""
+        jobs = [j for j in self.win.jobs.active() if j.kind == MERGED]
+        text = ""
+        if jobs:
+            share = jobs[0].share
+            text = "Waits for the jobs before it" if jobs[0].state != RUNNING else "Is being made" + ("" if share is None else f", {int(100 * share)} %")
+            more = f" {len(jobs) - 1} more wait{'s' * (len(jobs) == 2)}." if len(jobs) > 1 else ""
+            text = f"New merged dataset of {jobs[0].whose}: {text[0].lower()}{text[1:]}.{more} See the jobs in the Data tab."
+        self.making.setText(text)
+        self.making.setVisible(bool(text))
 
 
 class _Stopped(Exception):

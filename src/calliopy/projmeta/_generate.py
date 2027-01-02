@@ -29,6 +29,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .._progress import report
 from .._rates import joined_aux_rate, read_frame_rate, stated_layer_rate
 from ..behavior import (
     find_saccades,
@@ -1003,13 +1004,15 @@ def generate_proj_meta(
     nan_paradigm = paradigms is None or all(
         (x is None) or (isinstance(x, str) and x == "") or (isinstance(x, float) and np.isnan(x))
         for x in np.ravel(paradigms))
-    sites = []
+    sites, n_read = [], 0
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
         log.info("************ Adding site %d to meta file ************", cur_site)
         pm = MatStruct()
         cells: dict = {}
         for tp, e in enumerate(cur_exps):
+            report(n_read / len(sel.exp_ids))
+            n_read += 1
             e = int(e)
             stack_sel = sel.stack_ids[:, 1] == e
             folder = folder_of(e)

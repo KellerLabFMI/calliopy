@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ from test_app_session import _exp_log
 from test_projmeta_generate import fakes, write_ach, write_lvd  # noqa: F401  (fixture)
 from unprotected import raw_data_open
 
+from calliopy._progress import report
 from calliopy.app import SaveReport, Site
 from calliopy.app import _window as window_module
 from calliopy.app._metafile_tab import Choice, ask_choices, ask_reason
@@ -742,3 +745,90 @@ def test_cell_responses_of_the_selected_file(open_tab, site, monkeypatch):
     assert not tab.responses_button.isEnabled()  # there is no file
     tab.win.close()
     assert opened[1:] == ["closed"]
+
+
+# ---------------------------------------------------------------- made in the list of jobs
+@pytest.fixture
+def while_made(open_tab, raw_site, monkeypatch):
+    """A page on which a merged dataset is being made: its calculation waits for ``go``."""
+    began, go, real = threading.Event(), threading.Event(), NewMetafile.generate
+
+    def generate(self, *args):
+        began.set()
+        assert go.wait(20)
+        report(0.5)
+        return real(self, *args)
+
+    def wait(what):
+        end = time.monotonic() + 20
+        while not what():
+            assert time.monotonic() < end
+            tab.win.drain()
+            process()
+            time.sleep(0.005)
+
+    monkeypatch.setattr(NewMetafile, "generate", generate)
+    tab = open_tab(raw_site)
+    answer_all(tab)
+    tab.win.threaded = tab.win.jobs.threaded = True
+    tab.on_new()
+    wait(lambda: began.is_set() and not tab.win.busy)
+    yield tab, go, wait
+    go.set()
+    wait(lambda: not tab.win.jobs.works and tab.win._queue.empty() and not tab.win._ended)
+
+
+def test_the_window_can_be_used_while_it_is_made(while_made, raw_site):
+    tab, go, wait = while_made
+    win, (job,) = tab.win, tab.win.jobs.active()
+    assert not win.busy and tab.new_button.isEnabled()
+    assert win._job_line(job)[0] == "Merged dataset: PRA, 2 experiments"
+    assert tab.making.text() == "New merged dataset of PRA: is being made. See the jobs in the Data tab." and tab.making.isVisibleTo(tab)
+    assert win.in_jobs("ROI data", [10])  # its adata is being read
+    tab.on_new()  # another one with the same experiments
+    wait(lambda: len(win.jobs.active()) == 2 and not win.busy)
+    assert "1 more waits" in tab.making.text()
+    pick(tab, "PRA_1_meta.mat")
+    tab.description.setPlainText("typed meanwhile")
+    go.set()
+    wait(lambda: not win.jobs.works and win._queue.empty() and not win._ended)
+    assert tab.selected.name == "PRA_1_meta.mat" and tab.description.toPlainText() == "typed meanwhile"
+    assert {"PRA_M0001.h5", "PRA_M0002.h5"} <= {f.name for f in tab.shown} and not tab.making.isVisibleTo(tab)
+    assert not errors(win) and [win._job_line(j)[1][0][:4] for j in win.jobs.jobs] == ["done", "done"]
+
+
+def test_stopping_it_saves_nothing(while_made, raw_site):
+    tab, go, wait = while_made
+    win, (job,) = tab.win, tab.win.jobs.active()
+    win.job_list.choose([0])
+    win._show_jobs()
+    assert win.remove_button.text() == "Stop"
+    win.on_remove_job()
+    assert win._job_line(job)[1][0].endswith("stops")
+    go.set()
+    wait(lambda: not win.jobs.works and win._queue.empty() and not win._ended)
+    assert job.state == "stopped" and not errors(win) and not win.dialogs.kinds("questdlg")
+    assert raw_site.saves.names == {} and not list((raw_site.adata_dir / "_metaData").glob("PRA_M*"))
+    assert any("stopped, nothing was saved" in line for line in win.session.info_lines)
+
+
+def test_closing_waits_for_the_merged_dataset(while_made, raw_site):
+    tab, go, wait = while_made
+    win = tab.win
+    win.dialogs.q["calliopy"] = "Close after this job"
+    assert not win.close() and win.closing
+    go.set()
+    wait(lambda: not win.exists())
+    assert (raw_site.adata_dir / "_metaData" / "PRA_M0001.h5").is_file()
+
+
+def test_a_calculation_that_fails(open_tab, raw_site, monkeypatch):
+    def generate(*_):
+        raise ValueError("no frame rate")
+
+    monkeypatch.setattr(NewMetafile, "generate", generate)
+    tab = open_tab(raw_site)
+    answer_all(tab)
+    tab.on_new()
+    assert errors(tab.win) == ["Merged dataset: failed: ValueError: no frame rate"]
+    assert not tab.win.dialogs.kinds("questdlg") and raw_site.saves.names == {}
