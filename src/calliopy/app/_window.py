@@ -25,6 +25,7 @@ reported at the next start.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import getpass
 import logging
@@ -68,7 +69,7 @@ from ._code_dialogs import CODE_TIP, CODE_TITLE, ask_code, ask_definition
 from ._crash import FROZE, RESTARTED, Crash, Watch, left_over, on_console_closed
 from ._dispatch import ExpResult, inspect_adata
 from ._images_tab import ImagesTab
-from ._jobs import RUNNING, Job, JobList, ViewerOpening, duration_text
+from ._jobs import MERGED, RUNNING, Job, JobList, JobStoppedError, ViewerOpening, duration_text
 from ._metafile_tab import MetafileTab, ask_choices
 from ._mice_tab import MiceTab
 from ._pages import Pages
@@ -173,6 +174,7 @@ class CalliopyWindow(qt.Window):
         self._shown_jobs: list[Job | ViewerOpening] = []
         self.openings: list[ViewerOpening] = []  # data viewers that are not open yet
         self.closing = False  # calliopy closes when no job is left
+        self.metafile_tab: MetafileTab | None = None  # the list of jobs is made before it
         self.stopped = False  # calliopy closes as soon as no file is being saved
         self._worker: threading.Thread | None = None  # of the last step
         self.viewers: list[subprocess.Popen] = []  # data viewers that were opened
@@ -492,7 +494,7 @@ class CalliopyWindow(qt.Window):
             return
         self._stages_wanted, self._stages_run = False, True
         root, folders = self.session.site.adata_dir, dict(self.session.exp_folders)
-        running = [job.left[0] for job in self.jobs.active() if job.state == RUNNING and job.left]
+        running = [job.left[0] for job in self.jobs.active() if job.state == RUNNING and job.left and not job.whole]
 
         def work():
             found, shown = {}, time.monotonic()
@@ -601,24 +603,59 @@ class CalliopyWindow(qt.Window):
             return found
 
         whose = str(ids[0]) if len(ids) == 1 else session.mouse if set(ids) <= set(session.exp_ids.tolist()) else session.project
+        self._start_job(Job(title, kind, ids, run, whose, sizes, site.adata_path, done))
+
+    def add_merging(self, title: str, project: str, exp_ids: Sequence[int], make: Callable[[], Any],
+                    done: Callable[[Exception | None], None], *, measured: bool = True) -> None:
+        """Put the making of a merged dataset into the list of jobs, as one piece of work on all its experiments.
+
+        Their adata is only read: it may be locked, and the same experiments can be in several of these jobs.
+        ``done(error)`` is called when it has ended, not when it was stopped. ``measured=False``: it does not count for the speed.
+        """
+        ids = [int(e) for e in exp_ids]
+
+        def sizes(exp_ids):
+            total = 0
+            for e in exp_ids:
+                with contextlib.suppress(OSError):
+                    total += self.session.site.adata_path(e).stat().st_size
+            return {exp_ids[0]: total} if total else {}
+
+        def run(exp_id):
+            make()
+            return [ExpResult(exp_id, (title,), None, None)]
+
+        def ended(results):
+            if results:
+                done(results[0].error)
+
+        self._start_job(Job(title, MERGED, ids, run, project, sizes if measured else None, done=ended, whole=True))
+
+    def _start_job(self, job: Job) -> None:
+        """Put a job into the list; what it does goes into the log of the person."""
+        run, title = job.run, job.title
         self.steps.append(f"{datetime.datetime.now():%H:%M:%S}  {title}")
-        self.note_action(title, ids, state="added to the jobs")
+        self.note_action(title, job.exp_ids, state="added to the jobs")
 
         def run_and_note(exp_id):
-            used, results, error = Usage(), [], None
+            used, results, error, stopped = Usage(), [], None, False
             try:
                 with used:
                     results = list(run(exp_id) or [])
+            except JobStoppedError:
+                stopped = True
+                raise
             except Exception as err:
                 error = err
                 raise
             finally:
                 error = error or next((r.error for r in results if r.error is not None), None)
-                self.note_action(title, [exp_id], state="failed" if error else "done", error=error, used=used)
+                self.note_action(title, job.exp_ids if job.whole else [exp_id],
+                                 state="stopped" if stopped else "failed" if error else "done", error=error, used=used)
                 self._queue.put(("exp done", exp_id))
             return results
 
-        job = Job(title, kind, ids, run_and_note, whose, sizes, site.adata_path, done)
+        job.run = run_and_note
         self.jobs.add(job)
         self._show_jobs()
         self._update_buttons()
@@ -630,24 +667,28 @@ class CalliopyWindow(qt.Window):
         if isinstance(job, ViewerOpening):
             return f"{job.title}: {job.exp_ids[0]}", ("opening" if job.percent is None else f"{job.percent} %", "active")
         n, failed = len(job.exp_ids), sum(r.error is not None for r in job.results)
+        whole = f"{job.title}: {job.whose}, {n} experiment{'s' * (n != 1)}" if job.whole else ""
         if job.state == RUNNING:
-            text = f"{job.title}: " + (f"{min(job.n_done + 1, n)} of {n}, {job.whose}" if n > 1 else job.whose)
+            text = whole or f"{job.title}: " + (f"{min(job.n_done + 1, n)} of {n}, {job.whose}" if n > 1 else job.whose)
             share = job.share
             if self.jobs.late(job):
                 return text, ("takes longer" if share is None else "no progress", "warning")
             at = "" if share is None else f"{int(100 * share)} %, "
-            return text, (at + ("stops after this one" if job.stopping else duration_text(self.jobs.time_left(job))), "active")
-        text = f"{job.title}: {n}, {job.whose}" if n > 1 else f"{job.title}: {job.whose}"
+            stops = "stops" if job.whole else "stops after this one"
+            return text, (at + (stops if job.stopping else duration_text(self.jobs.time_left(job))), "active")
+        text = whole or f"{job.title}: {n}, {job.whose}" if whole or n > 1 else f"{job.title}: {job.whose}"
         if job.active:
             return text, (duration_text(self.jobs.time_left(job)), "text_secondary")
         when = f"{job.ended:%H:%M}"
         if failed:
-            return text, (f"{failed} failed {when}", "error")
+            return text, (f"failed {when}" if job.whole else f"{failed} failed {when}", "error")
         return text, (f"{job.state} {when}", "ok" if job.n_done == n else "idle")
 
     def _show_jobs(self) -> None:
         if self.registration is not None and self.registration.exists():
             self.registration.jobs_changed()
+        if self.metafile_tab is not None:
+            self.metafile_tab.jobs_changed()
         chosen = [self._shown_jobs[i] for i in self.job_list.chosen() if i < len(self._shown_jobs)]
         self._shown_jobs = jobs = [*self.openings, *self.jobs.jobs]
         lines = [self._job_line(j) for j in jobs]
@@ -666,12 +707,14 @@ class CalliopyWindow(qt.Window):
             end = None if left is None else datetime.datetime.now() + datetime.timedelta(seconds=left)
             late = next(filter(None, map(self.jobs.late, active)), "")
             text = (f"{active[0].title}: {late}. When it is done is not known." if late else
+                    "How long it takes is not known yet." if end is None and any(j.whole for j in active) else
                     "The time is known when the first experiment is done." if end is None else
                     f"All done in about {duration_text(left)}, {end:%H:%M}" + (f" on {end:%d %b}" if end.date() != datetime.date.today() else ""))
         self.jobs_text.setText(text)
         job = chosen[0] if chosen and chosen[0] in jobs else None
         self.remove_button.setText("Close the viewer" if isinstance(job, ViewerOpening) else
-                                   "Stop after this experiment" if job is not None and job.state == RUNNING else "Remove")
+                                   "Remove" if job is None or job.state != RUNNING else
+                                   "Stop" if job.whole else "Stop after this experiment")
         self.remove_button.setEnabled(job is not None and not job.stopping)
 
     def on_remove_job(self) -> None:
@@ -685,9 +728,10 @@ class CalliopyWindow(qt.Window):
         self._show_jobs()
         self._update_buttons()
 
-    def in_jobs(self, title: str, exp_ids: Sequence[int]) -> bool:
-        """Say that a running or waiting job still has one of these experiments, if so: its adata may change."""
-        held = self.jobs.held(exp_ids)
+    def in_jobs(self, title: str, exp_ids: Sequence[int], besides: str | None = None) -> bool:
+        """Say that a running or waiting job (not of the kind ``besides``) still has one of these experiments, if so: its adata
+        may change, or is being read."""
+        held = self.jobs.held(exp_ids, besides=besides)
         if held:
             what = "\n".join(f"{e}: {job}" for e, job in list(held.items())[:20])
             self.dialogs.msgbox(title, f"Not possible now, because these experiments are in the list of jobs:\n\n{what}\n\n"
@@ -706,8 +750,9 @@ class CalliopyWindow(qt.Window):
                 self._show_failed(job, errors)
             left = len(job.exp_ids) - job.n_done
             if left:
-                self.session.update_info(f"{job.title}: stopped, {left} experiments were not processed")
+                self.session.update_info(f"{job.title}: stopped, " + ("nothing was saved" if job.whole else f"{left} experiments were not processed"))
             self._guard(lambda job=job: (job.done or self._batch_done)(job.results), job.title)
+            job.run = job.done = None  # they can hold a whole merged dataset, and the job stays in the list
             self._show_jobs()
             self._update_buttons()
             self._show_info()
@@ -1046,14 +1091,14 @@ class CalliopyWindow(qt.Window):
 
     def _show_failed(self, job: Job, errors: Sequence[ExpResult]) -> None:
         """Say which experiments of a job failed and why, until it is acknowledged; all of them are in the info area."""
-        lines = [f"exp {r.exp_id} failed: {type(r.error).__name__}: {r.error}" for r in errors]
+        lines = [("" if job.whole else f"exp {r.exp_id} ") + f"failed: {type(r.error).__name__}: {r.error}" for r in errors]
         for line in lines:
             log.error("%s: %s", job.title, line)
             self.session.update_info(line)
         self.last_problem = report.Problem(job.title, errors[-1].error)
         more = [f"... and {len(lines) - 10} more, see the info area"] if len(lines) > 10 else []
         head = f"{job.title}: {len(lines)} of {job.n_done} experiments failed"
-        self.problems.add("\n".join([head, *lines[:10], *more]) if len(job.exp_ids) > 1 else f"{job.title}: {lines[0]}")
+        self.problems.add("\n".join([head, *lines[:10], *more]) if len(job.exp_ids) > 1 and not job.whole else f"{job.title}: {lines[0]}")
 
     def _guard(self, fn: Callable[[], Any], label: str = "calliopy") -> Any:
         """Run a quick step in the GUI thread, showing an error instead of raising."""
@@ -1772,11 +1817,15 @@ class CalliopyWindow(qt.Window):
         A file that is being saved is always finished, also by another step that is running."""
         if self.jobs.active() and not self.stopped:
             event.ignore()
-            when_done, soon, now = "Close when all are done", "Close after this experiment", "Stop jobs and close now"
+            first = self.jobs.active()[:1]
+            whole = bool(first) and first[0].whole
+            when_done, now = "Close when all are done", "Stop jobs and close now"
+            soon = "Close after this job" if whole else "Close after this experiment"
+            lost = "the merged dataset that is being made has to be made again" if whole else "the experiment that is running has to be run again"
             also = f"This is running too and is stopped as well: {self._step()}.\n\n" if self.busy else ""
             answer = self.dialogs.questdlg(
                 TITLE, f"{self.jobs_text.text()}\n\nJobs are running. When should calliopy close?\n\n"
-                       f"If you stop them now, the experiment that is running has to be run again.\n\n{also}".rstrip(),
+                       f"If you stop them now, {lost}.\n\n{also}".rstrip(),
                 [when_done, soon, now, CANCEL], CANCEL)
             if answer == now:
                 for job in self.jobs.active():
@@ -1786,7 +1835,8 @@ class CalliopyWindow(qt.Window):
                 return
             if answer == soon:
                 for job in reversed(self.jobs.active()):
-                    self.jobs.remove(job)
+                    if not (job.whole and job.state == RUNNING):
+                        self.jobs.remove(job)
             if answer in (when_done, soon):
                 self.closing = True
                 self.notify("closing", "calliopy closes when the jobs are done.", "Stay open", self.on_stay_open)

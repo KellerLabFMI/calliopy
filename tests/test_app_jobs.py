@@ -425,3 +425,27 @@ def test_speed_is_kept_for_the_next_time(open_window, monkeypatch, site):  # noq
     win.on_calc_act()
     assert win.jobs.speeds["activity"] > 0
     assert open_window().jobs.speeds["activity"] == pytest.approx(win.jobs.speeds["activity"])
+
+
+def test_a_job_that_is_done_as_a_whole():
+    called = []
+
+    def run(exp_id):
+        called.append(exp_id)
+        report(0.5)
+        if job.title == "stopped":
+            jobs.remove(job)
+            report(0.6)
+        return [ExpResult(exp_id, (), None, None)]
+
+    jobs = JobList(lambda job: None, threaded=False)
+    job = Job("A", "merged dataset", [1, 2, 3], run, sizes=lambda ids: {ids[0]: 100}, whole=True)
+    jobs.add(job)
+    assert called == [1] and job.state == "done" and job.n_done == 3 and "merged dataset" in jobs.speeds
+    job = Job("stopped", "merged dataset", [1, 2, 3], run, whole=True)
+    jobs.add(job)
+    assert job.state == "stopped" and job.results == [] and job.n_done == 0
+    waiting = Job("B", "merged dataset", [1, 2], run, whole=True, size_of={1: 100})
+    jobs.jobs.append(waiting)
+    assert waiting.left == [1, 2] and jobs.time_left(waiting) == pytest.approx(100 * jobs.speeds["merged dataset"])
+    assert jobs.held([2]) == {2: "B"} and jobs.held([2], besides="merged dataset") == {}
