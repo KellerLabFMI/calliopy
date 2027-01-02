@@ -7,8 +7,8 @@ name = "calliopy"
 dynamic = ["version"]          # taken from git tags (setuptools-scm), e.g. tag v0.1.0 -> 0.1.0
 description = "Keller lab core code for data management, preprocessing and analysis (Python port of calliope)"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "src/calliopy/**/LICENSE-*", "src/calliopy/**/NOTICE-*"]
 requires-python = ">=3.12"     # tifffile needs >=3.12; lab environment uses 3.13 (see .python-version)
 authors = [{ name = "Keller Lab, FMI" }]
 dependencies = [
@@ -35,6 +35,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "calliopy" = ["wings.ico"]
+"calliopy.analysis" = ["LICENSE-*"]
 "calliopy.app" = ["icons/*"]
 "calliopy.rois" = ["cell_net.npz"]
 "calliopy.roiquest" = ["templates/*.mat"]

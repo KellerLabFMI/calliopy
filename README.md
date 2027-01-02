@@ -101,6 +101,16 @@ uv run ruff check .  # lint
 
 The version is taken from git tags (e.g. tag `v0.1.0` gives version `0.1.0`).
 
+## Licence
+
+Copyright (C) 2026 Keller Lab, FMI. All of calliopy is free software under the GNU General Public License, version 3 only
+([LICENSE](LICENSE)), without any warranty. Versions before this change (January 2027) were published under the MIT licence.
+This holds for this repository only: others of the lab, also those from which files were copied (`labstyle/`), keep the licence they have.
+
+Parts of other projects keep their own licence, with the text beside them: the fonts Source Sans 3 and JetBrains Mono in `labstyle/`
+(SIL Open Font License 1.1), the icons of Phosphor in `labstyle/` and `app/` (MIT), and the peak detection that follows ampdLib in
+`analysis/_ampd.py` (Apache License 2.0). The packages that calliopy needs are not part of this repository.
+
 ## Porting progress
 
 Coverage of calliope (MATLAB, revision r2003) by calliopy, counted in `.m` files and computed
