@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .._progress import part, report
 from ..explog import as_exp_log, get_exp_log, read_info_from_exp_log
 from ..io import (
     Adata,
@@ -82,7 +83,10 @@ def _read_video(aux_files, ending: str):
         data = np.zeros((*size, sum(counts)), dtype=images[0].dtype.newbyteorder("="), order="F")
         o = 0
         for d in images:
-            data[: d.shape[0], : d.shape[1], o : o + d.shape[2]] = d
+            for k in range(0, d.shape[2], 1000):  # they are read from the file here
+                report((o + k) / sum(counts))
+                images_now = d[:, :, k : k + 1000]
+                data[: d.shape[0], : d.shape[1], o + k : o + k + images_now.shape[2]] = images_now
             o += d.shape[2]
     return data, np.concatenate(metas, axis=1), counts
 
@@ -275,11 +279,13 @@ def load_exp(
         out.ach = read_ini(aux_base + ".ach", conflicts="details")
 
     aux_length: list[int] = []
+    aux_part = 0.3 if videos else 1  # of the time, roughly
     if load_aux:
         ach_parsed = parse_ach(aux_base + ".ach")
         aux_names = [str(n) for n in np.asarray(ach_parsed["aux_chans"], dtype=object)[:, 1]]
         chunks, header_rates = [], []
-        for f in aux_files:
+        for i, f in enumerate(aux_files):
+            report(aux_part * i / len(aux_files))
             log.info("loading file %s from data directory", Path(f).name)
             lvd = load_lvd(f)
             chunks.append(lvd.data)
@@ -382,8 +388,10 @@ def load_exp(
         if np.shape(wid.wid_data)[2] != np.size(out.frame_times):
             log.warning("Nbr of frames in data and in lvd don't match - investigate")
 
-    for ending in videos:
-        read = _read_video(aux_files, ending)
+    for i, ending in enumerate(videos):
+        with part(*(aux_part + (1 - aux_part) * n / len(videos) for n in (i, i + 1))):
+            report(0)
+            read = _read_video(aux_files, ending)
         if read is None:
             continue
         data, meta, counts = read

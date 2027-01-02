@@ -10,6 +10,7 @@ import h5py
 import numpy as np
 import pytest
 
+from calliopy._progress import following
 from calliopy.analysis import _spikes, act2spks, get_spike_networks
 
 SHAPES = [(31, 1, 30), (19, 30, 40), (5, 40, 50), (50, 30), (60, 1)]
@@ -100,3 +101,10 @@ def test_networks_are_downloaded_once_and_checked(networks, tmp_path, monkeypatc
     with caplog.at_level(logging.WARNING):
         assert get_spike_networks(folder).keys() == networks.keys()
     assert "downloaded again" in caplog.text and len(asked) == 70
+
+
+def test_progress_with_each_cell(networks):
+    shares = []
+    with following(shares.append):
+        act2spks(np.zeros((4, 100)), networks)
+    assert shares == [0, 0.25, 0.5, 0.75]

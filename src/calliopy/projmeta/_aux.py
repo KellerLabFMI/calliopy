@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import warnings
@@ -301,13 +302,14 @@ def assign_processed_aux(adata_ch, proc_methods, ch_name: str, scalefactor: floa
         sample_rate = needed(sample_rate, "assign_processed_aux", "sample_rate", "samples/s of the auxiliary recording", "aux_rate_hz")
     x = np.asarray(adata_ch, dtype=np.float64)
     out: list[tuple[str, np.ndarray]] = []
+    velocity = functools.cache(lambda: get_vel_ind_from_adata(x, scalefactor, sample_rate))  # two of the methods need it
     for m in proc_methods:
         if m == "do_nothing":
             out.append((ch_name, x))
         elif m == "pos_to_vel":
-            out.append((ch_name, get_vel_ind_from_adata(x, scalefactor, sample_rate).vel))
+            out.append((ch_name, velocity().vel))
         elif m == "pos_to_vel_smoothed":
-            out.append((ch_name + "_smoothed", get_vel_ind_from_adata(x, scalefactor, sample_rate).vel_smoothed))
+            out.append((ch_name + "_smoothed", velocity().vel_smoothed))
         elif m == "VR_pos_to_vel_smoothed":
             t = np.diff(x, axis=-1)
             t = np.where((t < -2) | (t > 2), 0.0, t)

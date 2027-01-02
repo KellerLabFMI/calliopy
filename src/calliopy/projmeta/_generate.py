@@ -22,15 +22,17 @@ import logging
 import math
 import os
 import re
+import time
 import uuid as _uuid
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
-from .._progress import report
+from .._progress import part, report
 from .._rates import joined_aux_rate, read_frame_rate, stated_layer_rate
 from ..behavior import (
     find_saccades,
@@ -797,6 +799,32 @@ def _check_spike_rate(rate, what: str) -> None:
                     what, float(rate), trained)
 
 
+class _Steps:
+    """The steps of an experiment: how far they are, and how long they took, for the log."""
+
+    def __init__(self, before: float, n: int):
+        self.before, self.n, self.k = before, n, -1  # ``before``: share of all that was done before the first experiment
+
+    def next(self) -> None:
+        self.k, self.seconds = self.k + 1, {}
+        report(self._at(0))
+
+    def _at(self, share: float) -> float:
+        return self.before + (1 - self.before) * (self.k + share) / self.n
+
+    @contextmanager
+    def step(self, name: str, begin: float, end: float) -> Iterator[None]:
+        """``begin`` and ``end``: roughly which share of the experiment this is."""
+        began = time.monotonic()
+        report(self._at(begin))
+        with part(self._at(begin), self._at(end)):
+            yield
+        self.seconds[name] = self.seconds.get(name, 0) + time.monotonic() - began
+
+    def __str__(self) -> str:
+        return ", ".join(f"{name} {s:.0f} s" for name, s in self.seconds.items())
+
+
 def generate_proj_meta(
     proj_id: str,
     acodes,
@@ -1028,31 +1056,33 @@ def generate_proj_meta(
     nan_paradigm = paradigms is None or all(
         (x is None) or (isinstance(x, str) and x == "") or (isinstance(x, float) and np.isnan(x))
         for x in np.ravel(paradigms))
-    spikes = _spike_estimation(spike_networks_dir) if has_image_data and exp_type == 0 else None
-    sites, n_read = [], 0
+    with part(0, 0.02):
+        spikes = _spike_estimation(spike_networks_dir) if has_image_data and exp_type == 0 else None
+    sites, steps = [], _Steps(0.02, len(sel.exp_ids))
     for knd, cur_site in enumerate(sel.site_ids):
         cur_exps = sel.exp_ids[sel.exp_ids[:, 0] == cur_site, 1]
         log.info("************ Adding site %d to meta file ************", cur_site)
         pm = MatStruct()
         cells: dict = {}
         for tp, e in enumerate(cur_exps):
-            report(n_read / len(sel.exp_ids))
-            n_read += 1
+            steps.next()
             e = int(e)
             stack_sel = sel.stack_ids[:, 1] == e
             folder = folder_of(e)
             vrd = parse_vrd(folder / f"S1-T{e}.vrd")[0] if lft.vrd else None
             main, *others = channels_of(e)
-            ws = load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
-                          main_channel=main, secondary_channels=others)
+            with steps.step("files", 0, 0.3):
+                ws = load_exp(e, file_types, el, raw_data_dir=raw_data_dir, adata_dir=adata_dir,
+                              main_channel=main, secondary_channels=others)
             orig: dict = {}
             no_rois: list[int] = []
             if has_image_data:
                 path, mouse_id, _ = _adata_path(e, adata_dir, el)
                 ad = Adata(path)
-                for k in ("ROIs", "template", "act_map", "dx", "dy", "nbr_frames", "fnames", "meta_info"):
-                    if k in ad.variables:
-                        orig[k] = ad[k]
+                with steps.step("adata", 0.3, 0.3):
+                    for k in ("ROIs", "template", "act_map", "dx", "dy", "nbr_frames", "fnames", "meta_info"):
+                        if k in ad.variables:
+                            orig[k] = ws["ROIs"] if k == "ROIs" and k in ws else ad[k]  # load_exp has read them: not twice
                 sec_template = ad["template_sec"] if (has_secondary_2p and "template_sec" in ad.variables) else None
                 if channels is not None and exp_type == 0 and len(orig.get("fnames", [])):
                     name = _basename(as_cell_list(orig["fnames"])[0])
@@ -1105,18 +1135,23 @@ def generate_proj_meta(
             if "aux_data" in ws and has_aux:
                 aux_data = np.asarray(ws["aux_data"], dtype=np.float64)
                 uexp = int(np.flatnonzero(sel.exp_ids[:, 1] == e)[0])
-                for c in include:
-                    name = total_chan_list[c]
-                    methods = assign_aux_method(name, proj_id)
-                    hit = np.flatnonzero(chan_id[uexp] == c)
-                    if hit.size:
-                        pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None, aux_rate)
-                    else:
-                        pdata = [(name, np.full((1, aux_data.shape[1]), np.nan))]
-                    analysed.extend([*p, pulse_threshold(name) if hit.size else None] for p in pdata)
+                with steps.step("aux channels", 0.3, 0.4):
+                    for i, c in enumerate(include):
+                        report(i / len(include))
+                        name = total_chan_list[c]
+                        methods = assign_aux_method(name, proj_id)
+                        hit = np.flatnonzero(chan_id[uexp] == c)
+                        if hit.size:
+                            pdata = assign_processed_aux(aux_data[hit[0], :], methods, name, None, aux_rate)
+                        else:
+                            pdata = [(name, np.full((1, aux_data.shape[1]), np.nan))]
+                        analysed.extend([*p, pulse_threshold(name) if hit.size else None] for p in pdata)
 
             frame_times = np.ravel(np.asarray(ws.get("frame_times", np.zeros(0)), dtype=np.float64))
-            eyes = {side: _eye_values(ws, side, frame_times, e) for side in ("", "R") if lft["eye" + side]}
+            eyes, sides = {}, [side for side in ("", "R") if lft["eye" + side]]
+            for i, side in enumerate(sides):
+                with steps.step("eye video", 0.4 + 0.2 * i / len(sides), 0.4 + 0.2 * (i + 1) / len(sides)):
+                    eyes[side] = _eye_values(ws, side, frame_times, e)
             licks = empty()
             if lft.ton and "ldata" in ws:
                 try:
@@ -1127,6 +1162,7 @@ def generate_proj_meta(
             if (eyes or lft.ton) and not frame_times.size:
                 log.warning("ExpID %d has no image frames, so its eye and tongue video fields are empty", e)
             for zl in range(nbr_piezo_layers):
+                here, layer_share = 0.6 + 0.4 * zl / nbr_piezo_layers, 0.4 / nbr_piezo_layers
                 if tp == 0:
                     pm.update(projID=proj_id, uuid=uid, Acode=acode_s, nbr_piezo_layers=nbr_piezo_layers,
                               animal=mouse_id, animalNbr=sel.animal_ids.index(mouse_id) + 1,
@@ -1150,14 +1186,16 @@ def generate_proj_meta(
                         r["fnames"] = np.array([_basename(p) for p in as_cell_list(orig.get("fnames", []))],
                                                dtype=object).reshape(1, -1)
                         if no_rois[zl] == 0:
-                            res = get_smoothed_rois(orig["ROIs"][zl])
+                            with steps.step("activity", here, here + 0.2 * layer_share):
+                                res = get_smoothed_rois(orig["ROIs"][zl])
                             r["act"], r["ROIinfo"] = res.act.astype(np.float32), res.roi_info
                             if res.act_fissa.size:
                                 r["act_fissa"] = res.act_fissa.astype(np.float32)
                             if raw_act:
                                 r["act_raw"] = np.vstack([np.ravel(x["activity"]) for x in elements(orig["ROIs"][zl])]).astype(np.float32)
                             if spikes is not None:
-                                r["spks"] = spikes(res.act - 1).astype(np.float32)
+                                with steps.step(f"spikes of {len(res.act)} ROIs", here + 0.2 * layer_share, here + layer_share):
+                                    r["spks"] = spikes(res.act - 1).astype(np.float32)
                         r["dx"] = orig["dx"][zl]
                         r["dy"] = orig["dy"][zl]
                         r["nbr_frames"] = np.asarray(orig["nbr_frames"], dtype=np.float64) / nbr_piezo_layers
@@ -1219,6 +1257,7 @@ def generate_proj_meta(
                         pass
                 fields.check(e, r)
                 cells[(zl, tp)] = r
+            log.info("ExpID %d is done: %s", e, steps)
         n_rows = max((k[0] for k in cells), default=-1) + 1
         pm["rd"] = grid_struct_array(cells, n_rows, len(cur_exps))
         sites.append(pm)

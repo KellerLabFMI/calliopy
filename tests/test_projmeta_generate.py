@@ -82,7 +82,7 @@ def test_behaviour_only(tmp_path, fakes):
     with following(shares.append):
         pm = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=[".lvd", ".ach"],
                                 chans_to_include=["Running", "Lick"], uuid="u1")
-    assert shares == [0]
+    assert len(shares) >= 4 and shares == sorted(shares) and 0 < shares[0] < shares[-1] < 1
     assert pm.shape == (1, 1)
     site = pm[0, 0]
     assert (site.projID, site.uuid, site.Acode, site.animal, site.animalNbr, site.siteNbr) == \
@@ -397,12 +397,16 @@ def test_load_exp_camera_times(cameras):
     assert ws.idata.shape[2] == 40 and ws.iframe_times.size == 0
 
 
-def test_metafile_with_camera_files(cameras):
+def test_metafile_with_camera_files(cameras, caplog):
     _, raw, adir, el, _ = cameras
     types = ["525.ini", ".lvd", ".ach", ".eye", ".eyeR", ".ton"]
-    with pytest.warns(UserWarning, match="S1-T802.eye not found"):
+    shares = []
+    caplog.set_level("INFO")
+    with pytest.warns(UserWarning, match="S1-T802.eye not found"), following(shares.append):
         pm = generate_proj_meta("PRJ", 1, exp_log=el, adata_dir=adir, raw_data_dir=raw, file_types=types,
                                 chans_to_include=["Shutter"], uuid="u")
+    assert shares == sorted(shares) and len(shares) > 20 and max(np.diff(shares)) < 0.25
+    assert "ExpID 800 is done: files 0 s, " in caplog.text and "eye video 0 s" in caplog.text
     rd = pm[0, 0].rd
     assert rd.shape == (2, 2)
     ws = load_exp(800, types, el, raw_data_dir=raw, adata_dir=adir)
