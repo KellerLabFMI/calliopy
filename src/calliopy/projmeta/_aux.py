@@ -33,7 +33,7 @@ _DO_NOTHING = {
     "ps_id", "Perturbation", "PerturbationLFM", "Perturbation_Rot", "GratID", "GratingID", "gratings", "ToneID",
     "opto", "Opto", "Control LED", "LED", "Lick", "LickL", "LickR", "VRx", "VRy", "VRangle", "pb_X", "pb_Y",
     "pb_angle", "Door", "DoorOpen", "Catapult", "ObjectPosition", "StimulusID", "Roll", "Pitch", "Yaw", "CamExp",
-    "470_LED", "HR_LED", "Beams", "Frame", "PelletRetrieve", "PelletCommand", "Condition", "WaterCommand",
+    "HR_LED", "Beams", "Frame", "PelletRetrieve", "PelletCommand", "Condition", "WaterCommand",
     "Trigger", "ObjectRemove", "SoundAmplitude", "PS", "ECTstim", "StimulationLocation", "StimulationPower",
     "EEGsync", "EEGdisconnect", "rTMSpulse", "rTMS_stim",
 }
@@ -45,7 +45,9 @@ _SCREEN_PD = {"screenPD", "Screenphotodiode", "ScreenphotoDiode", "ScreenPhotodi
 _TRIGGERS = {"VRrew", "Reward", "RewardTrig", "AirPuff", "AirPuffS", "RewardTrigManual", "RewardL", "RewardR"}
 _LICKS = {"Lick", "LickL", "LickR"}
 _OPTO = ("opto", "ctrl", "Opto_led", "ctrl_led", "Stim", "ctrlLED", "AudioID")
-_PULSES = {*_TRIGGERS, *_OPTO, "LED", "Control LED", "470_LED", "HR_LED", "Trigger", "WaterCommand", "PelletCommand", "ObjectRemove",
+_LEDS = {"470_LED", "565_LED", "Sync_LED"}
+"""LEDs of the widefield setups (0 and 5 V), also with other capitals. The infrared Sync_LED blinks, to align webcams with the recording."""
+_PULSES = {*_TRIGGERS, *_OPTO, *_LEDS, "LED", "Control LED", "HR_LED", "Trigger", "WaterCommand", "PelletCommand", "ObjectRemove",
            "Catapult", "DoorOpen", "ECTstim", "rTMSpulse", "EEGsync", "StimulationPower"}
 """Channels that rest at 0 V and carry pulses. Positions, codes (``GratID``), and sensors (``Lick``) are not among them."""
 
@@ -118,7 +120,7 @@ def assign_aux_method(chan_name: str, proj_id: str) -> list[str]:
     def add(*names):
         methods.extend(names)
 
-    if chan_name in _DO_NOTHING | _TRIGGERS:
+    if chan_name in _DO_NOTHING | _TRIGGERS or _in_ci(chan_name, _LEDS):
         add("do_nothing")
     if chan_name in _POS_TO_VEL:
         add("pos_to_vel", "pos_to_vel_smoothed")
