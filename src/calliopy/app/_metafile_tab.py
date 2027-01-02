@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
@@ -578,7 +579,8 @@ class MetafileTab(QWidget):
                 report = new.register(purpose)  # a check, so that a long calculation does not end with a refusal
                 if report.errors:
                     raise RuntimeError("; ".join(report.errors))
-                return new.generate(files, rest[0] if rest else [], downsample)
+                return new.generate(files, rest[0] if rest else [], downsample,
+                                    spike_networks_dir=Path(qt.settings("users").fileName()).with_name("spike_networks"))
 
             self.win.run_job(f"Make a merged dataset of {project}", make, lambda proj_meta: save(new, purpose, proj_meta))
 

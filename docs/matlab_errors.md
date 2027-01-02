@@ -86,6 +86,7 @@ that corrects them. Errors that only made MATLAB stop with a message are in the 
 | `24_ProjMeta/generate_proj_meta.m` | **Short pulses in metafiles:** each trace keeps only its value at the time of each frame, so a pulse of a reward, light, or trigger that lies between two frames is lost. How many are lost depends on the frame rate per layer: of pulses of 10 ms, about 85 % at 15 frames/s. In calliopy every pulse covers at least one sample, so it does not make the lengthened traces (`_extended`, `_cont`, envelope of `StimulationPower`). | 2026-12-31 |
 | `24_ProjMeta/pm_info.m` | **Number of ROIs in the summary of a metafile:** widefield files with two channels (`act_ch525`, `act_ch610`) are listed with 0 cells, because only `act` is counted. | 2027-01-01 |
 | `05_LoadData/readini.m`, `05_LoadData/parse_ach.m` | **Details in `.ach` and `.ini` files:** a line below a tag that has a value itself is lost without a message (`auxrec.channel0.description` below `auxrec.channel0`, `pmt.1.hv.set` below `pmt.1.hv`), and so are names with brackets (`VR_controller.PSduration[s]`). It concerns descriptions and settings; channel names, traces, sampling rates, and the number of layers are read correctly. calliopy keeps these lines in `details`. | 2027-01-01 |
+| `21_Analysis/act2spks.m` | **Spikes of cells without activity:** a cell whose activity is only NaN gets a spike rate of 0 instead of NaN. | 2027-01-02 |
 
 ## Different on purpose, not an error
 
@@ -108,3 +109,4 @@ calliopy calculates these as MATLAB does until somebody who knows has decided.
 | `21_Analysis/WF_corrmat_matrix.m` | **Region names:** they match as parts of names, so `SSp` also takes `SSp-bfd` and all other parts of it. | Intended? |
 | `24_ProjMeta/generateMetaInfo.m` | **Comment column of the MetaInfo table:** it is filled with the analysis code. | Should it hold the comment? |
 | `05_LoadData/load_exp.m` | **Sampling rate from the `.ach` file:** the header of the `.lvd` file has it too, and can differ slightly (2,000 against 2,000.1). | Should the header count for the frame times as well? |
+| `21_Analysis/act2spks.m` | **Spike estimation at other frame rates:** the networks are those for 15 frames/s per layer, whatever the recording has. At other rates the size and times of the estimated spikes are less reliable. calliopy says so in the log. | Should recordings with another rate get networks for their rate, or no spikes? |

@@ -68,7 +68,8 @@ Interactive windows use PySide6 (see "Layout"), and a matplotlib canvas in them 
 figure, as in `calliopy.roiquest`. openpyxl (xlsx reading/writing) and Pillow (decoding the JPEG frames of
 Motion-JPEG videos) are the approved exceptions, each imported lazily inside the functions
 that need it. FISSA, CASCADE and rastermap are not dependencies:
-the MATLAB wrappers around them are `not_ported` by user decision.
+the MATLAB wrappers around FISSA and rastermap are `not_ported` by user decision. `calliopy.analysis.act2spks` calculates the networks of
+CASCADE with numpy; they are under the GPL, so they are downloaded and never committed here.
 
 ## How to port a folder
 

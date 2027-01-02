@@ -14,12 +14,15 @@ from ._signal import (
     psmooth,
     smooth2,
 )
+from ._spikes import SPIKE_RATE_HZ, act2spks, get_spike_networks
 
 __all__ = [
+    "SPIKE_RATE_HZ",
     "WTF_ANSWERS",
     "AmpdAdaptiveDebug",
     "AmpdExtendedDebug",
     "AmpdOriginalDebug",
+    "act2spks",
     "ampd",
     "avg_psd_in_range",
     "check_vis_speed",
@@ -27,6 +30,7 @@ __all__ = [
     "extract_pulse_envelope",
     "flatten_cell",
     "ftfil",
+    "get_spike_networks",
     "is_number",
     "ngsc",
     "psmooth",
