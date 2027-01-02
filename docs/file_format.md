@@ -51,6 +51,11 @@ A merged dataset made in the window has two more variables beside `proj_meta`, b
   made. A term that the lab has defined also has `definition`. Paths are, e.g., `groups.<code>`, `conditions.<treatment>`, `variables.act`,
   and `recordings.<ExpID>` with the mouse, site, code, date, channels, and fields of that experiment.
 
+Two-channel widefield recordings (`rd`) have `filled_frames_ch610`: the numbers of the images, starting at 1, that the second camera does not have.
+There `act_ch610` has the value of the image before. The other images of the two channels were matched in each stack, by their times, so column `k`
+of `act_ch525` and `act_ch610` is the same moment. An adata file has the times of the second camera in `meta_info_ch610`, like those of the first
+in `meta_info`. A file without `filled_frames_ch610` was made before this, or the times were not known.
+
 ## Sampling rates
 
 Every recording in a metafile (`rd`) says its rates, in Hz. Files made by MATLAB, or by calliopy before 2027, do not have them.

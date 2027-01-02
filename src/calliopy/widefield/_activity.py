@@ -415,6 +415,17 @@ def _roi_file_activity(items: list, roi_fnames: list, wii_fnames: list | None) -
         s["activity"] = np.concatenate(p, axis=0) if p else _empty()
 
 
+def _without_dimension(meta) -> np.ndarray:
+    """MATLAB ``rmfield(meta_info, 'dimension')`` on a struct array."""
+    arr = np.asarray(meta, dtype=object)
+    out = np.empty(arr.shape, dtype=object)
+    for idx in np.ndindex(arr.shape):
+        s = MatStruct(arr[idx])
+        s.pop("dimension", None)
+        out[idx] = s
+    return out
+
+
 def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
                        wid_fnames: Any = None, roi_fnames: Any = None,
                        wid_fnames_ch525: Any = None, wid_fnames_ch610: Any = None,
@@ -478,7 +489,8 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         What MATLAB appends to the adata file, with MATLAB names: ``ROIs`` (a ``(1, 1)``
         object array holding the ``(1, n+4)`` struct array, with the corner ROIs and the
         activity fields), in mode 2 ``ROIs_wid``, in modes 2/3 ``meta_info`` (``.roi`` meta
-        info of all files without ``dimension``), and ``registration_parameters`` (two
+        info of all files without ``dimension``), with two channels ``meta_info_ch610`` (the same of the second
+        camera, not in MATLAB; ``meta_info`` of :func:`register_wid` is that of the first), and ``registration_parameters`` (two
         channels: ``registration_parameters_ch525`` / ``_ch610``).
         ``indices`` are 1-based. Activities are ``[nFrames x 1]`` columns: float32, or
         float64 NaN for an empty ROI (MATLAB ``NaN(n, 1)`` is double).
@@ -549,6 +561,10 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
                 _wid_activity(items, _paths(wid_fnames_ch525), "indices_ch525", "activity_ch525", chunk_frames)
             with part(0.5, 1):
                 _wid_activity(items, _paths(wid_fnames_ch610), "indices_ch610", "activity_ch610", chunk_frames)
+            try:
+                result["meta_info_ch610"] = _without_dimension(load_wid_data(_paths(wid_fnames_ch610), "meta").wid_meta_info)
+            except ValueError as err:  # the activity is right without them
+                logger.warning("The image times of ch610 cannot be read, so its images cannot be matched with those of ch525: %s", err)
         result["ROIs"] = _as_cell(_finalize_structs(items))
         result.update(regp)
         return result
@@ -557,9 +573,6 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
         raise ValueError(".roi trace imaging is implemented for one-channel ROIs only")
     wii_list = None if wii_fnames is None else _paths(wii_fnames)
     meta = load_roi_data(roi_list, "meta", wii_path=wii_list).roi_meta_info
-    meta_out = np.empty(meta.shape, dtype=object)
-    for j, m in enumerate(meta.flat):
-        meta_out.flat[j] = MatStruct({k: v for k, v in m.items() if k != "dimension"})
     wid_list = _paths(wid_fnames)
     mode2 = bool(wid_list) and all(os.path.exists(p) for p in wid_list)
     if mode2:
@@ -569,7 +582,7 @@ def calc_widefield_act(rois: Any, frame_size: Sequence[int], *,
     result["ROIs"] = _as_cell(_finalize_structs(items))
     if mode2:
         result["ROIs_wid"] = _as_cell(_finalize_structs(items_wid))
-    result["meta_info"] = meta_out
+    result["meta_info"] = _without_dimension(meta)
     result.update(regp)
     return result
 
