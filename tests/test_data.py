@@ -115,6 +115,17 @@ def test_load_exp_bin_ini(tmp_path, exp_log):
     assert {"dx", "dy", "nbr_frames", "template", "act_map"} <= set(ws)
 
 
+@pytest.mark.parametrize(("extra", "warned"), [(1, False), (6, False), (7, True)])
+def test_load_exp_a_few_extra_scanner_frames_are_usual(tmp_path, exp_log, caplog, extra, warned):
+    raw, adir, _ = _experiment(tmp_path)
+    galvo = _galvo(8 + extra)
+    _write_lvd(raw / "userA" / "M1" / "S1-T502.lvd", np.vstack([np.zeros(galvo.size), galvo]))
+    with caplog.at_level("INFO"):
+        ws = load_exp(501, [".ini"], exp_log, raw_data_dir=raw, adata_dir=adir)
+    assert ws.frame_times.size == 16  # as many as were saved
+    assert ("too many" in caplog.text) == warned
+
+
 def test_load_exp_ach_and_ini_with_conflicting_tags(tmp_path, exp_log):
     """Tags that are both a value and a struct: the aux recorder and the microscope write them."""
     raw, adir, _ = _experiment(tmp_path)

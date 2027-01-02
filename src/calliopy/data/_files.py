@@ -14,6 +14,8 @@ from ..io import adata_file_in
 
 __all__ = ["FindAdataResult", "GetAdataFilenameResult", "find_adata_file", "get_adata_filename"]
 
+EXTRA_FRAMES = 6  # so many two-photon frames may the scanner go on after the last saved one: it does not stop at once
+
 
 class FindAdataResult(NamedTuple):
     """Outputs of :func:`find_adata_file` (MATLAB ``[adata_file, mouse_id, userID]``)."""

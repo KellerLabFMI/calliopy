@@ -80,6 +80,7 @@ _STATES = {DESCRIBED: ("", ""), NOT_DESCRIBED: ("not described", "warning"), NO_
            DELETED: ("deleted", "idle"), DELETED_BUT_THERE: ("deleted, file still there", "warning")}
 _TITLES = dict(zip(PLACES, ("Recording location", "Stimulation location", "Paradigm", "Marker")))
 _PURPOSE = "Purpose of this merged data file:"
+_WHY = "A short description of why you want to create this file - should help you in 3 years understand why you created it"
 _DOWNSAMPLE = "Keep only every 10th sample of the aux channels"
 _CANCEL, _AGAIN, _NEW_CHANNEL = "Cancel", "Try again", "A new channel"
 
@@ -116,11 +117,13 @@ def ask_choices(win: CalliopyWindow, title: str, text: str, lists: Sequence[Choi
         boxes.append(box)
     layout.addLayout(columns, 1)
     checked, typed = QCheckBox(check), qt.Line()
-    typed.setPlaceholderText("Optional")
     if check:
         layout.addWidget(checked)
     if entry:
+        typed.setPlaceholderText(_WHY)
         layout.addLayout(qt.field(entry, typed))
+        typed.ensurePolished()  # with its font, so that the whole text fits
+        typed.setMinimumWidth(typed.fontMetrics().horizontalAdvance(_WHY) + 4 * SIZE["gap"])
     ok = qt.button("Continue", top.accept, "primary")
     line = QHBoxLayout()
     line.addStretch(1)

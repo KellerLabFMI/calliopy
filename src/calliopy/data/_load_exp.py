@@ -26,7 +26,7 @@ from ..preprocessing import get_frame_times
 from ..twophoton import get_iframe_times
 from ..widefield import frame_times_widefield
 from ..widefield._frames import shift_data
-from ._files import get_adata_filename
+from ._files import EXTRA_FRAMES, get_adata_filename
 from ._linescan import correct_line_shift
 
 __all__ = ["LOAD_EXP_DEFERRED_FTYPES", "load_exp"]
@@ -202,6 +202,8 @@ def load_exp(
       samples, which is right only at 1000 Hz (bug, corrected).
     - With ``mean_data`` in the adata file no camera file is read; MATLAB still tries '.eyeR' and
       '.ton' and fails, because it has no aux data then.
+    - Up to 6 scanner frames more than saved ones are dropped without a message (MATLAB warns of each): the
+      scanner does not stop at once.
     - The '.ini' and '.wii' files of every ``main_channel`` give the frame times (MATLAB: only of 525 and 610).
     - Requesting '.ini' also loads the aux data, which its frame-time step needs (MATLAB
       crashes when '.ini' is requested alone).
@@ -312,8 +314,9 @@ def load_exp(
                 dt = np.diff(tmp)
                 regular = dt.size and np.max(dt) / np.median(dt) < 1.5
                 if regular and tmp.size > nf:
-                    log.warning("NC WARNING! Probably scanning too fast for FPGA to stop in the same frame "
-                                "--- %d frame(s) too many ---", tmp.size - nf)
+                    if tmp.size > nf + EXTRA_FRAMES:
+                        log.warning("NC WARNING! Probably scanning too fast for FPGA to stop in the same frame "
+                                    "--- %d frame(s) too many ---", tmp.size - nf)
                     tmp = tmp[:nf]
                 elif regular and tmp.size < nf:
                     warnings.warn("CRITICAL WARNING! looks like a crashed stack where line galvo stopped running "
