@@ -275,6 +275,7 @@ class TracePanel(Panel):
             self.plots.addWidget(part)
 
         self.area_table = self._table(["Area", "Mean", ""], 0)
+        self.area_table.setColumnWidth(1, 72)
         self.area_table.setColumnWidth(2, 36)
         self.table = self._table(["Channel", "Value (V)"], len(rec.aux_names))
         for k, name in enumerate(rec.aux_names):
@@ -416,7 +417,7 @@ class TracePanel(Panel):
             frame = frames.get(area.panel.series.name)
             value = np.nan if frame is None else area.values[frame]
             computing = area.computing
-            name = f"{area.name}, rough ({area.progress.percent} %)" if computing else area.name
+            name = f"{area.name}, rough {area.progress.percent} %" if computing else area.name
             for column, text in enumerate((name, "" if np.isnan(value) else f"{value:.1f}")):
                 if self.area_table.item(row, column).text() != text:
                     self.area_table.item(row, column).setText(text)
