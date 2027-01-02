@@ -197,6 +197,41 @@ class Position:
         last = max((self.rec.series[name].n_frames for name in self.loose), default=1) - 1
         self.go_to_loose(self.loose_frame + n if self.loose_frame < last or not n else 0)
 
+    def rate(self, name: str) -> float:
+        """Images of a series per second of the recording."""
+        if name in self.loose:
+            return 0.0 if self.by_time else _UNLINKED_RATE
+        period = self.rec.series[name].period
+        return 1 / period if period > 0 else 0.0
+
+    def until(self, name: str, frame: int) -> float:
+        """Seconds of the recording until :meth:`play` comes to the 0-based ``frame``; 0 for the present one, negative
+        for one that it shows only after the end."""
+        if name in self.loose:
+            return 0.0 if self.by_time else (frame - self.loose_frame) / _UNLINKED_RATE
+        at = self.rec.time_of(name, frame) - self.time
+        return 0.0 if -self.rec.series[name].period < at < 0 else at
+
+    def coming(self, name: str, seconds: float) -> np.ndarray:
+        """0-based frames of a series that :meth:`play` shows from now on for ``seconds`` of the recording, in this order."""
+        series = self.rec.series[name]
+        if name in self.loose:
+            if self.by_time:
+                return np.array([self.loose[name]])
+            last = max(self.rec.series[n].n_frames for n in self.loose) - 1
+            stop = self.loose_frame + int(np.ceil(seconds * _UNLINKED_RATE))
+            frames = np.arange(self.loose_frame, min(stop, last) + 1)
+            again = np.arange(max(stop - last, 0))
+            return np.concatenate([np.minimum(frames, series.n_frames - 1)[: max(series.n_frames - self.loose_frame, 1)],
+                                   again[: series.n_frames]])
+        if name not in self.linked:
+            return np.empty(0, np.int64)
+        frames = series.frames_between(self.time, self.time + seconds)
+        if (rest := self.time + seconds - self.end) > 0:
+            again = series.frames_between(self._start, min(self._start + rest, self.end))
+            frames = np.concatenate([frames, again[~np.isin(again, frames)]])
+        return frames
+
     def frames(self) -> dict[str, int | None]:
         """The 0-based frame of every series, None where there is no image at this time."""
         return {**self.rec.frames_at(self.time), **self.loose}

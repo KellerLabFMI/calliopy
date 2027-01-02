@@ -61,6 +61,9 @@ The viewers close with calliopy. Playback goes on from the beginning at the end.
 uv run --all-extras python -m calliopy.dataviewer S1-T1234.lvd S1-T1234_ch525.bin S1-T1234.eye
 ```
 
+Playback reads the next two seconds ahead, at most 30 images per second of each file and about 400 MB. If the disk or server is
+too slow it leaves images out at regular distances, and the time goes on; what is shown when it stops is the exact image. With the
+mouse on "Play" you see how smooth the last playback was.
 The space bar plays, the arrow keys step by one frame, with Shift by ten.
 
 - **Registered images:** two-photon images are shown as the registration in the adata file moves them. Load finds that file;

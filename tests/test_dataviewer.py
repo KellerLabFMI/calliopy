@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from test_recording import START, _aux, _bin, _eye, _registered_recording, _sign
 
 import calliopy.dataviewer
 from calliopy import protect
-from calliopy.data import FrameSeries, open_recording
+from calliopy.data import FrameSeries, Recording, open_recording
 from calliopy.dataviewer import (
     Position,
     Progress,
@@ -36,6 +37,7 @@ from calliopy.dataviewer import (
 from calliopy.dataviewer._analysis import Stopped, so_far
 from calliopy.dataviewer._engine import contrast
 from calliopy.dataviewer._export import proportioned
+from calliopy.dataviewer._playback import ImageReader, ReadAhead
 
 
 @pytest.fixture
@@ -98,6 +100,92 @@ def test_a_position_without_times(tmp_path):
     assert pos.frames() == {"ch525": 19, "ch610": 9}
     pos.play(0.1)
     assert pos.frames() == {"ch525": 0, "ch610": 0}  # from the beginning again
+
+
+def test_what_playback_shows_next(recording, tmp_path):
+    pos = Position(open_recording(recording))
+    pos.go_to_time(5.02)
+    assert pos.coming("ch525", 0.3).tolist() == [40, 41, 42, 43]
+    assert pos.until("ch525", 40) == 0 and pos.until("ch525", 42) == pytest.approx(0.18, abs=0.01)
+    assert pos.rate("ch525") == pytest.approx(10, rel=0.01)
+    pos.go_to_time(8.95)
+    coming = pos.coming("ch525", 1.25)  # the recording ends at 10 s, then it begins again
+    assert coming[0] == 79 and coming[1:].tolist() == [0, 1, 2] and pos.until("ch525", 0) < 0
+    assert pos.coming("ch525", 99).size == 80
+
+    (tmp_path / "other").mkdir()
+    _bin(tmp_path / "other" / "S1-T7_ch525.bin", 20)
+    _bin(tmp_path / "other" / "S1-T7_ch610.bin", 10)
+    pos = Position(open_recording(tmp_path / "other" / "S1-T7.lvd", files=list((tmp_path / "other").iterdir())))
+    pos.go_to_loose(8)
+    assert pos.coming("ch610", 0.2).tolist() == [8, 9] and pos.coming("ch525", 0.2).tolist() == [8, 9, 10, 11]
+    pos.go_to_loose(18)
+    assert pos.coming("ch525", 0.2).tolist() == [18, 19, 0, 1] and pos.coming("ch610", 0.2).tolist() == [9, 0, 1]
+
+
+def test_images_are_read_at_once_as_from_the_map(tmp_path):
+    _, s = _registered(tmp_path)
+    reader = ImageReader(s)
+    for registered in (False, True):
+        for frame, n in ((0, 1), (79, 1), (0, 5), (40, 4), (79, 3)):
+            inner = (slice(4, -4), slice(6, -6))  # what fills the border depends on the images that are moved together
+            np.testing.assert_allclose(reader.image(frame, n, registered)[inner],
+                                       mean_image(s, frame, n, registered=registered)[inner], rtol=1e-6)
+    with pytest.raises(IndexError, match="no frame 80"):
+        reader.image(80)
+    reader.close()
+
+
+def _play(pos, ahead, seconds, clock):
+    """Steps of 20 ms; the frames that were shown."""
+    shown = []
+    for _ in range(round(seconds / 0.02)):
+        clock[0] += 0.02
+        pos.play(0.02)
+        ahead.aim(1.0, late=False)
+        ahead.adapt(clock[0], 1.0)
+        if (taken := ahead.take("a")) is not None and (not shown or shown[-1] != taken[0][0]):
+            shown.append(taken[0][0])
+    return shown
+
+
+def test_images_are_read_ahead(monkeypatch):
+    rec = Recording(Path("x.lvd"), np.zeros((1, 100_000)), ["x"], 1000.0)
+    data = np.arange(1000, dtype=np.int16).reshape(1, 1, 1000)
+    rec.series["a"] = FrameSeries("a", "two-photon", data, np.arange(1000) / 20)
+    pos = Position(rec)
+    ahead, clock = ReadAhead(pos), [0.0]
+    now = []  # calls of the pool are done at once
+
+    class AtOnce:
+        def submit(self, function, *args):
+            future = Future()
+            now.append(args[1])
+            future.set_result(function(*args))
+            return future
+
+        def shutdown(self, **_):
+            pass
+
+    monkeypatch.setattr(ahead, "_pool", AtOnce())
+    for _ in range(10):
+        ahead.aim(1.0)
+    assert ahead.filled(1.0, 1.0) and len(now) == 41  # 2 s and the present one
+    assert ahead.take("a")[1].result().tolist() == [[0]]
+    assert _play(pos, ahead, 3, clock) == list(range(1, 61)) or pos.time > 2.9
+    assert len(now) == len(set(now)) and len(ahead._buffer) <= 42  # each once, and what is over is forgotten
+    assert ahead.sparse == 1
+
+    # nothing comes any more: fewer are asked for, and the time goes on
+    monkeypatch.setattr(ahead, "_pool", type("Never", (), {"submit": lambda *a: Future(), "shutdown": lambda *a, **k: None})())
+    at = pos.time
+    _play(pos, ahead, 5, clock)
+    assert ahead.sparse > 1 and pos.time == pytest.approx(at + 5)
+    monkeypatch.setattr(ahead, "_pool", AtOnce())
+    ahead._buffer.clear()
+    shown = _play(pos, ahead, 1, clock)
+    assert len(shown) >= 1 and all(k % ahead.sparse == 0 for k in shown)
+    ahead.close()
 
 
 def test_the_contrast_is_for_the_whole_recording():
@@ -597,6 +685,24 @@ def test_the_window_shows_how_far_the_opening_is(recording, show, monkeypatch):
     go_on.set()
     wait(lambda: window.position is not None)
     assert window.main_split.isVisible() and not window.opening.isVisible()
+
+
+def test_playback_shows_every_image_and_then_the_exact_one(recording, show):
+    window, wait = show([recording, *recording.parent.glob("S1-T7_*.bin")])
+    wait(lambda: window.images and window.images[0].shown)
+    panel, seen = window.images[0], []
+    show_it = panel.set_image
+    panel.set_image = lambda image, what: (seen.append(what[0]), show_it(image, what))
+    window.toggle_play()
+    wait(lambda: len(seen) >= 8)
+    window.toggle_play()
+    assert seen == list(range(seen[0], seen[0] + len(seen)))
+    assert "images/s" in window.play_button.toolTip()
+    window.average.setValue(5)
+    frame = window.position.frames()["ch525"]
+    window.go_to_time(window.position.time + 1e-4)
+    wait(lambda: panel.shown == (frame, 5, True))
+    np.testing.assert_allclose(panel.values, mean_image(panel.series, frame, 5))
 
 
 def test_areas_without_times(tmp_path, show):
